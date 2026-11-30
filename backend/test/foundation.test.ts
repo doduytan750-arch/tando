@@ -47,3 +47,38 @@ test("libSQL adapter reads migrated SQLite and enforces unique subject", async (
     await db.user.delete({where:{id:user.id}});
   } finally { await db.$disconnect(); }
 });
+
+test("SQLite rejects fractional VND and quantities even via raw SQL", async () => {
+  const config=readConfig(process.env);
+  assert.ok(config.url.startsWith("file:"),"tests may use only disposable file DB");
+  const db=createDb(config);
+  const id="lot00-integer-constraint";
+  try {
+    await db.user.create({data:{id,email:"lot00-integers@example.invalid",authSubject:id}});
+    await db.customer.create({data:{id,userId:id,code:id,name:"Synthetic customer"}});
+    await db.productGroup.create({data:{id,name:id}});
+    await db.product.create({data:{id,groupId:id,sku:id,name:"Synthetic product",unit:"unit",priceVnd:10n}});
+    await db.order.create({data:{id,customerId:id,code:id,idempotencyKey:id,totalVnd:20n,recipient:"Synthetic",phone:"000",addressSnapshot:"Synthetic"}});
+    await db.orderItem.create({data:{id,orderId:id,productId:id,skuSnapshot:id,nameSnapshot:"Synthetic product",unitSnapshot:"unit",quantity:2,unitPriceVnd:10n,lineTotalVnd:20n}});
+    await assert.rejects(db.$executeRaw`UPDATE "products" SET "priceVnd"=1.5 WHERE "id"=${id}`);
+    await assert.rejects(db.$executeRaw`UPDATE "orders" SET "totalVnd"=1.5 WHERE "id"=${id}`);
+    await assert.rejects(db.$executeRaw`UPDATE "order_items" SET "quantity"=1.5 WHERE "id"=${id}`);
+    await assert.rejects(db.$executeRaw`UPDATE "order_items" SET "unitPriceVnd"=1.5 WHERE "id"=${id}`);
+    await assert.rejects(db.$executeRaw`UPDATE "order_items" SET "lineTotalVnd"=1.5 WHERE "id"=${id}`);
+    assert.equal((await db.product.findUniqueOrThrow({where:{id}})).priceVnd,10n);
+    assert.equal((await db.order.findUniqueOrThrow({where:{id}})).totalVnd,20n);
+    const item=await db.orderItem.findUniqueOrThrow({where:{id}});
+    assert.equal(item.quantity,2);
+    assert.equal(item.unitPriceVnd,10n);
+    assert.equal(item.lineTotalVnd,20n);
+  } finally {
+    try {
+      await db.orderItem.deleteMany({where:{id}});
+      await db.order.deleteMany({where:{id}});
+      await db.product.deleteMany({where:{id}});
+      await db.productGroup.deleteMany({where:{id}});
+      await db.customer.deleteMany({where:{id}});
+      await db.user.deleteMany({where:{id}});
+    } finally { await db.$disconnect(); }
+  }
+});

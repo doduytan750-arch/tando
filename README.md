@@ -14,7 +14,7 @@ Flutter/Dart Android (Admin + Customer), Node.js TypeScript REST, Prisma SQLite/
 Use Node 22 and Flutter 3.35.7. Only use a disposable local DB for development.
 ```sh
 cd backend
-npm install
+npm ci
 export DATABASE_URL="file:$PWD/prisma/dev.db"
 export TURSO_DATABASE_URL="$DATABASE_URL"
 npm run db:generate
@@ -27,7 +27,7 @@ GET /healthz checks process liveness. GET /readyz checks the initial DB schema; 
 ```sh
 cd apps/mobile
 bash scripts/bootstrap_android.sh
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter run --flavor customer -t lib/main_customer.dart
 # admin: flutter run --flavor admin -t lib/main_admin.dart
 ```

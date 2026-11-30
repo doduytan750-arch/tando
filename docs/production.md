@@ -3,7 +3,7 @@
 No preview deployments. This PR must not write to production resources or publish APKs. Existing repository was empty; minimal README initial commit permits feature PRs.
 
 ## Runtime
-- Target: owner-provided Prisma project; Vercel unavailable per owner. Host/service and production OIDC deployment not verified in LOT 00 yet. Do not create a replacement DB or preview branch.
+- Target: owner-provided Prisma project; Vercel unavailable per owner. Read-only inspection in LOT 00 confirms the project's production main branch and connected GitHub installation; no Prisma Compute app exists yet. Host/service deployment and production OIDC remain unverified. Do not create a replacement DB or preview branch.
 - Required secret config: `NODE_ENV=production`, `TURSO_DATABASE_URL` (libsql://), `TURSO_AUTH_TOKEN`, platform PORT. Production startup fails if missing/wrong scheme. `DATABASE_URL` is only for local Prisma CLI generation/migrations; do not point at Turso.
 - Neon auth/email integration and FCM credentials are later LOTs. No token values committed.
 - Start backend after build via npm start, bind 0.0.0.0:$PORT. /healthz = liveness; /readyz = schema access. Verify both after deployment, no fake customer writes.
