@@ -1,4 +1,8 @@
 const ISSUER = 'https://token.actions.githubusercontent.com';
+export const JWKS_URI = ISSUER + '/.well-known/jwks';
+export const JWKS_SNAPSHOT_KEY = '_private/oidc/github-jwks.json';
+export const JWKS_MAX_AGE = 3600;
+export const JWKS_MAX_BYTES = 65536;
 export const AUDIENCE = 'tando-apk-release-v1';
 const repo = 'doduytan750-arch/tando';
 const ownerId = '362975011', repoId = '1477542537';
@@ -45,7 +49,44 @@ export function claimsFailure(c, now = Math.floor(Date.now()/1000)) {
 export function claimsAllowed(c, now = Math.floor(Date.now()/1000)) {
   return claimsFailure(c, now) === null;
 }
-export async function authorize(request, fetcher = fetch, report = () => {}) {
+function validPublicKey(k) {
+  return k && typeof k === 'object' && k.kty === 'RSA' &&
+    (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig') &&
+    typeof k.kid === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(k.kid) &&
+    typeof k.n === 'string' && /^[A-Za-z0-9_-]{342,1366}$/.test(k.n) &&
+    typeof k.e === 'string' && /^[A-Za-z0-9_-]{2,16}$/.test(k.e);
+}
+
+function snapshotFailure(snapshot, now = Math.floor(Date.now()/1000)) {
+  if (snapshot === null) return 'jwks_snapshot_missing';
+  if (!snapshot || snapshot.schema !== 1 || snapshot.issuer !== ISSUER ||
+      snapshot.jwksUri !== JWKS_URI || !Number.isSafeInteger(snapshot.fetchedAt) ||
+      !Array.isArray(snapshot.keys) || snapshot.keys.length < 1 || snapshot.keys.length > 32 ||
+      !snapshot.keys.every(validPublicKey) ||
+      new Set(snapshot.keys.map(k => k.kid)).size !== snapshot.keys.length) return 'jwks_snapshot_invalid';
+  if (snapshot.fetchedAt > now + 30 || now - snapshot.fetchedAt >= JWKS_MAX_AGE) return 'jwks_snapshot_expired';
+  return null;
+}
+
+async function fetchLiveJwks(fetcher) {
+  // Only the fixed GitHub HTTPS URL. No caller-provided URL, redirects or token headers.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response;
+    try {
+      response = await fetcher(JWKS_URI, {
+        redirect: 'error', headers: {Accept:'application/json'},
+        signal: AbortSignal.timeout(5000)
+      });
+      if (response.ok) return response;
+      try { await response.body?.cancel(); } catch {}
+      if (response.status !== 429 && response.status < 500) break;
+    } catch {}
+  }
+  return null;
+}
+
+export async function authorize(request, fetcher = (url, init) => globalThis.fetch(url, init),
+  report = () => {}, {loadSnapshot = async () => null, reportSource = () => {}} = {}) {
   let stage = 'token_format';
   const deny = reason => { report(reason); return null; };
   try {
@@ -58,14 +99,25 @@ export async function authorize(request, fetcher = fetch, report = () => {}) {
     const failure = claimsFailure(claims);
     if (failure) return deny('claim_' + failure);
     stage = 'jwks_fetch';
-    const res = await fetcher(ISSUER + '/.well-known/jwks', { redirect: 'error' });
-    if (!res.ok) return deny(stage);
-    stage = 'jwks_parse';
-    const jwks = await res.json();
-    if (!Array.isArray(jwks.keys)) return deny(stage);
+    const res = await fetchLiveJwks(fetcher);
+    let jwks, snapshot = null;
+    if (res) {
+      stage = 'jwks_parse';
+      jwks = await res.json();
+      if (!jwks || !Array.isArray(jwks.keys)) return deny(stage);
+      // A successful response is authoritative: do not fall back for unknown kid,
+      // malformed data, key import error or failed signature.
+    } else {
+      stage = 'jwks_snapshot_invalid';
+      snapshot = await loadSnapshot();
+      const snapshotError = snapshotFailure(snapshot);
+      if (snapshotError) return deny(snapshotError);
+      jwks = snapshot;
+    }
     stage = 'jwks_key';
-    const jwk = jwks.keys.find(k => k.kid === header.kid && k.kty === 'RSA' && (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig'));
-    if (!jwk || typeof jwk.n !== 'string' || typeof jwk.e !== 'string') return deny(stage);
+    const matches = jwks.keys.filter(k => k?.kid === header.kid);
+    if (matches.length !== 1 || !validPublicKey(matches[0])) return deny(stage);
+    const jwk = matches[0];
     stage = 'key_import';
     // Import only the RSA public verification parameters; ignore certificate-chain metadata.
     const key = await crypto.subtle.importKey('jwk', {kty:'RSA',n:jwk.n,e:jwk.e,alg:'RS256',ext:true,key_ops:['verify']},
@@ -75,6 +127,11 @@ export async function authorize(request, fetcher = fetch, report = () => {}) {
     // Recheck time after network I/O.
     const finalFailure = claimsFailure(claims);
     if (finalFailure) return deny('claim_' + finalFailure);
+    if (snapshot) {
+      const snapshotError = snapshotFailure(snapshot);
+      if (snapshotError) return deny(snapshotError);
+    }
+    reportSource(snapshot ? 'snapshot' : 'live');
     return claims;
   } catch { return deny(stage); }
 }

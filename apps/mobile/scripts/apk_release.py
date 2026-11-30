@@ -93,6 +93,7 @@ def request(method, path, payload=None, upload=None, download=None, sha=None,
             raw = response.read(2049)
             stage = "unknown"
             allowed = {"token_format","header","jwks_fetch","jwks_parse","jwks_key","key_import","signature","unauthorized",
+                       "jwks_snapshot_missing","jwks_snapshot_invalid","jwks_snapshot_expired",
                        *("claim_"+k for k in ("claims_shape","iss","aud","sub","repository","repository_id",
                            "repository_owner_id","actor_id","run_attempt","runner_environment","ref_type","workflow_sha",
                            "ref","event_name","workflow_ref","job_workflow_ref","environment","sha","run_id",
@@ -229,7 +230,9 @@ def verify_production():
     require(type(result.get("bootstrapEnabled")) is bool and type(result.get("publishEnabled")) is bool
             and type(result.get("gatesValid")) is bool,
             "invalid Worker gate response")
-    print("OIDC verified; wrap keys valid and distinct")
+    source = result.get("oidcKeySource")
+    require(source in ("live","snapshot"), "invalid OIDC key source response")
+    print("OIDC verified; wrap keys valid and distinct; key source=" + source)
     print("Worker bootstrap=" + str(result["bootstrapEnabled"]).lower()
           + " publish=" + str(result["publishEnabled"]).lower()
           + " gates_valid=" + str(result["gatesValid"]).lower())

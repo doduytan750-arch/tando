@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handler, parseRange, validateManifest } from './worker.mjs';
-import { authorize, claimsAllowed, claimsFailure, AUDIENCE } from './oidc.mjs';
+import { authorize, claimsAllowed, claimsFailure, AUDIENCE, JWKS_URI, JWKS_SNAPSHOT_KEY, JWKS_MAX_AGE } from './oidc.mjs';
 
 // Node test double: enforce the fixed byte count, as the Workers runtime does.
 const fixedLengths=[];
@@ -57,6 +57,39 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   assert.equal(await authorize(req(h+'.'+p+'.'+b64url(new Uint8Array(256))),jwks),null);
   assert.equal(await authorize(req(h+'.'+b64url(JSON.stringify({...c,run_id:'1235'}))+'.'+sig),jwks),null);
   assert.equal(await authorize(req(h+'.'+p+'.'+sig),async()=>Response.json({keys:[]})),null);
+
+  // Real signature verification from a fresh operator-provisioned JWKS snapshot
+  // is only possible during primary fetch failure, never after an authoritative 200.
+  const jwt=h+'.'+p+'.'+sig, now=Math.floor(Date.now()/1000);
+  const snapshot={schema:1,issuer:'https://token.actions.githubusercontent.com',
+    jwksUri:JWKS_URI,fetchedAt:now,keys:[jwk]};
+  let failure, source, calls=0;
+  const networkDown=async()=>{calls++;throw Error('network down');};
+  const opts={loadSnapshot:async()=>snapshot,reportSource:s=>{source=s;}};
+  const report=s=>{failure=s;};
+  assert.deepEqual(await authorize(req(jwt),networkDown,report,opts),c);
+  assert.equal(source,'snapshot');assert.equal(calls,2);
+  assert.deepEqual(await authorize(req(jwt),async()=>new Response(null,{status:503}),report,opts),c);
+  assert.equal(await authorize(req(jwt),async()=>Response.json({keys:[]}),report,opts),null);
+  assert.equal(failure,'jwks_key');
+  assert.equal(await authorize(req(jwt),async()=>new Response('not JSON'),report,opts),null);
+  assert.equal(failure,'jwks_parse');
+  assert.equal(await authorize(req(h+'.'+p+'.'+b64url(new Uint8Array(256))),networkDown,report,opts),null);
+  assert.equal(failure,'signature');
+  for(const [candidate,reason] of [
+    [null,'jwks_snapshot_missing'],
+    [{...snapshot,fetchedAt:now-JWKS_MAX_AGE},'jwks_snapshot_expired'],
+    [{...snapshot,fetchedAt:now+100},'jwks_snapshot_expired'],
+    [{...snapshot,jwksUri:'https://evil.example/jwks'},'jwks_snapshot_invalid'],
+    [{...snapshot,keys:[jwk,jwk]},'jwks_snapshot_invalid'],
+    [{...snapshot,keys:[{...jwk,kid:'other-key'}]},'jwks_key']
+  ]){
+    assert.equal(await authorize(req(jwt),networkDown,report,{loadSnapshot:async()=>candidate}),null);
+    assert.equal(failure,reason);
+  }
+  let loaded=false;
+  assert.deepEqual(await authorize(req(jwt),jwks,report,{loadSnapshot:async()=>{loaded=true;return snapshot;},reportSource:s=>{source=s;}}),c);
+  assert.equal(loaded,false);assert.equal(source,'live');
 });
 class Bucket {
   objects=new Map();
@@ -198,7 +231,7 @@ test('read-only verify reports safe readiness and never returns signing material
   assert.deepEqual(await denied.json(),{error:'unauthorized',stage:'unauthorized'});
   const result=await call('/internal/v1/verify');
   assert.equal(result.status,200);
-  assert.deepEqual(await result.json(),{ok:true,wrapKeysReady:true,bootstrapEnabled:false,publishEnabled:false,gatesValid:true,signingInitialized:{admin:false,customer:false}});
+  assert.deepEqual(await result.json(),{ok:true,wrapKeysReady:true,oidcKeySource:'unknown',bootstrapEnabled:false,publishEnabled:false,gatesValid:true,signingInitialized:{admin:false,customer:false}});
   assert.equal(env.RELEASES.objects.size,0);
   env.CUSTOMER_WRAP_KEY=env.ADMIN_WRAP_KEY;
   assert.equal((await (await call('/internal/v1/verify')).json()).wrapKeysReady,false);
@@ -224,4 +257,13 @@ test('mutually exclusive production gates fail closed, including malformed or mi
   assert.equal(env.RELEASES.objects.size,1);
   env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
   assert.equal((await stage()).status,201);
+});
+
+test('snapshot object is not writable or readable through release API',async()=>{
+  const {env,call}=setup();
+  await env.RELEASES.put(JWKS_SNAPSHOT_KEY, JSON.stringify({schema:1}));
+  assert.equal((await call('/'+JWKS_SNAPSHOT_KEY)).status,404);
+  assert.equal((await call('/'+JWKS_SNAPSHOT_KEY,'PUT',{})).status,404);
+  assert.equal((await call('/internal/v1/oidc/github-jwks.json','PUT',{})).status,404);
+  assert.deepEqual(await (await env.RELEASES.get(JWKS_SNAPSHOT_KEY)).json(),{schema:1});
 });
