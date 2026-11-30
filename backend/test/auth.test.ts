@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { test } from "node:test";
+import { createDb } from "../src/db";
+import { readConfig } from "../src/config";
+import { createApi } from "../src/server";
+import { createAuthRoutes } from "../src/auth-routes";
+import { NeonAuth, readNeonConfig } from "../src/neon-auth";
+
+const config = {baseUrl: "https://ep-example.neonauth.c-2.us-east-2.aws.neon.tech/neondb/auth", origin: "https://app.example.invalid"};
+test("Neon configuration is HTTPS, explicit and fail closed", () => {
+  assert.equal(readNeonConfig({}), undefined);
+  assert.deepEqual(readNeonConfig({NEON_AUTH_BASE_URL: config.baseUrl, TANDO_AUTH_ORIGIN: config.origin}), config);
+  assert.throws(() => readNeonConfig({NEON_AUTH_BASE_URL: config.baseUrl}));
+  assert.throws(() => readNeonConfig({NEON_AUTH_BASE_URL: "https://evil.invalid/neondb/auth", TANDO_AUTH_ORIGIN: config.origin}));
+});
+test("auth endpoints verify live identity, reject role injection and isolate profiles and addresses", async () => {
+  const runtime = readConfig(process.env);
+  assert.ok(runtime.url.startsWith("file:"));
+  const db = createDb(runtime);
+  const subject = (key: string) => "lot03-auth-" + key;
+  const revoked: string[] = [];
+  const provider = new NeonAuth(config, async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const h = new Headers(init?.headers);
+    assert.equal(h.get("origin"), config.origin);
+    if (path.endsWith("/sign-in/email")) {
+      const body = JSON.parse(String(init?.body));
+      if (body.password !== "test-password") return Response.json({code: "INVALID_PASSWORD"}, {status: 401});
+      return Response.json({}, {headers: {"Set-Cookie": "__Secure-neon-auth.session_token=a.signed; Secure; HttpOnly"}});
+    }
+    if (path.endsWith("/sign-out")) {
+      const token = h.get("cookie");
+      if (token === "__Secure-neon-auth.session_token=expired.signed") return Response.json({code: "INVALID_SESSION"}, {status: 401});
+      if (token === "__Secure-neon-auth.session_token=unavailable.signed") return Response.json({}, {status: 503});
+      assert.equal(token, "__Secure-neon-auth.session_token=a.signed");
+      revoked.push(token);
+      return Response.json({ok: true});
+    }
+    if (path.endsWith("/get-session")) {
+      const key = h.get("cookie")?.split("=")[1]?.split(".")[0];
+      if (!key || !["a","b","admin","unverified","expired","disabled","collision"].includes(key)) return Response.json(null);
+      return Response.json({
+        user: {id: subject(key), email: (key === "collision" ? "admin" : key) + "@lot03.example.invalid",
+          name: key, emailVerified: key !== "unverified", role: "ADMIN"},
+        session: {userId: subject(key), expiresAt: new Date(Date.now() + (key === "expired" ? -1000 : 60000)).toISOString()},
+      });
+    }
+    return Response.json({ok: true});
+  });
+  const server = createApi(async () => {}, createAuthRoutes(db, provider));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const base = "http://127.0.0.1:" + addr.port + "/api/v1";
+  async function request(path: string, key?: string, method = "GET", body?: object, extra?: Record<string, string>) {
+    return fetch(base + path, {method, headers: {"X-Tando-Client": "android",
+      ...(key ? {Authorization: "Bearer " + key + ".signed"} : {}),
+      ...(body ? {"Content-Type": "application/json"} : {}), ...extra},
+      ...(body ? {body: JSON.stringify(body)} : {})});
+  }
+  try {
+    await db.user.create({data: {authSubject: subject("admin"), email: "admin@lot03.example.invalid", role: "ADMIN"}});
+    await db.user.create({data: {authSubject: subject("disabled"), email: "disabled@lot03.example.invalid", active: false}});
+    assert.equal((await request("/me")).status, 401);
+    assert.equal((await request("/me", "fake")).status, 401);
+    assert.equal((await request("/me", "expired")).status, 401);
+    assert.equal((await request("/me", "unverified")).status, 403);
+    assert.equal((await request("/me", "disabled")).status, 403);
+    assert.equal((await request("/me", "collision")).status, 409);
+    assert.equal((await request("/auth/signup", undefined, "POST", {email: "a@example.invalid", password: "test-password", name: "A", role: "ADMIN"})).status, 400);
+    const login = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"});
+    assert.equal(login.status, 200);
+    assert.equal(login.headers.get("x-tando-session"), "a.signed");
+    assert.equal((await login.json()).user.role, "CUSTOMER");
+    const web = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: config.origin});
+    assert.equal(web.status, 200);
+    assert.equal(web.headers.get("x-tando-session"), null);
+    assert.match(web.headers.get("set-cookie") ?? "", /HttpOnly; SameSite=Strict/);
+    assert.equal((await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: "https://evil.invalid"})).status, 403);
+    assert.equal((await request("/admin/session", "a")).status, 403);
+    assert.equal((await request("/admin/session", "admin")).status, 200);
+    assert.equal((await request("/me/profile", "admin")).status, 403);
+    assert.equal((await request("/me/profile", "a", "PATCH", {name:"Customer A", role:"ADMIN"})).status, 400);
+    assert.equal((await request("/me/profile", "a", "PATCH", {name:"Customer A"})).status, 200);
+    const created = await request("/me/addresses", "a", "POST", {label: "Home", recipient: "A", phone: "000", address: "Synthetic"});
+    assert.equal(created.status, 201);
+    const id = (await created.json()).address.id;
+    const listB = await request("/me/addresses", "b");
+    assert.equal(listB.status, 200);
+    assert.deepEqual((await listB.json()).addresses, []);
+    assert.equal((await request("/me/addresses/" + id, "b", "DELETE")).status, 404);
+    assert.equal((await request("/me/addresses/" + id, "b", "PUT", {label:"x",recipient:"x",phone:"x",address:"x"})).status, 404);
+    const listA = await request("/me/addresses", "a");
+    assert.equal((await listA.json()).addresses[0].id, id);
+    assert.equal((await request("/me/addresses/" + id, "a", "DELETE")).status, 200);
+    assert.equal((await request("/auth/verify-email", undefined, "POST", {email: "a@example.invalid", otp: "wrong"})).status, 400);
+    assert.equal((await request("/auth/verify-email", undefined, "POST", {email: "a@example.invalid", otp: "123456"})).status, 200);
+    assert.equal((await request("/auth/logout", "a", "POST", {})).status, 200);
+    for (const [token, status] of [["a.signed", 200], ["expired.signed", 400], ["unavailable.signed", 503], ["invalid token", 401]] as const) {
+      const logout = await request("/auth/logout", undefined, "POST", {}, {
+        Origin: config.origin, Cookie: "__Host-tando-session=" + token,
+      });
+      assert.equal(logout.status, status);
+      assert.match(logout.headers.get("set-cookie") ?? "", /^__Host-tando-session=; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=0$/);
+      assert.equal(logout.headers.get("x-tando-session"), null);
+    }
+    assert.equal(revoked.length, 2);
+    const crossSiteLogout = await request("/auth/logout", undefined, "POST", {}, {
+      Origin: "https://evil.invalid", Cookie: "__Host-tando-session=a.signed",
+    });
+    assert.equal(crossSiteLogout.status, 403);
+    assert.equal(crossSiteLogout.headers.get("set-cookie"), null);
+  } finally {
+    await new Promise<void>((resolve,reject) => server.close(err=>err?reject(err):resolve()));
+    await db.customerAddress.deleteMany({where:{customer:{user:{authSubject:{startsWith:"lot03-auth-"}}}}});
+    await db.customer.deleteMany({where:{user:{authSubject:{startsWith:"lot03-auth-"}}}});
+    await db.user.deleteMany({where:{authSubject:{startsWith:"lot03-auth-"}}});
+    await db.$disconnect();
+  }
+});

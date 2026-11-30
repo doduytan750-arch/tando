@@ -1,4 +1,6 @@
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
+import { ApiError } from "./neon-auth";
+type Routes = (req: IncomingMessage, res: ServerResponse, respond: typeof send) => Promise<boolean>;
 
 function send(res: ServerResponse, status: number, body: Record<string, unknown>) {
   res.writeHead(status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
@@ -22,11 +24,20 @@ async function ready(check: () => Promise<void>): Promise<boolean> {
   }
 }
 
-export function createApi(check: () => Promise<void>) {
+export function createApi(check: () => Promise<void>, routes?: Routes) {
   return createServer(async (req, res) => {
     const route = req.url?.split("?")[0];
     if (route !== "/healthz" && route !== "/readyz") {
-      send(res, 404, {error: "not_found"});
+      try {
+        if (routes && await routes(req, res, send)) return;
+        send(res, 404, {error: "not_found"});
+      } catch (error) {
+        if (res.headersSent) { res.destroy(); return; }
+        res.removeHeader("X-Tando-Session");
+        res.removeHeader("Set-Cookie");
+        if (error instanceof ApiError) send(res, error.status, {error: error.code});
+        else send(res, 503, {error: "service_unavailable"});
+      }
       return;
     }
     if (req.method !== "GET") {

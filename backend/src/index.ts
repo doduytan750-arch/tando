@@ -1,12 +1,16 @@
 import { readConfig } from "./config";
 import { createDb } from "./db";
 import { createApi } from "./server";
+import { NeonAuth, readNeonConfig } from "./neon-auth";
+import { createAuthRoutes } from "./auth-routes";
 
 async function main() {
   const config = readConfig(process.env);
+  const neonConfig = readNeonConfig(process.env);
   const db = createDb(config);
+  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig)) : undefined;
   // Verify schema exists without returning any row values to the caller.
-  const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; });
+  const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; }, routes);
   server.listen(config.port, "0.0.0.0", () => console.log("Tân Đô API listening"));
   server.on("error", () => {
     console.error("API listener failed");
