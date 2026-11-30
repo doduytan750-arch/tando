@@ -100,7 +100,12 @@ async function download(req,bucket,key,head,cache='no-store') {
   if(req.method==='HEAD') return new Response(null,{status,headers:h});
   const obj = await bucket.get(key,range?{range,onlyIf:{etagMatches:head.etag}}:{onlyIf:{etagMatches:head.etag}});
   if(!obj?.body) return error(409,'object_changed');
-  return new Response(obj.body,{status,headers:h});
+  // Workers ignores a manual Content-Length on a generic ReadableStream.
+  // FixedLengthStream provides the actual length and errors on truncated/oversize bodies.
+  const {readable,writable}=new FixedLengthStream(range?range.length:head.size);
+  // pipeTo propagates source/length errors to the response; do not await before returning.
+  void obj.body.pipeTo(writable).catch(()=>{});
+  return new Response(readable,{status,headers:h});
 }
 async function stage(req,bucket,ch,v) {
   const size=Number(req.headers.get('content-length')), sha=req.headers.get('x-apk-sha256')||'';

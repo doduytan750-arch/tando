@@ -26,9 +26,17 @@ Production configuration:
   backups, never write values in repo, CI output, chat or deployment manifests.
   Do not rotate without a tested re-encryption and recovery procedure.
 - Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=false`.
-- GitHub environment `apk-production`, restrict deployment to main, required reviewer
-  protection if available; only repository owner actor ID 362975011 accepted by
-  Worker and workflow. Verify actual protection configuration before activating.
+- GitHub environment `apk-production`: REQUIRED, exact single custom deployment
+  branch policy `main` (branch, not tag), required individual reviewer(s) with at
+  least one trusted GitHub user other than repository owner actor ID 362975011,
+  prevent self-review enabled, administrator bypass disabled. Owner chooses the
+  reviewer(s); no arbitrary account is enrolled. This is a blocking prerequisite.
+  Workflow queries GitHub protection settings before the production job; after
+  environment approval it rechecks settings and actual approval history, requiring
+  a configured independent reviewer. Missing/malformed settings, inaccessible API,
+  absent approval, rejected approval, or rerun attempt block both bootstrap/publish.
+  Dispatch a fresh run rather than rerun. Do not enable either Worker gate without
+  verifying the environment and recording approval evidence.
 - Environment variables (not secrets): `TANDO_APK_RELEASE_URL` =
   https://tando-apk-release.<account-subdomain>.workers.dev; 
   `TANDO_APK_BOOTSTRAP_ENABLED=false`, `TANDO_APK_PUBLISH_ENABLED=false`.
@@ -95,7 +103,8 @@ Manifest schema 1: app/channel, packageName (admin vn.tando.sales, customer vn.t
 versionCode, versionName, minSupportedVersionCode, size (bytes), sha256 (lowercase hex),
 signerSha256 (lowercase hex), objectKey (logical ID, not an R2 URL), notes, releasedAt UTC,
 downloadUrl (relative versioned endpoint, resolve against configured Worker origin).
-Latest and download responses use no-store. Download supports single byte Range, 206
+Latest and download responses use no-store. Workers FixedLengthStream ensures the
+runtime emits the correct Content-Length for full/ranged GET. Download supports single byte Range, 206
 Content-Range, ETag, If-Range, 416 invalid range and HEAD. On version change/404, app
 must fetch latest and restart its partial download; never append bytes from another
 version. Check length, SHA-256, package, version, and installed signer before invoking

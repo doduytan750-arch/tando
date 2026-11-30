@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { handler, parseRange, validateManifest } from './worker.mjs';
 import { authorize, claimsAllowed, AUDIENCE } from './oidc.mjs';
 
+// Node test double: enforce the fixed byte count, as the Workers runtime does.
+const fixedLengths=[];
+globalThis.FixedLengthStream=class {
+  constructor(length){
+    fixedLengths.push(length);
+    let size=0;
+    const stream=new TransformStream({
+      transform(chunk,controller){
+        size+=chunk.byteLength;
+        if(size>length)throw Error('oversize stream');
+        controller.enqueue(chunk);
+      },
+      flush(){if(size!==length)throw Error('truncated stream');}
+    });
+    this.readable=stream.readable;this.writable=stream.writable;
+  }
+};
 const enc=new TextEncoder();
 const hex=buffer=>Buffer.from(buffer).toString('hex');
 const digest=async bytes=>hex(await crypto.subtle.digest('SHA-256',bytes));
@@ -137,11 +154,17 @@ test('no public staged object, immutable upload, verified promotion, independent
   assert.equal((await stage()).status,409);
   const partial=await call('/v1/apps/admin/download/1.apk','GET',null,{range:'bytes=1-3'},false);
   assert.equal(partial.status,206);
+  assert.equal(fixedLengths.at(-1),3);
+  assert.equal(partial.headers.get('content-length'),'3');
   assert.equal(partial.headers.get('content-range'),'bytes 1-3/'+APK.length);
   assert.equal(await partial.text(),new TextDecoder().decode(APK.slice(1,4)));
   assert.equal((await call('/v1/apps/admin/install.apk','HEAD')).headers.get('content-length'),String(APK.length));
   assert.equal((await call('/v1/apps/admin/install.apk','GET',null,{range:'bytes=999-'})).status,416);
-  assert.equal((await call('/v1/apps/admin/install.apk','GET',null,{range:'bytes=1-3','if-range':'"other"'})).status,200);
+  const full=await call('/v1/apps/admin/install.apk','GET',null,{range:'bytes=1-3','if-range':'"other"'});
+  assert.equal(full.status,200);
+  assert.equal(fixedLengths.at(-1),APK.length);
+  assert.equal(full.headers.get('content-length'),String(APK.length));
+  assert.equal(await digest(await full.arrayBuffer()),await digest(APK));
   assert.equal((await stage(2)).status,201);
   assert.equal((await promote(2,{minSupportedVersionCode:2})).status,200);
   assert.equal((await call('/v1/apps/admin/download/1.apk')).status,404);

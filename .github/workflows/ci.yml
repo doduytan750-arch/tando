@@ -120,4 +120,4 @@ jobs:
       - name: Release runner syntax and unit tests
         run: |
           python3 -m py_compile apps/mobile/scripts/apk_release.py
-          python3 -m unittest discover -s apps/mobile/scripts -p 'test_apk_release.py'
+          python3 -m unittest discover -s apps/mobile/scripts -p 'test_*.py'
