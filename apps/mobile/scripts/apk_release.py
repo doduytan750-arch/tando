@@ -83,10 +83,27 @@ def request(method, path, payload=None, upload=None, download=None, sha=None,
                 headers["Content-Type"] = "application/json"
                 headers["Content-Length"] = str(len(body))
             if method in ("PUT", "POST", "PATCH", "DELETE") or (
-                    not public and re.fullmatch(r"/internal/v1/(admin|customer)/signing", path)):
+                    not public and (path == "/internal/v1/verify" or
+                                    re.fullmatch(r"/internal/v1/(admin|customer)/signing", path))):
                 require_current_release_access()
             conn.request(method,path,body=body,headers=headers)
         response = conn.getresponse()
+        if path == "/internal/v1/verify" and response.status == 401:
+            # Parse a small fixed error label, never print arbitrary response content.
+            raw = response.read(2049)
+            stage = "unknown"
+            allowed = {"token_format","header","jwks_fetch","jwks_parse","jwks_key","key_import","signature","unauthorized",
+                       *("claim_"+k for k in ("claims_shape","iss","aud","sub","repository","repository_id",
+                           "repository_owner_id","actor_id","run_attempt","runner_environment","ref_type","workflow_sha",
+                           "ref","event_name","workflow_ref","job_workflow_ref","environment","sha","run_id",
+                           "time_type","expired","not_before","issued_at","lifetime"))}
+            try:
+                value = json.loads(raw).get("stage")
+                if isinstance(value,str) and value in allowed:
+                    stage = value
+            except (ValueError, AttributeError):
+                pass
+            raise RuntimeError("OIDC rejected by Worker: " + stage)
         require(response.status in expected, f"Worker rejected {method} {path} (HTTP {response.status})")
         if download:
             size = 0
@@ -202,18 +219,43 @@ def publish(ch,directory):
             and digest(public_apk)==sha,"public install smoke failed")
     print(json.dumps(manifest,ensure_ascii=False))
 
+def verify_production():
+    result = request("GET", "/internal/v1/verify")
+    require(isinstance(result,dict) and result.get("ok") is True, "invalid verification response")
+    require(result.get("wrapKeysReady") is True, "Worker wrap key configuration invalid")
+    initialized = result.get("signingInitialized")
+    require(isinstance(initialized,dict) and set(initialized) == set(PACKAGES)
+            and all(type(v) is bool for v in initialized.values()), "invalid signing readiness response")
+    require(type(result.get("bootstrapEnabled")) is bool and type(result.get("publishEnabled")) is bool,
+            "invalid Worker gate response")
+    print("OIDC verified; wrap keys valid and distinct")
+    print("Worker bootstrap=" + str(result["bootstrapEnabled"]).lower()
+          + " publish=" + str(result["publishEnabled"]).lower())
+    print("Signing initialized: admin=" + str(initialized["admin"]).lower()
+          + " customer=" + str(initialized["customer"]).lower())
+    return result
+
 def main():
     ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
-    require(ch in PACKAGES and operation in ("bootstrap","publish"),"invalid operation")
+    require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
             and re.fullmatch(r"[1-9][0-9]*",os.environ.get("GITHUB_ACTOR_ID","")) is not None
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
-    require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
-            "production operation disabled")
+    if operation != "verify":
+        require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
+                "production operation disabled")
     origin()
+    status = verify_production()
+    if operation == "verify":
+        return
+    if operation == "bootstrap":
+        require(status["bootstrapEnabled"] and not status["publishEnabled"], "Worker bootstrap gate disabled or publish enabled")
+        require(not status["signingInitialized"][ch], "signing already initialized; do not regenerate")
+    else:
+        require(status["publishEnabled"] and status["signingInitialized"][ch], "Worker publish gate or signing not ready")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
         directory=pathlib.Path(tmp)

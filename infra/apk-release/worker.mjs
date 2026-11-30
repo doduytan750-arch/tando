@@ -156,6 +156,19 @@ export function handler(auth=authorize) {
         if(!objectMatches(head,m.size,m.sha256)) return error(503,'artifact_unavailable');
         return await download(req,bucket,m.objectKey,head);
       }
+      // Read-only diagnostic. Never reads/decrypts signing material or mutates R2.
+      // Fixed failure labels disclose no token, claim values, key data or exception text.
+      if(url.pathname==='/internal/v1/verify' && req.method==='GET') {
+        let reason='unauthorized';
+        const claims=await auth(req,undefined,r=>{reason=r;});
+        if(!claims) return json({error:'unauthorized',stage:reason},401);
+        let wrapKeysReady=false;
+        try { await wrappingKey(env,'admin'); await wrappingKey(env,'customer'); wrapKeysReady=true; } catch {}
+        return json({ok:true,wrapKeysReady,
+          bootstrapEnabled:env.SIGNING_BOOTSTRAP_ENABLED==='true',
+          publishEnabled:env.PUBLISH_ENABLED==='true',
+          signingInitialized:{admin:!!await bucket.head(signingKey('admin')),customer:!!await bucket.head(signingKey('customer'))}});
+      }
       const path=/^\/internal\/v1\/(admin|customer)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
       if(!path) return error(404,'not_found');
       const claims=await auth(req);

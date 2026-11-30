@@ -130,3 +130,28 @@ class ReleaseTests(unittest.TestCase):
             api.assert_called_once_with(f"repos/{approval.REPO}/collaborators/trusted-user/permission")
             main_check.assert_called_once()
             connection.return_value.request.assert_called_once()
+
+
+    def test_verify_does_not_require_mutation_gates_or_generate_keys(self):
+        env = {"CHANNEL":"admin","OPERATION":"verify","GITHUB_REF":"refs/heads/main",
+               "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"doduytan750-arch/tando",
+               "GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1","CONFIRM":"VERIFY-admin",
+               "BOOTSTRAP_ENABLED":"false","PUBLISH_ENABLED":"false"}
+        with patch.dict(os.environ,env,clear=True), patch.object(release,"origin"), \
+                patch.object(release,"verify_production") as check, \
+                patch.object(release,"bootstrap") as bootstrap, patch.object(release,"publish") as publish:
+            release.main()
+            check.assert_called_once()
+            bootstrap.assert_not_called()
+            publish.assert_not_called()
+
+    def test_verification_error_never_echoes_untrusted_response(self):
+        with patch.object(release,"token",return_value="mock"), patch.object(release,"origin",return_value="example.invalid"), \
+                patch.object(release,"require_current_release_access"), \
+                patch.object(release.http.client,"HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 401
+            for body, expected in ((b'{"stage":"claim_sub"}',"claim_sub"),(b'{"stage":"arbitrary-secret"}',"unknown")):
+                response.read.return_value = body
+                with self.assertRaisesRegex(RuntimeError,"^OIDC rejected by Worker: "+expected+"$"):
+                    release.request("GET","/internal/v1/verify")
