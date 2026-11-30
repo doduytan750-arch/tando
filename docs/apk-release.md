@@ -66,6 +66,17 @@ after the new SHA passes CI. These checks are not an atomic cross-service transa
 Official API references: https://docs.github.com/en/actions/reference/security/oidc and
 https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
 
+## Read-only production verification
+
+After exact main CI succeeds and the matching Worker code is deployed, manually dispatch
+`operation=verify`, `channel=admin`, `confirm=VERIFY-admin` on main. Both mutation gates may
+remain false. The authenticated `/internal/v1/verify` route validates OIDC, checks both wrap
+keys without revealing values, and reports only gate and record-existence booleans. It never
+creates a key, decrypts stored records, or writes R2. A 401 reports a fixed diagnostic stage
+on this route only; no token, raw claims or arbitrary response/error text is printed. Normal
+signing API failures remain generic 401. Bootstrap/publish also run this preflight before
+creating keys or building APKs. A valid existing key must never be regenerated.
+
 ## Signing bootstrap (after merge, exact main green, approved production setup)
 
 1. Back up wrap keys in a secure vault and verify the Worker secret bindings exist.
@@ -85,7 +96,9 @@ https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
 ## APK publish (LOT 09 only, after production approval)
 
 For each channel, raise pubspec versionCode, ensure notes/min supported code are valid
-and both native updaters are ready. Set both publish gates true only after approval.
+and both native updaters are ready. Set both publish gates true only after approval,
+with both bootstrap gates explicitly false. Runner and Worker reject either mutation
+mode if the other gate is not exactly false (including absent/invalid values).
 Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Workflow verifies
 main SHA and exact CI success, restores channel key, builds release flavor, verifies
 aapt package/version and apksigner single signer certificate, SHA-256 and byte size.

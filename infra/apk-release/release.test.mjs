@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handler, parseRange, validateManifest } from './worker.mjs';
-import { authorize, claimsAllowed, AUDIENCE } from './oidc.mjs';
+import { authorize, claimsAllowed, claimsFailure, AUDIENCE } from './oidc.mjs';
 
 // Node test double: enforce the fixed byte count, as the Workers runtime does.
 const fixedLengths=[];
@@ -35,6 +35,8 @@ const claims=()=>{const now=Math.floor(Date.now()/1000);return {
 test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   const c=claims();
   assert.ok(claimsAllowed(c));
+  assert.equal(claimsFailure({...c,aud:'wrong'}),'aud');
+  assert.equal(claimsFailure({...c,workflow_sha:'b'.repeat(40)}),'workflow_sha');
   assert.ok(claimsAllowed({...c,actor_id:'42'}));
   assert.ok(claimsAllowed({...c,sub:'repo:doduytan750-arch/tando:environment:apk-production'}));
   for(const [name,value] of Object.entries({iss:'evil',aud:'other',sub:'other',repository_id:'2',
@@ -92,7 +94,7 @@ const manifest=async(ch='admin',v=1,overrides={})=>({
 });
 function setup(){
   const env={RELEASES:new Bucket(),ADMIN_WRAP_KEY:'1'.repeat(64),CUSTOMER_WRAP_KEY:'2'.repeat(64),
-    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'true'};
+    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false'};
   const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?claims():null);
   const call=(path,method='GET',body=null,headers={},auth=true)=>{
     if(body!==null&&!(body instanceof Uint8Array))body=enc.encode(JSON.stringify(body));
@@ -134,8 +136,9 @@ test('private immutable signer, distinct channels, disabled gates',async()=>{
   assert.equal((await stage()).status,403);
 });
 test('no public staged object, immutable upload, verified promotion, independent channels, range',async()=>{
-  const {call,stage,promote}=setup();
+  const {env,call,stage,promote}=setup();
   assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
+  env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
   assert.equal((await call('/v1/apps/admin/latest')).status,404);
   assert.equal((await promote()).status,409);
   assert.equal((await stage()).status,201);
@@ -174,7 +177,8 @@ test('no public staged object, immutable upload, verified promotion, independent
 });
 test('parallel promotions cannot overwrite a newer pointer',async()=>{
   const {env,call,stage,promote}=setup();
-  await call('/internal/v1/admin/signing','PUT',fakeSigning);
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
+  env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
   await stage(1);assert.equal((await promote()).status,200);
   await stage(2);await stage(3);
   const results=await Promise.all([promote(2),promote(3)]);
@@ -183,4 +187,41 @@ test('parallel promotions cannot overwrite a newer pointer',async()=>{
   assert.ok([2,3].includes(latest.versionCode));
   assert.equal((await promote(1)).status,409);
   assert.ok(await env.RELEASES.head('admin/releases/1/manifest.json'));
+});
+
+test('read-only verify reports safe readiness and never returns signing material',async()=>{
+  const {env,call}=setup();
+  env.SIGNING_BOOTSTRAP_ENABLED='false';
+  env.PUBLISH_ENABLED='false';
+  const denied=await call('/internal/v1/verify','GET',null,{},false);
+  assert.equal(denied.status,401);
+  assert.deepEqual(await denied.json(),{error:'unauthorized',stage:'unauthorized'});
+  const result=await call('/internal/v1/verify');
+  assert.equal(result.status,200);
+  assert.deepEqual(await result.json(),{ok:true,wrapKeysReady:true,bootstrapEnabled:false,publishEnabled:false,gatesValid:true,signingInitialized:{admin:false,customer:false}});
+  assert.equal(env.RELEASES.objects.size,0);
+  env.CUSTOMER_WRAP_KEY=env.ADMIN_WRAP_KEY;
+  assert.equal((await (await call('/internal/v1/verify')).json()).wrapKeysReady,false);
+  assert.equal((await call('/internal/v1/verify','POST',{})).status,404);
+  const app=handler();
+  const malformed=await app(new Request('https://release.test/internal/v1/verify',{headers:{authorization:'Bearer not-a-jwt'}}),env);
+  assert.deepEqual(await malformed.json(),{error:'unauthorized',stage:'token_format'});
+});
+
+test('mutually exclusive production gates fail closed, including malformed or missing values',async()=>{
+  const {env,call,stage,promote}=setup();
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
+  for(const invalid of ['true','invalid',undefined]){
+    env.SIGNING_BOOTSTRAP_ENABLED=invalid;env.PUBLISH_ENABLED='true';
+    assert.equal((await stage()).status,403);
+    assert.equal((await promote()).status,403);
+    assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
+    assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,false);
+    env.SIGNING_BOOTSTRAP_ENABLED='true';env.PUBLISH_ENABLED=invalid;
+    assert.equal((await call('/internal/v1/customer/signing','PUT',{...fakeSigning,signerSha256:'b'.repeat(64)})).status,403);
+    assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,false);
+  }
+  assert.equal(env.RELEASES.objects.size,1);
+  env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
+  assert.equal((await stage()).status,201);
 });

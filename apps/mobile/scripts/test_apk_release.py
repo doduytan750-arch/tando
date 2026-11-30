@@ -130,3 +130,45 @@ class ReleaseTests(unittest.TestCase):
             api.assert_called_once_with(f"repos/{approval.REPO}/collaborators/trusted-user/permission")
             main_check.assert_called_once()
             connection.return_value.request.assert_called_once()
+
+
+    def test_verify_does_not_require_mutation_gates_or_generate_keys(self):
+        env = {"CHANNEL":"admin","OPERATION":"verify","GITHUB_REF":"refs/heads/main",
+               "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"doduytan750-arch/tando",
+               "GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1","CONFIRM":"VERIFY-admin",
+               "BOOTSTRAP_ENABLED":"false","PUBLISH_ENABLED":"false"}
+        with patch.dict(os.environ,env,clear=True), patch.object(release,"origin"), \
+                patch.object(release,"verify_production") as check, \
+                patch.object(release,"bootstrap") as bootstrap, patch.object(release,"publish") as publish:
+            release.main()
+            check.assert_called_once()
+            bootstrap.assert_not_called()
+            publish.assert_not_called()
+
+    def test_verification_error_never_echoes_untrusted_response(self):
+        with patch.object(release,"token",return_value="mock"), patch.object(release,"origin",return_value="example.invalid"), \
+                patch.object(release,"require_current_release_access"), \
+                patch.object(release.http.client,"HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 401
+            for body, expected in ((b'{"stage":"claim_sub"}',"claim_sub"),(b'{"stage":"arbitrary-secret"}',"unknown")):
+                response.read.return_value = body
+                with self.assertRaisesRegex(RuntimeError,"^OIDC rejected by Worker: "+expected+"$"):
+                    release.request("GET","/internal/v1/verify")
+
+    def test_conflicting_or_invalid_gates_block_mutations(self):
+        base = {"CHANNEL":"admin","GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch",
+                "GITHUB_REPOSITORY":"doduytan750-arch/tando","GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1"}
+        for op in ("bootstrap","publish"):
+            enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if op=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
+            env = dict(base, OPERATION=op, CONFIRM=op.upper()+"-admin")
+            for bad in ("true","invalid",""):
+                with patch.dict(os.environ,{**env,enabled:"true",disabled:bad},clear=True), patch.object(release,"verify_production") as verify:
+                    with self.assertRaisesRegex(RuntimeError,"conflicting GitHub gates"):
+                        release.main()
+                    verify.assert_not_called()
+            with patch.dict(os.environ,{**env,enabled:"true",disabled:"false"},clear=True), patch.object(release,"origin"), patch.object(release,"verify_production",return_value={"bootstrapEnabled":True,"publishEnabled":True,"gatesValid":False,"signingInitialized":{"admin":True,"customer":False}}), patch.object(release,"bootstrap") as bootstrap, patch.object(release,"publish") as publish:
+                with self.assertRaisesRegex(RuntimeError,"Worker production gates invalid or conflicting"):
+                    release.main()
+                bootstrap.assert_not_called()
+                publish.assert_not_called()
