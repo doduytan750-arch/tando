@@ -350,7 +350,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           excluding: required,
           child: IgnorePointer(ignoring: required, child: shell),
         ),
-        if (required && offer != null)
+        if (required)
           Positioned.fill(
             child: Material(
               color: Theme.of(context).colorScheme.surface,

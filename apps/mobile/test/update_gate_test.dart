@@ -55,7 +55,7 @@ Widget harness(FakeClient client, {bool enabled = true, VoidCallback? business})
             ),
           ]),
           body: Column(children: [
-            if (panel != null) panel,
+            ?panel,
             TextButton(onPressed: business ?? () {}, child: const Text('Business')),
           ]),
         ),
