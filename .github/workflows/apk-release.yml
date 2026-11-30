@@ -105,6 +105,7 @@ jobs:
           MIN_SUPPORTED_VERSION_CODE: ${{ inputs.min_supported_version_code }}
           RELEASE_NOTES: ${{ inputs.notes }}
           TANDO_APK_RELEASE_URL: ${{ vars.TANDO_APK_RELEASE_URL }}
+          TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
           BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
           PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/apk_release.py

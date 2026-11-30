@@ -182,7 +182,17 @@ def verify_apk(apk,ch,name,code,signer):
     hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
     require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
 
+def api_origin():
+    value=os.environ.get("TANDO_API_ORIGIN","")
+    require(re.fullmatch(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::443)?/?",value) is not None,
+            "TANDO_API_ORIGIN must be a configured HTTPS production origin")
+    parsed=urllib.parse.urlsplit(value)
+    require(bool(parsed.hostname) and "." in parsed.hostname and ".." not in parsed.hostname,
+            "TANDO_API_ORIGIN must be a valid DNS host")
+    return "https://"+parsed.hostname
+
 def publish(ch,directory):
+    api=api_origin()
     name,code=version()
     minimum=int(os.environ["MIN_SUPPORTED_VERSION_CODE"])
     notes=os.environ["RELEASE_NOTES"]
@@ -195,7 +205,7 @@ def publish(ch,directory):
     env.pop("GH_TOKEN",None)
     env.pop("GITHUB_TOKEN",None)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
-                    "-t",f"lib/main_{ch}.dart"],cwd=ROOT,env=env,check=True)
+                    "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
     require(apk.is_file() and 0<apk.stat().st_size<=MAX_APK,"APK size outside limit")
     verify_apk(apk,ch,name,code,signer)
