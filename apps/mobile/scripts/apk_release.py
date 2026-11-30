@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Production-only release runner. No secrets in artifacts, CLI arguments or logs."""
+import base64
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import tempfile
+import urllib.parse
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PACKAGES = {"admin": "vn.tando.sales", "customer": "vn.tando.order"}
+AUDIENCE = "tando-apk-release-v1"
+MAX_APK = 100 * 1024 * 1024
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+def token():
+    url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": AUDIENCE})
+    request = urllib.request.Request(url, headers={
+        "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)["value"]
+
+def origin():
+    parsed = urllib.parse.urlsplit(os.environ["TANDO_APK_RELEASE_URL"])
+    require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+            and not parsed.password and parsed.port in (None,443)
+            and parsed.path in ("","/") and not parsed.query and not parsed.fragment,
+            "invalid production Worker URL")
+    require(re.fullmatch(r"tando-apk-release\.[a-z0-9-]+\.workers\.dev", parsed.hostname),
+            "unexpected Worker host")
+    return parsed.hostname
+
+def request(method, path, payload=None, upload=None, download=None, sha=None,
+            public=False, expected=(200,)):
+    headers = {"Accept": "application/json", "User-Agent":"tando-apk-release/1"}
+    if not public:
+        headers["Authorization"] = "Bearer " + token()
+    conn = http.client.HTTPSConnection(origin(), timeout=180)
+    try:
+        if upload:
+            headers.update({"Content-Length":str(upload.stat().st_size),
+                            "Content-Type":"application/vnd.android.package-archive",
+                            "X-Apk-Sha256":sha})
+            with upload.open("rb") as f:
+                conn.request(method,path,body=f,headers=headers)
+        else:
+            body = json.dumps(payload,separators=(",",":")).encode() if payload is not None else None
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                headers["Content-Length"] = str(len(body))
+            conn.request(method,path,body=body,headers=headers)
+        response = conn.getresponse()
+        require(response.status in expected, f"Worker rejected {method} {path} (HTTP {response.status})")
+        if download:
+            size = 0
+            with download.open("wb") as f:
+                while chunk := response.read(1024*1024):
+                    size += len(chunk)
+                    require(size <= MAX_APK, "readback too large")
+                    f.write(chunk)
+            return size
+        raw = response.read(65537)
+        require(len(raw) <= 65536, "oversized response")
+        return json.loads(raw) if raw else None
+    finally:
+        conn.close()
+
+def fingerprint(path, password):
+    env = dict(os.environ, TANDO_KEY_PASSWORD=password)
+    der = subprocess.check_output(["keytool","-exportcert","-alias","tando",
+        "-keystore",str(path),"-storetype","PKCS12","-storepass:env","TANDO_KEY_PASSWORD"],
+        env=env,stderr=subprocess.DEVNULL)
+    return hashlib.sha256(der).hexdigest()
+
+def restore(ch, directory):
+    data = request("GET",f"/internal/v1/{ch}/signing")
+    password = data["password"]
+    require(re.fullmatch(r"[a-f0-9]{48}",password), "invalid signing password format")
+    path = directory / "signing.p12"
+    path.write_bytes(base64.b64decode(data["p12"],validate=True))
+    path.chmod(0o600)
+    signer = fingerprint(path,password)
+    require(signer == data["signerSha256"], "restored certificate mismatch")
+    return path,password,signer
+
+def bootstrap(ch, directory):
+    password = secrets.token_hex(24)
+    env = dict(os.environ,TANDO_KEY_PASSWORD=password)
+    path = directory / "new.p12"
+    subprocess.run(["keytool","-genkeypair","-alias","tando","-keyalg","RSA",
+        "-keysize","3072","-sigalg","SHA256withRSA","-validity","10000",
+        "-dname",f"CN=Tan Do {ch}, O=Tan Do, C=VN","-keystore",str(path),
+        "-storetype","PKCS12","-storepass:env","TANDO_KEY_PASSWORD"],
+        env=env,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    path.chmod(0o600)
+    cert = fingerprint(path,password)
+    result = request("PUT",f"/internal/v1/{ch}/signing",payload={
+        "p12":base64.b64encode(path.read_bytes()).decode(),
+        "password":password,"signerSha256":cert},expected=(201,))
+    require(result["signerSha256"] == cert,"bootstrap fingerprint mismatch")
+    _,_,restored = restore(ch,directory)
+    require(restored == cert,"key readback mismatch")
+    print(f"{ch} durable signer SHA-256: {cert}")
+
+def version():
+    match = re.search(r"(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?)\+([0-9]+)\s*$",
+                      (ROOT/"pubspec.yaml").read_text())
+    require(match is not None,"invalid pubspec version")
+    name,code=match.group(1),int(match.group(2))
+    require(0<code<=2100000000 and len(name)<=64,"invalid Android version")
+    return name,code
+
+def build_tools():
+    sdk = pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"
+    candidates = sorted((p for p in sdk.iterdir() if re.fullmatch(r"\d+\.\d+\.\d+",p.name)
+                         and (p/"apksigner").is_file() and (p/"aapt").is_file()),
+                        key=lambda p:tuple(map(int,p.name.split("."))))
+    require(bool(candidates),"Android build tools missing")
+    return candidates[-1]
+
+def verify_apk(apk,ch,name,code,signer):
+    tools=build_tools()
+    info=subprocess.check_output([str(tools/"aapt"),"dump","badging",str(apk)],text=True)
+    package=re.search(r"(?m)^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",info)
+    require(package and package.groups()==(PACKAGES[ch],str(code),name),"APK package/version mismatch")
+    certs=subprocess.check_output([str(tools/"apksigner"),"verify","--verbose","--print-certs",str(apk)],text=True)
+    hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
+    require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
+
+def publish(ch,directory):
+    name,code=version()
+    minimum=int(os.environ["MIN_SUPPORTED_VERSION_CODE"])
+    notes=os.environ["RELEASE_NOTES"]
+    require(0<minimum<=code and 0<len(notes)<=2000,"invalid release notes/min version")
+    key,password,signer=restore(ch,directory)
+    env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
+    # Strip the OIDC minting credentials from the build subprocess.
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
+    subprocess.run(["flutter","build","apk","--release","--flavor",ch,
+                    "-t",f"lib/main_{ch}.dart"],cwd=ROOT,env=env,check=True)
+    apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
+    require(apk.is_file() and 0<apk.stat().st_size<=MAX_APK,"APK size outside limit")
+    verify_apk(apk,ch,name,code,signer)
+    size=apk.stat().st_size
+    sha=digest(apk)
+    prefix=f"/internal/v1/{ch}/releases/{code}"
+    request("PUT",prefix+"/apk",upload=apk,sha=sha,expected=(200,201))
+    readback=directory/"readback.apk"
+    require(request("GET",prefix+"/apk",download=readback)==size and digest(readback)==sha,
+            "private R2 readback mismatch")
+    verify_apk(readback,ch,name,code,signer)
+    manifest={"schema":1,"app":ch,"channel":ch,"packageName":PACKAGES[ch],
+        "versionCode":code,"versionName":name,"minSupportedVersionCode":minimum,
+        "size":size,"sha256":sha,"signerSha256":signer,
+        "objectKey":f"{ch}/releases/{code}/tando-{ch}.apk","notes":notes,
+        "releasedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")}
+    request("POST",prefix+"/promote",payload=manifest)
+    latest=request("GET",f"/v1/apps/{ch}/latest",public=True)
+    require(all(latest.get(k)==v for k,v in manifest.items()),"public manifest smoke failed")
+    public_apk=directory/"public.apk"
+    require(request("GET",f"/v1/apps/{ch}/install.apk",download=public_apk,public=True)==size
+            and digest(public_apk)==sha,"public install smoke failed")
+    print(json.dumps(manifest,ensure_ascii=False))
+
+def main():
+    ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
+    require(ch in PACKAGES and operation in ("bootstrap","publish"),"invalid operation")
+    require(os.environ.get("GITHUB_REF")=="refs/heads/main"
+            and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+            and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
+            and os.environ.get("GITHUB_ACTOR_ID")=="362975011","release context rejected")
+    require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
+    require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
+            "production operation disabled")
+    origin()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
+        directory=pathlib.Path(tmp)
+        if operation=="bootstrap":
+            bootstrap(ch,directory)
+        else:
+            publish(ch,directory)
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Do not print arbitrary exception text/response content that could contain key material.
+        if type(exc) is RuntimeError:
+            print("Release failed:",str(exc))
+        else:
+            print("Release failed:",type(exc).__name__)
+        raise SystemExit(1)

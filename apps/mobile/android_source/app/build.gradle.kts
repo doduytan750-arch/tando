@@ -37,7 +37,23 @@ android {
             resValue("string", "app_name", "Tân Đô Order")
         }
     }
-    // No debug-signing fallback for release. Durable release keys in LOT 01.
+    // Only the OIDC release runner provides the selected channel's durable key.
+    // Ordinary CI remains debug-only; never fall back to a debug key for release.
+    val signingStore = System.getenv("TANDO_SIGNING_STORE")
+    val signingPassword = System.getenv("TANDO_SIGNING_PASSWORD")
+    if (signingStore != null || signingPassword != null) {
+        require(!signingStore.isNullOrBlank() && !signingPassword.isNullOrBlank()) {
+            "Incomplete Tando release signing configuration"
+        }
+        val durable = signingConfigs.create("tandoRelease") {
+            storeFile = file(signingStore!!)
+            storePassword = signingPassword
+            keyAlias = "tando"
+            keyPassword = signingPassword
+            storeType = "PKCS12"
+        }
+        buildTypes.getByName("release").signingConfig = durable
+    }
 }
 
 flutter {
