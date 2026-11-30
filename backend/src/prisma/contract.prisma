@@ -1,0 +1,199 @@
+// use prisma-8
+// Tân Đô data contract (Prisma 8, PostgreSQL). Source of truth for the
+// contract.json / contract.d.ts beside it and for migrations/app.
+// Mirrors the LOT 00 business schema; enums are stored as text like the
+// original SQLite schema, and money stays a non-negative integer.
+
+enum UserRole {
+  @@type("pg/text@1")
+  ADMIN = "ADMIN"
+  CUSTOMER = "CUSTOMER"
+}
+
+enum OrderStatus {
+  @@type("pg/text@1")
+  NEW = "NEW"
+  CONFIRMED = "CONFIRMED"
+  DELIVERING = "DELIVERING"
+  COMPLETED = "COMPLETED"
+  CANCELLED = "CANCELLED"
+}
+
+enum AppChannel {
+  @@type("pg/text@1")
+  ADMIN = "ADMIN"
+  CUSTOMER = "CUSTOMER"
+}
+
+model User {
+  id String @id @onCreate(cuid(2))
+  authSubject String @unique
+  email String @unique
+  role UserRole @default(CUSTOMER)
+  active Boolean @default(true)
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  customer Customer?
+  history OrderStatusHistory[]
+  notifications Notification[]
+  deviceTokens DeviceToken[]
+
+  @@map("users")
+}
+
+model Customer {
+  id String @id @onCreate(cuid(2))
+  userId String @unique
+  code String @unique
+  name String
+  storeName String?
+  phone String?
+  notes String?
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  addresses CustomerAddress[]
+  orders Order[]
+
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id String @id @onCreate(cuid(2))
+  customerId String
+  label String
+  recipient String
+  phone String
+  address String
+  isDefault Boolean @default(false)
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([customerId])
+  @@map("customer_addresses")
+}
+
+model ProductGroup {
+  id String @id @onCreate(cuid(2))
+  name String @unique
+  active Boolean @default(true)
+  sortOrder Int @default(0)
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  products Product[]
+
+  @@map("product_groups")
+}
+
+model Product {
+  id String @id @onCreate(cuid(2))
+  groupId String
+  sku String @unique
+  name String
+  unit String
+  priceVnd BigInt
+  imageKey String?
+  active Boolean @default(true)
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  group ProductGroup @relation(fields: [groupId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  orderItems OrderItem[]
+
+  @@index([groupId, active])
+  @@check(expression: sql`"priceVnd" >= 0`, name: "products_pricevnd_nonnegative")
+  @@map("products")
+}
+
+model Order {
+  id String @id @onCreate(cuid(2))
+  customerId String
+  code String @unique
+  idempotencyKey String
+  status OrderStatus @default(NEW)
+  totalVnd BigInt
+  recipient String
+  phone String
+  addressSnapshot String
+  notes String?
+  completedAt DateTime?
+  createdAt temporal.CreatedAt
+  updatedAt temporal.UpdatedAt
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  items OrderItem[]
+  history OrderStatusHistory[]
+
+  @@unique([customerId, idempotencyKey])
+  @@index([customerId, createdAt])
+  @@index([status, completedAt])
+  @@check(expression: sql`"totalVnd" >= 0`, name: "orders_totalvnd_nonnegative")
+  @@map("orders")
+}
+
+model OrderItem {
+  id String @id @onCreate(cuid(2))
+  orderId String
+  productId String?
+  skuSnapshot String
+  nameSnapshot String
+  unitSnapshot String
+  quantity Int
+  unitPriceVnd BigInt
+  lineTotalVnd BigInt
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([skuSnapshot])
+  @@check(expression: sql`"quantity" > 0`, name: "order_items_quantity_positive")
+  @@check(expression: sql`"unitPriceVnd" >= 0`, name: "order_items_unitpricevnd_nonnegative")
+  @@check(expression: sql`"lineTotalVnd" >= 0`, name: "order_items_linetotalvnd_nonnegative")
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id String @id @onCreate(cuid(2))
+  orderId String
+  actorId String
+  fromStatus OrderStatus?
+  toStatus OrderStatus
+  note String?
+  createdAt temporal.CreatedAt
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([orderId, createdAt])
+  @@index([actorId])
+  @@map("order_status_history")
+}
+
+model Notification {
+  id String @id @onCreate(cuid(2))
+  userId String
+  kind String
+  title String
+  body String
+  dedupeKey String
+  orderId String?
+  readAt DateTime?
+  createdAt temporal.CreatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+model DeviceToken {
+  id String @id @onCreate(cuid(2))
+  userId String
+  token String @unique
+  channel AppChannel
+  active Boolean @default(true)
+  updatedAt temporal.UpdatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId, active])
+  @@map("device_tokens")
+}
