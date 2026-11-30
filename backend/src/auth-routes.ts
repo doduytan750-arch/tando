@@ -110,9 +110,17 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
           break;
         case "logout": {
           keys(body, []);
-          const token = sessionToken(req);
-          if (token) await neon.action("/sign-out", {}, token);
+          // Expire the browser cookie even if parsing or upstream revocation fails.
+          // Respond here because the generic error handler strips Set-Cookie.
           clearClientSession(res);
+          try {
+            const token = sessionToken(req);
+            if (token) await neon.action("/sign-out", {}, token);
+          } catch (error) {
+            if (error instanceof ApiError) send(res, error.status, {error: error.code});
+            else send(res, 503, {error: "service_unavailable"});
+            return true;
+          }
           break;
         }
       }
