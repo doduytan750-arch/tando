@@ -237,12 +237,12 @@ internal class NativeUpdater(
     }
 
     private fun download(offer: Offer) {
-        val part = file(offer, ".part")
+        val part = file(offer, ".part.apk")
         val meta = file(offer, ".etag")
         val apk = file(offer, ".apk")
         // Prune only this app's updater-owned cache files when starting a new download.
         directory().listFiles()?.filter {
-            it.isFile && it.name.matches(Regex("[0-9]+-[a-f0-9]{64}\\.(part|etag|apk)")) &&
+            it.isFile && it.name.matches(Regex("[0-9]+-[a-f0-9]{64}\\.(part\\.apk|etag|apk)")) &&
                 !it.name.startsWith(offer.key + ".")
         }?.forEach { it.delete() }
 

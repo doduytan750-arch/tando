@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'update_gate.dart';
 
 enum AppChannel { admin, customer }
 
@@ -18,14 +19,24 @@ class TandoApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: _FoundationShell(channel: channel),
+      home: UpdateGate(
+        builder: (context, check, panel) => _FoundationShell(
+          channel: channel, checkUpdate: check, updatePanel: panel,
+        ),
+      ),
     );
   }
 }
 
 class _FoundationShell extends StatefulWidget {
-  const _FoundationShell({required this.channel});
+  const _FoundationShell({
+    required this.channel,
+    this.checkUpdate,
+    this.updatePanel,
+  });
   final AppChannel channel;
+  final VoidCallback? checkUpdate;
+  final Widget? updatePanel;
 
   @override
   State<_FoundationShell> createState() => _FoundationShellState();
@@ -53,8 +64,22 @@ class _FoundationShellState extends State<_FoundationShell> {
             ('Tài khoản', Icons.person_outline),
           ];
     return Scaffold(
-      appBar: AppBar(title: Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order')),
-      body: Center(
+      appBar: AppBar(
+        title: Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
+        actions: [
+          if (widget.checkUpdate != null)
+            IconButton(
+              tooltip: 'Kiểm tra cập nhật',
+              icon: const Icon(Icons.system_update_outlined),
+              onPressed: widget.checkUpdate,
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (widget.updatePanel != null)
+            Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
+          Expanded(child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -71,6 +96,8 @@ class _FoundationShellState extends State<_FoundationShell> {
             ],
           ),
         ),
+          )),
+        ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selected,
