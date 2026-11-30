@@ -107,3 +107,17 @@ jobs:
           aapt="$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)"
           test -x "$aapt"
           "$aapt" dump badging "$apk" | grep -F "package: name='$EXPECTED_PACKAGE'"
+  release-infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Worker release guards and OIDC tests (no production access)
+        run: node --test infra/apk-release/*.test.mjs
+      - name: Release runner syntax and unit tests
+        run: |
+          python3 -m py_compile apps/mobile/scripts/apk_release.py
+          python3 -m unittest discover -s apps/mobile/scripts -p 'test_apk_release.py'

@@ -149,7 +149,7 @@ export function handler(auth=authorize) {
         if(ver && ver!==String(m.versionCode)) return error(404,'version_not_current');
         const head=await bucket.head(m.objectKey);
         if(!objectMatches(head,m.size,m.sha256)) return error(503,'artifact_unavailable');
-        return download(req,bucket,m.objectKey,head);
+        return await download(req,bucket,m.objectKey,head);
       }
       const path=/^\/internal\/v1\/(admin|customer)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
       if(!path) return error(404,'not_found');

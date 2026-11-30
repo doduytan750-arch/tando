@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { handler, parseRange, validateManifest } from './worker.mjs';
+import { authorize, claimsAllowed, AUDIENCE } from './oidc.mjs';
+
+const enc=new TextEncoder();
+const hex=buffer=>Buffer.from(buffer).toString('hex');
+const digest=async bytes=>hex(await crypto.subtle.digest('SHA-256',bytes));
+const b64url=bytes=>Buffer.from(bytes).toString('base64url');
+const claims=()=>{const now=Math.floor(Date.now()/1000);return {
+  iss:'https://token.actions.githubusercontent.com',aud:AUDIENCE,
+  sub:'repo:doduytan750-arch@362975011/tando@1477542537:environment:apk-production',
+  repository:'doduytan750-arch/tando',repository_id:'1477542537',repository_owner_id:'362975011',
+  actor_id:'362975011',ref:'refs/heads/main',event_name:'workflow_dispatch',
+  workflow_ref:'doduytan750-arch/tando/.github/workflows/apk-release.yml@refs/heads/main',
+  environment:'apk-production',sha:'a'.repeat(40),run_id:'1234',iat:now,nbf:now,exp:now+300
+};};
+test('OIDC trust boundaries and real RS256 signature verification',async()=>{
+  const c=claims();
+  assert.ok(claimsAllowed(c));
+  assert.ok(claimsAllowed({...c,sub:'repo:doduytan750-arch/tando:environment:apk-production'}));
+  for(const [name,value] of Object.entries({iss:'evil',aud:'other',sub:'other',repository_id:'2',
+    repository_owner_id:'3',repository:'fork/tando',actor_id:'4',ref:'refs/heads/pr',
+    event_name:'pull_request',workflow_ref:'other.yml',job_workflow_ref:'other.yml',
+    environment:'preview',exp:c.iat-1,nbf:c.iat+1000,iat:c.iat-1000,sha:'oops'})){
+    assert.equal(claimsAllowed({...c,[name]:value}),false,name);
+  }
+  const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,
+    publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+  const jwk={...await crypto.subtle.exportKey('jwk',keys.publicKey),kid:'test-key',alg:'RS256',use:'sig'};
+  const jwks=async url=>{assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');return Response.json({keys:[jwk]});};
+  const h=b64url(JSON.stringify({alg:'RS256',kid:'test-key'}));
+  const p=b64url(JSON.stringify(c));
+  const sig=b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,enc.encode(h+'.'+p)));
+  const req=t=>new Request('https://release.test/internal',{headers:{authorization:'Bearer '+t}});
+  assert.deepEqual(await authorize(req(h+'.'+p+'.'+sig),jwks),c);
+  assert.equal(await authorize(req(h+'.'+p+'.'+b64url(new Uint8Array(256))),jwks),null);
+  assert.equal(await authorize(req(h+'.'+b64url(JSON.stringify({...c,run_id:'1235'}))+'.'+sig),jwks),null);
+  assert.equal(await authorize(req(h+'.'+p+'.'+sig),async()=>Response.json({keys:[]})),null);
+});
+class Bucket {
+  objects=new Map();
+  serial=0;
+  async head(k){return this.objects.get(k)||null;}
+  async get(k,opt={}){
+    const o=await this.head(k);
+    if(!o)return null;
+    if(opt.onlyIf?.etagMatches&&opt.onlyIf.etagMatches!==o.etag)return {...o,body:undefined};
+    const range=opt.range;
+    const bytes=range?o.bytes.slice(range.offset,range.offset+range.length):o.bytes;
+    return {...o,body:new Response(bytes).body,json:async()=>JSON.parse(new TextDecoder().decode(bytes))};
+  }
+  async put(k,value,opt={}){
+    const bytes=new Uint8Array(await new Response(value).arrayBuffer());
+    const sha=await digest(bytes);
+    if(opt.sha256&&opt.sha256!==sha)throw Error('bad checksum');
+    const old=this.objects.get(k);
+    if(opt.onlyIf?.etagDoesNotMatch==='*'&&old)return null;
+    if(opt.onlyIf?.etagMatches&&old?.etag!==opt.onlyIf.etagMatches)return null;
+    const etag=String(++this.serial);
+    const o={key:k,bytes,size:bytes.length,etag,httpEtag:'"'+etag+'"',
+      checksums:opt.sha256?{sha256:Buffer.from(sha,'hex')}:{}};
+    this.objects.set(k,o);return o;
+  }
+}
+const APK=enc.encode('test-apk-content');
+const signer='a'.repeat(64);
+const fakeSigning={p12:'dGVzdA==',password:'a'.repeat(48),signerSha256:signer};
+const manifest=async(ch='admin',v=1,overrides={})=>({
+  schema:1,app:ch,channel:ch,packageName:ch==='admin'?'vn.tando.sales':'vn.tando.order',
+  versionCode:v,versionName:'1.0.0',minSupportedVersionCode:1,size:APK.length,
+  sha256:await digest(APK),signerSha256:signer,objectKey:ch+'/releases/'+v+'/tando-'+ch+'.apk',
+  notes:'test',releasedAt:'2026-11-30T00:00:00.000Z',...overrides
+});
+function setup(){
+  const env={RELEASES:new Bucket(),ADMIN_WRAP_KEY:'1'.repeat(64),CUSTOMER_WRAP_KEY:'2'.repeat(64),
+    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'true'};
+  const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?claims():null);
+  const call=(path,method='GET',body=null,headers={},auth=true)=>{
+    if(body!==null&&!(body instanceof Uint8Array))body=enc.encode(JSON.stringify(body));
+    if(body!==null)headers={...headers,'content-length':String(body.length)};
+    return app(new Request('https://release.test'+path,{method,headers:{...headers,...(auth?{authorization:'Bearer test'}:{})},body}),env);
+  };
+  const stage=async(v=1,ch='admin',bytes=APK)=>call('/internal/v1/'+ch+'/releases/'+v+'/apk','PUT',bytes,{'x-apk-sha256':await digest(bytes)});
+  const promote=async(v=1,overrides={})=>call('/internal/v1/admin/releases/'+v+'/promote','POST',await manifest('admin',v,overrides));
+  return {env,call,stage,promote};
+}
+test('manifest validation and Range parsing',async()=>{
+  const m=await manifest();
+  assert.ok(validateManifest(m,'admin',1));
+  for(const change of [{packageName:'vn.tando.order'},{objectKey:'_private/signing/admin.json'},
+    {minSupportedVersionCode:2},{sha256:'wrong'},{size:0},{versionCode:0},{releasedAt:'yesterday'}]){
+    assert.ok(!validateManifest({...m,...change},'admin',1));
+  }
+  assert.deepEqual(parseRange('bytes=2-4',10),{offset:2,length:3});
+  assert.deepEqual(parseRange('bytes=8-',10),{offset:8,length:2});
+  assert.deepEqual(parseRange('bytes=-4',10),{offset:6,length:4});
+  for(const r of ['bytes=10-','bytes=4-3','bytes=-0','bytes=0-1,4-5','items=0-1'])assert.equal(parseRange(r,10),false);
+});
+test('private immutable signer, distinct channels, disabled gates',async()=>{
+  const {env,call,stage}=setup();
+  assert.equal((await call('/internal/v1/admin/signing','GET',null,{},false)).status,401);
+  env.SIGNING_BOOTSTRAP_ENABLED='false';
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,403);
+  env.SIGNING_BOOTSTRAP_ENABLED='true';
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
+  assert.deepEqual(await (await call('/internal/v1/admin/signing')).json(),fakeSigning);
+  const stored=await env.RELEASES.get('_private/signing/admin.json');
+  assert.equal((await stored.json()).password,undefined);
+  assert.ok(!(new TextDecoder().decode(stored.bytes)).includes(fakeSigning.p12));
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,409);
+  assert.equal((await call('/internal/v1/customer/signing','PUT',fakeSigning)).status,409);
+  assert.equal((await call('/internal/v1/customer/signing','PUT',{...fakeSigning,signerSha256:'b'.repeat(64)})).status,201);
+  assert.equal((await call('/_private/signing/admin.json','GET',null,{},false)).status,404);
+  env.PUBLISH_ENABLED='false';
+  assert.equal((await stage()).status,403);
+});
+test('no public staged object, immutable upload, verified promotion, independent channels, range',async()=>{
+  const {call,stage,promote}=setup();
+  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
+  assert.equal((await call('/v1/apps/admin/latest')).status,404);
+  assert.equal((await promote()).status,409);
+  assert.equal((await stage()).status,201);
+  assert.equal((await stage()).status,200);
+  assert.equal((await stage(1,'admin',enc.encode('changed'))).status,409);
+  assert.equal((await call('/v1/apps/admin/download/1.apk')).status,404);
+  const privateRead=await call('/internal/v1/admin/releases/1/apk');
+  assert.equal(await digest(await privateRead.arrayBuffer()),await digest(APK));
+  assert.equal((await promote(1,{sha256:'b'.repeat(64)})).status,409);
+  assert.equal((await promote(1,{signerSha256:'b'.repeat(64)})).status,409);
+  assert.equal((await promote()).status,200);
+  const latest=await call('/v1/apps/admin/latest','GET',null,{},false);
+  assert.equal(latest.headers.get('cache-control'),'no-store');
+  assert.equal((await latest.json()).downloadUrl,'/v1/apps/admin/download/1.apk');
+  assert.equal((await call('/v1/apps/customer/latest')).status,404);
+  assert.equal((await promote()).status,409);
+  assert.equal((await stage()).status,409);
+  const partial=await call('/v1/apps/admin/download/1.apk','GET',null,{range:'bytes=1-3'},false);
+  assert.equal(partial.status,206);
+  assert.equal(partial.headers.get('content-range'),'bytes 1-3/'+APK.length);
+  assert.equal(await partial.text(),new TextDecoder().decode(APK.slice(1,4)));
+  assert.equal((await call('/v1/apps/admin/install.apk','HEAD')).headers.get('content-length'),String(APK.length));
+  assert.equal((await call('/v1/apps/admin/install.apk','GET',null,{range:'bytes=999-'})).status,416);
+  assert.equal((await call('/v1/apps/admin/install.apk','GET',null,{range:'bytes=1-3','if-range':'"other"'})).status,200);
+  assert.equal((await stage(2)).status,201);
+  assert.equal((await promote(2,{minSupportedVersionCode:2})).status,200);
+  assert.equal((await call('/v1/apps/admin/download/1.apk')).status,404);
+  assert.equal((await stage(3)).status,201);
+  assert.equal((await promote(3)).status,409);
+});
+test('parallel promotions cannot overwrite a newer pointer',async()=>{
+  const {env,call,stage,promote}=setup();
+  await call('/internal/v1/admin/signing','PUT',fakeSigning);
+  await stage(1);assert.equal((await promote()).status,200);
+  await stage(2);await stage(3);
+  const results=await Promise.all([promote(2),promote(3)]);
+  assert.ok(results.some(r=>r.status===200));
+  const latest=await (await call('/v1/apps/admin/latest')).json();
+  assert.ok([2,3].includes(latest.versionCode));
+  assert.equal((await promote(1)).status,409);
+  assert.ok(await env.RELEASES.head('admin/releases/1/manifest.json'));
+});
