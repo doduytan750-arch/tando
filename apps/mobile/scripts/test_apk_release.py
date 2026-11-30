@@ -43,6 +43,7 @@ class ReleaseTests(unittest.TestCase):
             ]
             with patch.dict(os.environ, {"GITHUB_SHA":"a"*40, "GH_TOKEN":"test"}), \
                     patch.object(release, "token", return_value="test"), \
+                    patch.object(release, "require_current_actor") as actor_check, \
                     patch.object(release, "origin", return_value="example.invalid"):
                 for method, path, kwargs in cases:
                     with self.subTest(path=path), \
@@ -51,6 +52,7 @@ class ReleaseTests(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "main advanced"):
                             release.request(method, path, **kwargs)
                         gh.assert_called_once()
+                        actor_check.assert_called()
                         connection.return_value.request.assert_not_called()
                 with patch.object(release.subprocess, "run", side_effect=release.subprocess.CalledProcessError(1, ["gh"])), \
                         patch.object(release.http.client, "HTTPSConnection") as connection:
@@ -63,3 +65,68 @@ class ReleaseTests(unittest.TestCase):
                 patch.object(release.subprocess, "run", return_value=SimpleNamespace(stdout="a"*40+"\n")) as gh:
             release.require_current_main()
             self.assertIn("repos/doduytan750-arch/tando/git/ref/heads/main", gh.call_args.args[0])
+
+
+    def test_revoked_actor_blocks_each_sensitive_request(self):
+        import check_release_approval as approval
+        with tempfile.TemporaryDirectory() as directory:
+            apk = pathlib.Path(directory) / "test.apk"
+            apk.write_bytes(b"apk")
+            cases = [
+                ("GET", "/internal/v1/admin/signing", {}),
+                ("PUT", "/internal/v1/admin/signing", {"payload": {"key": "test"}}),
+                ("PUT", "/internal/v1/admin/releases/1/apk", {"upload": apk, "sha": "a"*64}),
+                ("POST", "/internal/v1/admin/releases/1/promote", {"payload": {"versionCode": 1}}),
+            ]
+            env = {"GITHUB_REPOSITORY": approval.REPO, "GITHUB_REF": "refs/heads/main",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+                   "GITHUB_ACTOR": "trusted-user", "GITHUB_ACTOR_ID": "42"}
+            allowed = {"permission": "write", "user": {"id": 42, "type": "User"}}
+            for denied in ("read", "none", "triage"):
+                with self.subTest(permission=denied), patch.dict(os.environ, env, clear=True), \
+                        patch.object(release, "token", return_value="test"), \
+                        patch.object(release, "origin", return_value="example.invalid"), \
+                        patch.object(approval, "api", side_effect=[
+                            allowed, *[dict(allowed, permission=denied) for _ in cases]]) as api, \
+                        patch.object(release, "require_current_main") as main_check, \
+                        patch.object(release.http.client, "HTTPSConnection") as connection:
+                    # The initial permission check succeeds; later requests must not reuse it.
+                    approval.require_current_actor()
+                    for method, path, kwargs in cases:
+                        with self.assertRaisesRegex(RuntimeError, "write or admin"):
+                            release.request(method, path, **kwargs)
+                    self.assertEqual(api.call_count, 1 + len(cases))
+                    main_check.assert_not_called()
+                    connection.return_value.request.assert_not_called()
+
+    def test_permission_api_failure_blocks_mutation(self):
+        import check_release_approval as approval
+        env = {"GITHUB_REPOSITORY": approval.REPO, "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_ACTOR": "trusted-user", "GITHUB_ACTOR_ID": "42"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(release, "token", return_value="test"), \
+                patch.object(release, "origin", return_value="example.invalid"), \
+                patch.object(approval, "api", side_effect=release.subprocess.CalledProcessError(1, ["gh"])), \
+                patch.object(release.http.client, "HTTPSConnection") as connection:
+            with self.assertRaises(release.subprocess.CalledProcessError):
+                release.request("POST", "/internal/v1/admin/releases/1/promote", payload={})
+            connection.return_value.request.assert_not_called()
+
+    def test_current_writer_and_main_checked_before_request(self):
+        import check_release_approval as approval
+        env = {"GITHUB_REPOSITORY": approval.REPO, "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_ACTOR": "trusted-user", "GITHUB_ACTOR_ID": "42"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(release, "token", return_value="test"), \
+                patch.object(release, "origin", return_value="example.invalid"), \
+                patch.object(approval, "api", return_value={"permission": "write", "user": {"id": 42, "type": "User"}}) as api, \
+                patch.object(release, "require_current_main") as main_check, \
+                patch.object(release.http.client, "HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value.status = 200
+            connection.return_value.getresponse.return_value.read.return_value = b'{}'
+            release.request("POST", "/internal/v1/admin/releases/1/promote", payload={})
+            api.assert_called_once_with(f"repos/{approval.REPO}/collaborators/trusted-user/permission")
+            main_check.assert_called_once()
+            connection.return_value.request.assert_called_once()

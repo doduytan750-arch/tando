@@ -45,11 +45,11 @@ def verify_actor(actor_id, permission):
 
 def api(path):
     # gh uses the job's read-only GITHUB_TOKEN; no credentials are printed.
-    result = subprocess.run(["gh", "api", path], capture_output=True, check=True, text=True)
+    result = subprocess.run(["gh", "api", path], capture_output=True, check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
-def main(mode):
-    require(mode in ("preflight", "authorized"), "invalid production check")
+def require_current_actor():
+    """Query current access, never reuse the dispatch-time permission result."""
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
@@ -60,6 +60,15 @@ def main(mode):
             "invalid dispatch actor")
     verify_actor(os.environ.get("GITHUB_ACTOR_ID", ""),
                  api(f"repos/{REPO}/collaborators/{actor}/permission"))
+
+def main(mode):
+    require(mode in ("preflight", "authorized"), "invalid production check")
+    require(os.environ.get("GITHUB_REPOSITORY") == REPO
+            and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
+            "production requires fresh manual dispatch on main")
+    require_current_actor()
     prefix = f"repos/{REPO}/environments/{ENVIRONMENT}"
     protection(api(prefix), api(prefix + "/deployment-branch-policies?per_page=100"))
     print("Production main-only policy and authorized manual dispatch verified")

@@ -33,7 +33,9 @@ Production configuration:
   bypass if using additional protection rules. Never set No restriction.
   Workflow checks the actual GitHub collaborator permission and immutable user ID
   before scheduling production and again in the production job, using the read-only
-  job token. API errors, missing permissions, non-main policy and reruns fail closed.
+  job token. It queries current collaborator access and exact main SHA again before
+  each sensitive signing read and every production mutation. Revoked access, API
+  errors, missing permissions, non-main policy and reruns fail closed.
   GitHub itself enforces any optional configured environment approval rules.
   REST list/get deployment policies may omit type; confirm Branch in the UI.
   Workflow, runner and Worker independently enforce refs/heads/main.
@@ -56,10 +58,11 @@ matching the source SHA; it trusts GitHub dispatch authorization and the exact r
 workflow's collaborator permission gate, not arbitrary actors or fork workflows. Job cannot
 mint a release token on PR. The production job depends on all five exact-main CI jobs.
 Global release concurrency serializes both channels. Before every production write
-(signing bootstrap, APK upload and manifest promotion), the runner re-reads the main
-ref with its read-only GitHub token and rejects a changed SHA or API failure. If main
-advances, dispatch a fresh release after the new SHA passes CI. This is a pre-write
-check, not an atomic cross-service transaction. No reusable cross-project credentials.
+(signing bootstrap, APK upload and manifest promotion), and before reading private
+signing material, the runner rechecks the dispatching user's current write/admin
+permission and the main ref with its read-only GitHub token. Revocation, changed
+SHA, or API failure blocks the request. If main advances, dispatch a fresh release
+after the new SHA passes CI. These checks are not an atomic cross-service transaction. No reusable cross-project credentials.
 Official API references: https://docs.github.com/en/actions/reference/security/oidc and
 https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
 
