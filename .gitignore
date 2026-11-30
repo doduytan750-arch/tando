@@ -28,3 +28,5 @@ apps/mobile/.metadata
 *.iml
 .idea/
 .DS_Store
+.prisma-composer/
+.alchemy/
