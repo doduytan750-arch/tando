@@ -27,9 +27,18 @@ def protection(env, policies):
     require(policy.get("custom_branch_policies") is True and policy.get("protected_branches") is False,
             "custom main-only deployment branch policy required")
     branches = policies.get("branch_policies", [])
+    # The REST list/get schema returns id, node_id and name; type is a create
+    # parameter and may be absent in responses. Require the exact main pattern,
+    # reject an explicit non-branch type if returned, and enforce the actual
+    # refs/heads/main in this script, the workflow job and the Worker OIDC check.
+    # A tag-only main policy cannot authorize a branch run in GitHub.
     require(policies.get("total_count") == 1 and len(branches) == 1
-            and branches[0].get("name") == "main" and branches[0].get("type") == "branch",
-            "production must allow only the main branch")
+            and branches[0].get("name") == "main"
+            and type(branches[0].get("id")) is int
+            and isinstance(branches[0].get("node_id"), str)
+            and bool(branches[0]["node_id"])
+            and branches[0].get("type", "branch") == "branch",
+            "production must have the single exact main deployment policy")
     return env["id"], reviewers
 
 def verify_approval(history, environment_id, reviewers):

@@ -6,14 +6,17 @@ ENV = {"id":123,"name":"apk-production",
        "protection_rules":[{"type":"required_reviewers","prevent_self_review":True,
                             "reviewers":[{"type":"User","reviewer":{"id":42}}]}],
        "deployment_branch_policy":{"custom_branch_policies":True,"protected_branches":False}}
-POLICIES = {"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}
+POLICIES = {"total_count":1,"branch_policies":[{"id":456,"node_id":"policy-node","name":"main"}]}
 
 class ApprovalTests(unittest.TestCase):
     def test_protected_main(self):
         self.assertEqual(protection(ENV, POLICIES),(123,{42}))
+        explicit = copy.deepcopy(POLICIES)
+        explicit["branch_policies"][0]["type"] = "branch"
+        self.assertEqual(protection(ENV, explicit),(123,{42}))
 
     def test_missing_reviewers_self_review_wrong_branch(self):
-        for change in ("missing", "self", "owner_only", "all_branches", "tag", "other"):
+        for change in ("missing", "self", "owner_only", "all_branches", "tag", "other", "wildcard", "bad_shape"):
             env, policies = copy.deepcopy(ENV), copy.deepcopy(POLICIES)
             if change == "missing":
                 env["protection_rules"]=[]
@@ -25,6 +28,10 @@ class ApprovalTests(unittest.TestCase):
                 env["deployment_branch_policy"]=None
             elif change == "tag":
                 policies["branch_policies"][0]["type"]="tag"
+            elif change == "wildcard":
+                policies["branch_policies"][0]["name"]="*"
+            elif change == "bad_shape":
+                del policies["branch_policies"][0]["id"]
             elif change == "other":
                 policies["total_count"]=2
                 policies["branch_policies"].append({"name":"feature/*","type":"branch"})

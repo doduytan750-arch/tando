@@ -35,6 +35,11 @@ Production configuration:
   environment approval it rechecks settings and actual approval history, requiring
   a configured independent reviewer. Missing/malformed settings, inaccessible API,
   absent approval, rejected approval, or rerun attempt block both bootstrap/publish.
+  REST list/get deployment policies return the policy ID, node ID and name, not
+  necessarily the branch/tag type. Preflight requires exactly the name `main`;
+  verify the policy type is Branch when provisioning. The workflow, runner and
+  Worker OIDC separately enforce `refs/heads/main`, so a tag cannot publish;
+  a tag-only policy prevents the branch deployment from starting.
   Dispatch a fresh run rather than rerun. Do not enable either Worker gate without
   verifying the environment and recording approval evidence.
 - Environment variables (not secrets): `TANDO_APK_RELEASE_URL` =
