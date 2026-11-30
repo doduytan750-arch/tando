@@ -1,4 +1,4 @@
-import { authorize, bytes64 } from './oidc.mjs';
+import { authorize, bytes64, JWKS_SNAPSHOT_KEY, JWKS_MAX_BYTES } from './oidc.mjs';
 const PACKAGES = Object.freeze({admin:'vn.tando.sales', customer:'vn.tando.order'});
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_APK = 100 * 1024 * 1024;
@@ -140,6 +140,15 @@ async function promote(req,bucket,env,ch,v,claims) {
   if(!saved) return error(409,'latest_conflict');
   return json(m);
 }
+// Only the authenticated Cloudflare account operator can provision this public-key
+// snapshot through the management plane. No Worker route writes this object.
+async function readJwksSnapshot(bucket) {
+  const object = await bucket.get(JWKS_SNAPSHOT_KEY);
+  if (!object) return null;
+  if (!Number.isSafeInteger(object.size) || object.size < 1 || object.size > JWKS_MAX_BYTES)
+    throw Error('invalid snapshot size');
+  return await object.json();
+}
 export function handler(auth=authorize) {
   return async (req,env) => {
     try {
@@ -159,12 +168,14 @@ export function handler(auth=authorize) {
       // Read-only diagnostic. Never reads/decrypts signing material or mutates R2.
       // Fixed failure labels disclose no token, claim values, key data or exception text.
       if(url.pathname==='/internal/v1/verify' && req.method==='GET') {
-        let reason='unauthorized';
-        const claims=await auth(req,undefined,r=>{reason=r;});
+        let reason='unauthorized', oidcKeySource='unknown';
+        const claims=await auth(req,undefined,r=>{reason=r;},{
+          loadSnapshot:()=>readJwksSnapshot(bucket), reportSource:s=>{oidcKeySource=s;}
+        });
         if(!claims) return json({error:'unauthorized',stage:reason},401);
         let wrapKeysReady=false;
         try { await wrappingKey(env,'admin'); await wrappingKey(env,'customer'); wrapKeysReady=true; } catch {}
-        return json({ok:true,wrapKeysReady,
+        return json({ok:true,wrapKeysReady,oidcKeySource,
           bootstrapEnabled:env.SIGNING_BOOTSTRAP_ENABLED==='true',
           publishEnabled:env.PUBLISH_ENABLED==='true',
           gatesValid:['true','false'].includes(env.SIGNING_BOOTSTRAP_ENABLED) && ['true','false'].includes(env.PUBLISH_ENABLED) && !(env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='true'),
@@ -172,7 +183,7 @@ export function handler(auth=authorize) {
       }
       const path=/^\/internal\/v1\/(admin|customer)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
       if(!path) return error(404,'not_found');
-      const claims=await auth(req);
+      const claims=await auth(req,undefined,undefined,{loadSnapshot:()=>readJwksSnapshot(bucket)});
       if(!claims) return error(401,'unauthorized');
       const [,ch,op,ver,action]=path;
       if(op==='signing') {

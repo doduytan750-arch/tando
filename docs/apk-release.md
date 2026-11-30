@@ -66,6 +66,28 @@ after the new SHA passes CI. These checks are not an atomic cross-service transa
 Official API references: https://docs.github.com/en/actions/reference/security/oidc and
 https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
 
+## GitHub public-key transport recovery
+
+The authoritative JWKS is https://token.actions.githubusercontent.com/.well-known/jwks.
+The Worker uses the fixed HTTPS URL with no redirect or credential forwarding and retries
+transient network/HTTP failures with bounded timeouts. During a primary fetch failure
+only, an account operator may provision a short-lived public JWKS snapshot at
+`_private/oidc/github-jwks.json` in the existing private release bucket. Snapshot format:
+`{schema:1, issuer, jwksUri, fetchedAt, keys}`, where fetchedAt is UTC Unix seconds from
+a fresh direct HTTPS retrieval. Use only the official issuer endpoint, reject redirects
+to other hosts, and retain only its actual RSA public verification fields
+(kty, kid, n, e, alg, use). Never accept keys, timestamps or URLs from the release caller.
+The authenticated Cloudflare account operator already controls the deployed trust code
+and private R2; no application/CI endpoint may write the snapshot. Maximum age one hour,
+checked before and after signature verification; stale, missing, malformed snapshots,
+unknown kids and bad signatures deny access. A successful live JWKS response is
+authoritative, even if its keys are missing or invalid; never fall back after a successful
+response or failed signature. No raw token or signing key is stored in the snapshot.
+If live fetch remains broken, refresh from the official issuer immediately before a
+release via the trusted account management path; do not extend stale timestamps.
+Verify reports live/snapshot as the key source. This is a bounded operational fallback,
+not a permanent guarantee of availability or a bypass of GitHub OIDC.
+
 ## Read-only production verification
 
 After exact main CI succeeds and the matching Worker code is deployed, manually dispatch

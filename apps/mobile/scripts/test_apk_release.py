@@ -151,7 +151,7 @@ class ReleaseTests(unittest.TestCase):
                 patch.object(release.http.client,"HTTPSConnection") as conn:
             response = conn.return_value.getresponse.return_value
             response.status = 401
-            for body, expected in ((b'{"stage":"claim_sub"}',"claim_sub"),(b'{"stage":"arbitrary-secret"}',"unknown")):
+            for body, expected in ((b'{"stage":"claim_sub"}',"claim_sub"),(b'{"stage":"jwks_snapshot_expired"}',"jwks_snapshot_expired"),(b'{"stage":"arbitrary-secret"}',"unknown")):
                 response.read.return_value = body
                 with self.assertRaisesRegex(RuntimeError,"^OIDC rejected by Worker: "+expected+"$"):
                     release.request("GET","/internal/v1/verify")
