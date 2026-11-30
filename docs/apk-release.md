@@ -1,0 +1,137 @@
+# LOT 01 — Android release infrastructure (production only)
+
+## Status and activation
+
+Code/CI review precedes any production mutations. This PR does not publish an APK, create
+a live key, or deploy a preview. LOT 02 native updater and LOT 08/09 signed upgrade QA
+are mandatory before enabling public V1. The production worker and GitHub variables
+default to publish disabled. Do not mark LOT 01 complete until the production smoke and
+both independent durable key fingerprints/backups are verified.
+
+## Deployment contract (Cloudflare)
+
+Account: Tân Đô, `5ee87140bed4c1c37a2f66dfee6436eb`.
+Private R2 bucket `tando-app-releases`, separate from images. No r2.dev public access
+or custom domain on the bucket. Worker `tando-apk-release` serves the only HTTPS API.
+Deploy `infra/apk-release/worker.mjs` and `oidc.mjs` as ES modules using the Cloudflare
+REST Worker script upload API (multipart metadata with main_module and bindings;
+see `infra/apk-release/deploy-contract.json`). Configure account workers.dev
+subdomain if absent, then enable only production Worker hostname; no preview URLs.
+No AWS/R2 access keys in GitHub. Worker uses native R2 binding.
+
+Production configuration:
+- R2 binding `RELEASES` → `tando-app-releases`.
+- Worker secrets `ADMIN_WRAP_KEY`, `CUSTOMER_WRAP_KEY`: independently generated
+  cryptographically random 32-byte lowercase hex. Keep separate secure offline
+  backups, never write values in repo, CI output, chat or deployment manifests.
+  Do not rotate without a tested re-encryption and recovery procedure.
+- Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=false`.
+- GitHub environment `apk-production`: REQUIRED, exact single custom deployment
+  branch policy `main` (branch, not tag), required individual reviewer(s) with at
+  least one trusted GitHub user other than repository owner actor ID 362975011,
+  prevent self-review enabled, administrator bypass disabled. Owner chooses the
+  reviewer(s); no arbitrary account is enrolled. This is a blocking prerequisite.
+  Workflow queries GitHub protection settings before the production job; after
+  environment approval it rechecks settings and actual approval history, requiring
+  a configured independent reviewer. Missing/malformed settings, inaccessible API,
+  absent approval, rejected approval, or rerun attempt block both bootstrap/publish.
+  REST list/get deployment policies return the policy ID, node ID and name, not
+  necessarily the branch/tag type. Preflight requires exactly the name `main`;
+  verify the policy type is Branch when provisioning. The workflow, runner and
+  Worker OIDC separately enforce `refs/heads/main`, so a tag cannot publish;
+  a tag-only policy prevents the branch deployment from starting.
+  Dispatch a fresh run rather than rerun. Do not enable either Worker gate without
+  verifying the environment and recording approval evidence.
+- Environment variables (not secrets): `TANDO_APK_RELEASE_URL` =
+  https://tando-apk-release.<account-subdomain>.workers.dev; 
+  `TANDO_APK_BOOTSTRAP_ENABLED=false`, `TANDO_APK_PUBLISH_ENABLED=false`.
+  The runner currently accepts only the production Worker hostname; custom domains
+  require an explicit reviewed change.
+
+OIDC issuer token.actions.githubusercontent.com; audience tando-apk-release-v1;
+repository ID 1477542537, owner ID 362975011, exact workflow path on refs/heads/main,
+workflow_dispatch, apk-production environment, owner actor, both legacy and immutable
+GitHub environment subjects, signature/expiry/issuer/audience validation. Job cannot
+mint a release token on PR. The production job depends on all five exact-main CI jobs.
+Global release concurrency serializes both channels. Before every production write
+(signing bootstrap, APK upload and manifest promotion), the runner re-reads the main
+ref with its read-only GitHub token and rejects a changed SHA or API failure. If main
+advances, dispatch a fresh release after the new SHA passes CI. This is a pre-write
+check, not an atomic cross-service transaction. No reusable cross-project credentials.
+Official API references: https://docs.github.com/en/actions/reference/security/oidc and
+https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
+
+## Signing bootstrap (after merge, exact main green, approved production setup)
+
+1. Back up wrap keys in a secure vault and verify the Worker secret bindings exist.
+2. Enable bootstrap only (both Worker and GitHub), keep publish disabled.
+3. Manually run APK production release on main: operation bootstrap, channel admin,
+   confirm BOOTSTRAP-admin. Repeat separately for customer, BOOTSTRAP-customer.
+4. Each runner generates its own RSA-3072 PKCS12 key with a random password, uploads
+   via short-lived OIDC, Worker encrypts with AES-256-GCM and channel-specific AAD,
+   and writes `_private/signing/<channel>.json` with an atomic create-only condition.
+   Read back and verify public certificate SHA-256. Never reinitialize an existing key.
+5. Back up both encrypted R2 objects separately from the wrap keys; verify restore
+   in a protected offline environment without printing secrets. Record only public
+   cert fingerprints in issue; disable bootstrap on both systems immediately.
+   If key is lost or missing, STOP and restore from backup; do not regenerate.
+   Temp key files are 0600 in ephemeral runner temp; no artifact upload or caching of keys.
+
+## APK publish (LOT 09 only, after production approval)
+
+For each channel, raise pubspec versionCode, ensure notes/min supported code are valid
+and both native updaters are ready. Set both publish gates true only after approval.
+Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Workflow verifies
+main SHA and exact CI success, restores channel key, builds release flavor, verifies
+aapt package/version and apksigner single signer certificate, SHA-256 and byte size.
+It streams APK to R2 with create-only condition and R2 SHA-256 validation, independently
+downloads through the authenticated Worker, recomputes hash/size and repeats signer and
+package checks; only then promotes. Worker matches stored digest/size and durable signer,
+rejects non-monotonic code/minimum, stores immutable history, and CAS-updates latest.
+Private staging is never exposed before promotion. Public smoke fetches manifest and APK.
+Limit single upload to 100 MiB and check account request-size limit before larger releases.
+A failed smoke after promotion requires incident review and forward-fix with a higher
+versionCode. Never downgrade or overwrite; if a failed partial run staged different
+bytes or a history record exists, use a higher code after investigating.
+
+## LOT 02 public contract
+
+No app session or ticket is required for these HTTPS endpoints. APKs contain no secrets;
+admin business data remains protected by backend role/auth. Bucket/key records are not
+publicly accessible directly. Both channels use the same schema and separate paths.
+
+| Method | Route | Result |
+| --- | --- | --- |
+| GET | /health | JSON ok (liveness) |
+| GET | /v1/apps/admin/latest | Latest manifest, or 404 no_release |
+| GET | /v1/apps/customer/latest | Same, independent customer channel |
+| GET / HEAD | /v1/apps/{channel}/install.apk | Current signed APK; 404 until published |
+| GET / HEAD | /v1/apps/{channel}/download/{versionCode}.apk | Current immutable version only; 404 if no longer current |
+
+Manifest schema 1: app/channel, packageName (admin vn.tando.sales, customer vn.tando.order),
+versionCode, versionName, minSupportedVersionCode, size (bytes), sha256 (lowercase hex),
+signerSha256 (lowercase hex), objectKey (logical ID, not an R2 URL), notes, releasedAt UTC,
+downloadUrl (relative versioned endpoint, resolve against configured Worker origin).
+Latest and download responses use no-store. Workers FixedLengthStream ensures the
+runtime emits the correct Content-Length for full/ranged GET. Download supports single byte Range, 206
+Content-Range, ETag, If-Range, 416 invalid range and HEAD. On version change/404, app
+must fetch latest and restart its partial download; never append bytes from another
+version. Check length, SHA-256, package, version, and installed signer before invoking
+Android installer. No silent install/uninstall.
+
+Internal API: GET/PUT /internal/v1/{channel}/signing, PUT/GET
+/internal/v1/{channel}/releases/{versionCode}/apk, POST
+/internal/v1/{channel}/releases/{versionCode}/promote. OIDC only; no list/delete/arbitrary keys.
+Immutable APKs `{channel}/releases/{versionCode}/tando-{channel}.apk`;
+history `{channel}/releases/{versionCode}/manifest.json`; pointer `{channel}/latest.json`.
+History is private (including possible orphan manifests from failed CAS); public only latest.
+
+## Verification checklist
+
+- PR CI: backend, Flutter, Android debug packages (both), release-infra test job.
+- Review exact head; no merge until CI and Codex review clean.
+- After merge: verify exact main CI; provision bucket, Worker, env and secrets;
+  smoke /health, both latest 404, anonymous internal 401, no direct bucket access.
+- Verify independent signing certs, backup and restore; publish gates stay false.
+- No real APK publication before LOT 09. Signed upgrade/device QA for both channels
+  is LOT 08. Production checks are not proven by the mocked R2 tests.
