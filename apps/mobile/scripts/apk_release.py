@@ -45,6 +45,17 @@ def origin():
             "unexpected Worker host")
     return parsed.hostname
 
+def require_current_main():
+    """Fail closed if main advanced since this exact SHA passed the CI gate."""
+    expected = os.environ.get("GITHUB_SHA", "")
+    require(re.fullmatch(r"[a-f0-9]{40}", expected) is not None, "invalid release commit SHA")
+    require(bool(os.environ.get("GH_TOKEN")), "missing read-only GitHub token")
+    result = subprocess.run(
+        ["gh", "api", "--method", "GET",
+         "repos/doduytan750-arch/tando/git/ref/heads/main", "--jq", ".object.sha"],
+        check=True, capture_output=True, text=True, timeout=30)
+    require(result.stdout.strip() == expected, "main advanced; dispatch a fresh release after CI passes")
+
 def request(method, path, payload=None, upload=None, download=None, sha=None,
             public=False, expected=(200,)):
     headers = {"Accept": "application/json", "User-Agent":"tando-apk-release/1"}
@@ -57,12 +68,15 @@ def request(method, path, payload=None, upload=None, download=None, sha=None,
                             "Content-Type":"application/vnd.android.package-archive",
                             "X-Apk-Sha256":sha})
             with upload.open("rb") as f:
+                require_current_main()
                 conn.request(method,path,body=f,headers=headers)
         else:
             body = json.dumps(payload,separators=(",",":")).encode() if payload is not None else None
             if body is not None:
                 headers["Content-Type"] = "application/json"
                 headers["Content-Length"] = str(len(body))
+            if method in ("PUT", "POST", "PATCH", "DELETE"):
+                require_current_main()
             conn.request(method,path,body=body,headers=headers)
         response = conn.getresponse()
         require(response.status in expected, f"Worker rejected {method} {path} (HTTP {response.status})")
@@ -149,9 +163,11 @@ def publish(ch,directory):
     require(0<minimum<=code and 0<len(notes)<=2000,"invalid release notes/min version")
     key,password,signer=restore(ch,directory)
     env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
-    # Strip the OIDC minting credentials from the build subprocess.
+    # Strip release credentials from the build subprocess.
     env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
     env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
+    env.pop("GH_TOKEN",None)
+    env.pop("GITHUB_TOKEN",None)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
                     "-t",f"lib/main_{ch}.dart"],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"

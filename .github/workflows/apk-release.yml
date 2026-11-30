@@ -97,6 +97,7 @@ jobs:
           flutter pub get --enforce-lockfile
       - name: Bootstrap or sign, verify, upload, read back, promote
         env:
+          GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation }}
           CHANNEL: ${{ inputs.channel }}
           CONFIRM: ${{ inputs.confirm }}

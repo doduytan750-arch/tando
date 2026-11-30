@@ -53,7 +53,11 @@ repository ID 1477542537, owner ID 362975011, exact workflow path on refs/heads/
 workflow_dispatch, apk-production environment, owner actor, both legacy and immutable
 GitHub environment subjects, signature/expiry/issuer/audience validation. Job cannot
 mint a release token on PR. The production job depends on all five exact-main CI jobs.
-Global release concurrency serializes both channels. No reusable cross-project credentials.
+Global release concurrency serializes both channels. Before every production write
+(signing bootstrap, APK upload and manifest promotion), the runner re-reads the main
+ref with its read-only GitHub token and rejects a changed SHA or API failure. If main
+advances, dispatch a fresh release after the new SHA passes CI. This is a pre-write
+check, not an atomic cross-service transaction. No reusable cross-project credentials.
 Official API references: https://docs.github.com/en/actions/reference/security/oidc and
 https://developers.cloudflare.com/r2/api/workers/workers-api-reference/.
 
