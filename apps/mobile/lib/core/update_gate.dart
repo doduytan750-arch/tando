@@ -288,7 +288,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
               full ? 'Cần cập nhật để tiếp tục' : 'Có bản cập nhật mới',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text('Phiên bản ' + offer.versionName),
+            Text('Phiên bản ${offer.versionName}'),
             if (offer.notes.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(offer.notes, maxLines: full ? 12 : 3, overflow: TextOverflow.ellipsis),
@@ -296,7 +296,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
             if (_downloading) ...[
               const SizedBox(height: 12),
               LinearProgressIndicator(value: _progress),
-              Text('Đang tải ' + (((_progress ?? 0) * 100).round()).toString() + '%'),
+              Text('Đang tải ${((_progress ?? 0) * 100).round()}%'),
             ],
             if (_message != null)
               Padding(
@@ -350,7 +350,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           excluding: required,
           child: IgnorePointer(ignoring: required, child: shell),
         ),
-        if (required)
+        if (required && offer != null)
           Positioned.fill(
             child: Material(
               color: Theme.of(context).colorScheme.surface,

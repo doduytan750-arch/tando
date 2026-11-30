@@ -79,24 +79,26 @@ class _FoundationShellState extends State<_FoundationShell> {
         children: [
           if (widget.updatePanel != null)
             Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
-          Expanded(child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(tabs[selected].$2, size: 48),
-              const SizedBox(height: 16),
-              Text(tabs[selected].$1, style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 8),
-              const Text(
-                'Nền tảng LOT 00. Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
-                textAlign: TextAlign.center,
-              ),
-            ],
+          Expanded(
+            child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(tabs[selected].$2, size: 48),
+                      const SizedBox(height: 16),
+                      Text(tabs[selected].$1, style: Theme.of(context).textTheme.headlineSmall),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Nền tảng LOT 00. Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
+                ),
+            ),
           ),
-        ),
-          )),
         ],
       ),
       bottomNavigationBar: NavigationBar(
