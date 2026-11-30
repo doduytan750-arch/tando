@@ -158,7 +158,7 @@ class _AccountPanelState extends State<AccountPanel> {
               ));
               if (!mounted || confirmed != true) return;
               await _mutate(() async {
-                await _call('addresses/' + (item['id'] as String), method: 'DELETE');
+                await _call("addresses/${item['id'] as String}", method: 'DELETE');
                 if (mounted && _editing == item['id']) _editing = null;
               });
             }, icon: const Icon(Icons.delete_outline)),

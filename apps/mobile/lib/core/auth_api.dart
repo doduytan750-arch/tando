@@ -65,7 +65,9 @@ class TandoAuthApi implements AuthApi {
     final uri = Uri.tryParse(value);
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
         uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
-        (uri.path.isNotEmpty && uri.path != '/') || uri.port != 443) return null;
+        (uri.path.isNotEmpty && uri.path != '/') || uri.port != 443) {
+      return null;
+    }
     return Uri(scheme: 'https', host: uri.host);
   }
 
