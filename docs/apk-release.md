@@ -27,21 +27,20 @@ Production configuration:
   Do not rotate without a tested re-encryption and recovery procedure.
 - Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=false`.
 - GitHub environment `apk-production`: REQUIRED, exact single custom deployment
-  branch policy `main` (branch, not tag), required individual reviewer(s) with at
-  least one trusted GitHub user other than repository owner actor ID 362975011,
-  prevent self-review enabled, administrator bypass disabled. Owner chooses the
-  reviewer(s); no arbitrary account is enrolled. This is a blocking prerequisite.
-  Workflow queries GitHub protection settings before the production job; after
-  environment approval it rechecks settings and actual approval history, requiring
-  a configured independent reviewer. Missing/malformed settings, inaccessible API,
-  absent approval, rejected approval, or rerun attempt block both bootstrap/publish.
-  REST list/get deployment policies return the policy ID, node ID and name, not
-  necessarily the branch/tag type. Preflight requires exactly the name `main`;
-  verify the policy type is Branch when provisioning. The workflow, runner and
-  Worker OIDC separately enforce `refs/heads/main`, so a tag cannot publish;
-  a tag-only policy prevents the branch deployment from starting.
-  Dispatch a fresh run rather than rerun. Do not enable either Worker gate without
-  verifying the environment and recording approval evidence.
+  branch policy `main` (branch, not tag). Per owner decision, independent deployment
+  reviewer is optional; trusted repository collaborators with write/admin access may
+  manually dispatch. Public/read-only users and bots cannot release. Disable admin
+  bypass if using additional protection rules. Never set No restriction.
+  Workflow checks the actual GitHub collaborator permission and immutable user ID
+  before scheduling production and again in the production job, using the read-only
+  job token. API errors, missing permissions, non-main policy and reruns fail closed.
+  GitHub itself enforces any optional configured environment approval rules.
+  REST list/get deployment policies may omit type; confirm Branch in the UI.
+  Workflow, runner and Worker independently enforce refs/heads/main.
+  Protect main against direct/unreviewed pushes; keep the PR, CI and Codex gate.
+  Removing required deployment reviewers removes a separate human approval layer:
+  grant write access only to trusted release operators. Both publish gates remain
+  false until the LOT 09 owner-authorized release, and bootstrap is temporary.
 - Environment variables (not secrets): `TANDO_APK_RELEASE_URL` =
   https://tando-apk-release.<account-subdomain>.workers.dev; 
   `TANDO_APK_BOOTSTRAP_ENABLED=false`, `TANDO_APK_PUBLISH_ENABLED=false`.
@@ -50,8 +49,11 @@ Production configuration:
 
 OIDC issuer token.actions.githubusercontent.com; audience tando-apk-release-v1;
 repository ID 1477542537, owner ID 362975011, exact workflow path on refs/heads/main,
-workflow_dispatch, apk-production environment, owner actor, both legacy and immutable
-GitHub environment subjects, signature/expiry/issuer/audience validation. Job cannot
+workflow_dispatch, apk-production environment, authorized fresh manual dispatch, both legacy and immutable
+GitHub environment subjects, signature/expiry/issuer/audience validation. The Worker
+also checks first run attempt, GitHub-hosted runner, branch ref type and workflow SHA
+matching the source SHA; it trusts GitHub dispatch authorization and the exact reviewed
+workflow's collaborator permission gate, not arbitrary actors or fork workflows. Job cannot
 mint a release token on PR. The production job depends on all five exact-main CI jobs.
 Global release concurrency serializes both channels. Before every production write
 (signing bootstrap, APK upload and manifest promotion), the runner re-reads the main

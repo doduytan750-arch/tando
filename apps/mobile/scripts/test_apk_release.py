@@ -24,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
     def test_release_gate_fails_before_network(self):
         base={"CHANNEL":"admin","OPERATION":"publish","GITHUB_REF":"refs/heads/main",
               "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"doduytan750-arch/tando",
-              "GITHUB_ACTOR_ID":"362975011","CONFIRM":"PUBLISH-admin","PUBLISH_ENABLED":"false"}
+              "GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1","CONFIRM":"PUBLISH-admin","PUBLISH_ENABLED":"false"}
         with patch.dict(os.environ,base,clear=True):
             with self.assertRaisesRegex(RuntimeError,"disabled"):
                 release.main()

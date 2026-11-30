@@ -14,7 +14,8 @@ const decode = s => JSON.parse(new TextDecoder().decode(bytes64(s)));
 export function claimsAllowed(c, now = Math.floor(Date.now()/1000)) {
   return c.iss === ISSUER && c.aud === AUDIENCE && subjects.has(c.sub) &&
     c.repository === repo && c.repository_id === repoId &&
-    c.repository_owner_id === ownerId && c.actor_id === ownerId &&
+    c.repository_owner_id === ownerId && typeof c.actor_id === 'string' && /^[1-9][0-9]*$/.test(c.actor_id) &&
+    c.run_attempt === '1' && c.runner_environment === 'github-hosted' && c.ref_type === 'branch' && c.workflow_sha === c.sha &&
     c.ref === 'refs/heads/main' && c.event_name === 'workflow_dispatch' &&
     c.workflow_ref === workflow && (!c.job_workflow_ref || c.job_workflow_ref === workflow) &&
     c.environment === 'apk-production' &&

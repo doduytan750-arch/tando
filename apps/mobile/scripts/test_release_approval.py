@@ -1,30 +1,23 @@
 import copy
 import unittest
-from check_release_approval import protection, verify_approval, OWNER_ID
+from check_release_approval import protection, verify_actor
 
 ENV = {"id":123,"name":"apk-production",
-       "protection_rules":[{"type":"required_reviewers","prevent_self_review":True,
-                            "reviewers":[{"type":"User","reviewer":{"id":42}}]}],
+       "protection_rules":[],
        "deployment_branch_policy":{"custom_branch_policies":True,"protected_branches":False}}
 POLICIES = {"total_count":1,"branch_policies":[{"id":456,"node_id":"policy-node","name":"main"}]}
 
 class ApprovalTests(unittest.TestCase):
-    def test_protected_main(self):
-        self.assertEqual(protection(ENV, POLICIES),(123,{42}))
+    def test_main_without_required_reviewers(self):
+        self.assertEqual(protection(ENV, POLICIES),123)
         explicit = copy.deepcopy(POLICIES)
         explicit["branch_policies"][0]["type"] = "branch"
-        self.assertEqual(protection(ENV, explicit),(123,{42}))
+        self.assertEqual(protection(ENV, explicit),123)
 
-    def test_missing_reviewers_self_review_wrong_branch(self):
-        for change in ("missing", "self", "owner_only", "all_branches", "tag", "other", "wildcard", "bad_shape"):
+    def test_wrong_branch_policy(self):
+        for change in ("all_branches", "tag", "other", "wildcard", "bad_shape"):
             env, policies = copy.deepcopy(ENV), copy.deepcopy(POLICIES)
-            if change == "missing":
-                env["protection_rules"]=[]
-            elif change == "self":
-                env["protection_rules"][0]["prevent_self_review"]=False
-            elif change == "owner_only":
-                env["protection_rules"][0]["reviewers"][0]["reviewer"]["id"]=OWNER_ID
-            elif change == "all_branches":
+            if change == "all_branches":
                 env["deployment_branch_policy"]=None
             elif change == "tag":
                 policies["branch_policies"][0]["type"]="tag"
@@ -38,13 +31,14 @@ class ApprovalTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(RuntimeError):
                 protection(env,policies)
 
-    def test_review_history(self):
-        good={"state":"approved","user":{"id":42},
-              "environments":[{"id":123,"name":"apk-production"}]}
-        verify_approval([good],123,{42})
-        for history in ([],[{**good,"user":{"id":OWNER_ID}}],
-                        [{**good,"user":{"id":99}}],
-                        [{**good,"environments":[{"id":999,"name":"apk-production"}]}],
-                        [good,{**good,"state":"rejected"}]):
-            with self.subTest(history=history), self.assertRaises(RuntimeError):
-                verify_approval(history,123,{42})
+    def test_writer_and_admin_only(self):
+        for permission in ("write", "admin"):
+            verify_actor("42", {"permission":permission,"user":{"id":42,"type":"User"}})
+        for permission in ("read", "none", "triage", None):
+            with self.assertRaises(RuntimeError):
+                verify_actor("42", {"permission":permission,"user":{"id":42,"type":"User"}})
+        for user in ({"id":43,"type":"User"},{"id":42,"type":"Bot"},{},None):
+            with self.assertRaises(RuntimeError):
+                verify_actor("42", {"permission":"write","user":user})
+        with self.assertRaises(RuntimeError):
+            verify_actor("", {"permission":"admin","user":{"id":42,"type":"User"}})

@@ -200,7 +200,8 @@ def main():
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
-            and os.environ.get("GITHUB_ACTOR_ID")=="362975011","release context rejected")
+            and re.fullmatch(r"[1-9][0-9]*",os.environ.get("GITHUB_ACTOR_ID","")) is not None
+            and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
     require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
             "production operation disabled")
