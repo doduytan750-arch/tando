@@ -178,6 +178,8 @@ def verify_apk(apk,ch,name,code,signer):
     info=subprocess.check_output([str(tools/"aapt"),"dump","badging",str(apk)],text=True)
     package=re.search(r"(?m)^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",info)
     require(package and package.groups()==(PACKAGES[ch],str(code),name),"APK package/version mismatch")
+    minimum_sdk=re.search(r"(?m)^sdkVersion:'([0-9]+)'$",info)
+    require(minimum_sdk and int(minimum_sdk.group(1))>=23,"APK minimum SDK must support secure sessions")
     certs=subprocess.check_output([str(tools/"apksigner"),"verify","--verbose","--print-certs",str(apk)],text=True)
     hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
     require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
@@ -187,9 +189,13 @@ def api_origin():
     require(re.fullmatch(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::443)?/?",value) is not None,
             "TANDO_API_ORIGIN must be a configured HTTPS production origin")
     parsed=urllib.parse.urlsplit(value)
-    require(bool(parsed.hostname) and "." in parsed.hostname and ".." not in parsed.hostname,
-            "TANDO_API_ORIGIN must be a valid DNS host")
-    return "https://"+parsed.hostname
+    host=parsed.hostname or ""
+    labels=host.split(".")
+    require(len(host)<=253 and len(labels)>=2
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",label,re.IGNORECASE) for label in labels)
+            and re.match(r"[a-z]",labels[-1],re.IGNORECASE) is not None,
+            "TANDO_API_ORIGIN must be a valid DNS host, not an IP literal")
+    return "https://"+host
 
 def publish(ch,directory):
     api=api_origin()

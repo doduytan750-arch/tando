@@ -24,7 +24,11 @@ class ReleaseTests(unittest.TestCase):
     def test_api_origin_required_for_publish(self):
         for value in ["", "http://api.example.invalid", "https://user@api.example.invalid",
                       "https://api.example.invalid/path", "https://api.example.invalid?x=1",
-                      "https://api.example.invalid:8443", "https://a..example.invalid"]:
+                      "https://api.example.invalid:8443", "https://a..example.invalid",
+                      "https://127.0.0.1", "https://192.0.2.1", "https://[::1]",
+                      "https://2130706433", "https://0x7f.0.0.0x1",
+                      "https://a.-bad.example", "https://a.bad-.example",
+                      "https://localhost", "https://"+("a"*64)+".example.invalid"]:
             with patch.dict(os.environ,{"TANDO_API_ORIGIN":value}):
                 with self.assertRaisesRegex(RuntimeError,"TANDO_API_ORIGIN"):
                     release.api_origin()

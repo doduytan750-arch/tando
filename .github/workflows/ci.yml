@@ -101,7 +101,7 @@ jobs:
         env:
           FLAVOR: ${{ matrix.flavor }}
         run: bash gradlew ":app:test${FLAVOR^}DebugUnitTest"
-      - name: Verify flavor package identity
+      - name: Verify flavor package identity and secure storage minimum SDK
         env:
           FLAVOR: ${{ matrix.flavor }}
           EXPECTED_PACKAGE: ${{ matrix.package }}
@@ -111,7 +111,11 @@ jobs:
           test -s "$apk"
           aapt="$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)"
           test -x "$aapt"
-          "$aapt" dump badging "$apk" | grep -F "package: name='$EXPECTED_PACKAGE'"
+          badging="$("$aapt" dump badging "$apk")"
+          grep -F "package: name='$EXPECTED_PACKAGE'" <<< "$badging"
+          minimum_sdk="$(sed -n "s/^sdkVersion:'\([0-9][0-9]*\)'$/\1/p" <<< "$badging")"
+          [[ "$minimum_sdk" =~ ^[0-9]+$ ]]
+          test "$minimum_sdk" -ge 23
   release-infra:
     runs-on: ubuntu-latest
     timeout-minutes: 10

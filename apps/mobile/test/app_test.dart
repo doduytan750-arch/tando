@@ -78,7 +78,10 @@ Future<void> login(WidgetTester tester) async {
 void main() {
   test('production origin requires HTTPS and no extra URL components', () {
     for (final value in ['', 'http://api.example.invalid', 'https://api.example.invalid/path',
-      'https://user@api.example.invalid', 'https://api.example.invalid?token=x']) {
+      'https://user@api.example.invalid', 'https://api.example.invalid?token=x',
+      'https://127.0.0.1', 'https://192.0.2.1', 'https://[::1]', 'https://2130706433',
+      'https://0x7f.0.0.0x1', 'https://a.-bad.example', 'https://a.bad-.example',
+      'https://localhost', 'https://a..example.invalid']) {
       expect(TandoAuthApi.parseOrigin(value), isNull);
     }
     expect(TandoAuthApi.parseOrigin('https://api.example.invalid/')?.origin, 'https://api.example.invalid');

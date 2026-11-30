@@ -62,6 +62,276 @@ class TandoAuthApi implements AuthApi {
   final Uri? _origin;
 
   static Uri? parseOrigin(String value) {
+    final syntax = RegExp(r'^https://[A-Za-z0-9.-]+(?::443)?/?
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/') || uri.port != 443) {
+      return null;
+    }
+    final labels = uri.host.split('.');
+    final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
+  }
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    final origin = _origin;
+    if (origin == null) throw const AuthFailure('not_configured');
+    if (!path.startsWith('/api/v1/') || path.contains('?') ||
+        path.contains('#') || path.contains('..')) {
+      throw const AuthFailure('invalid_response');
+    }
+    if (token != null && !validSessionToken(token)) {
+      throw const AuthFailure('unauthorized', 401);
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      return await (() async {
+        final req = await client.openUrl(method, origin.replace(path: path));
+        req.followRedirects = false;
+        req.headers.set('X-Tando-Client', 'android');
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        if (token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        final res = await req.close();
+        final bytes = <int>[];
+        await for (final chunk in res) {
+          if (bytes.length + chunk.length > 256 * 1024) {
+            throw const AuthFailure('invalid_response');
+          }
+          bytes.addAll(chunk);
+        }
+        final dynamic decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is! Map<String, dynamic>) throw const AuthFailure('invalid_response');
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          final error = decoded['error'];
+          throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode);
+        }
+        final signed = res.headers.value('x-tando-session');
+        if (signed != null && !validSessionToken(signed)) {
+          throw const AuthFailure('invalid_response');
+        }
+        return AuthReply(decoded, token: signed);
+      })().timeout(const Duration(seconds: 20));
+    } on AuthFailure {
+      rethrow;
+    } catch (_) {
+      throw const AuthFailure('unavailable');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+abstract interface class SessionStore {
+  Future<String?> read();
+  Future<void> write(String token);
+  Future<void> clear();
+}
+
+class AndroidSessionStore implements SessionStore {
+  static const _channel = MethodChannel('vn.tando/auth_session');
+
+  @override
+  Future<String?> read() async {
+    final token = await _channel.invokeMethod<String>('read');
+    if (token != null && !validSessionToken(token)) throw const AuthFailure('storage');
+    return token;
+  }
+
+  @override
+  Future<void> write(String token) async {
+    if (!validSessionToken(token)) throw const AuthFailure('storage');
+    await _channel.invokeMethod<void>('write', token);
+  }
+
+  @override
+  Future<void> clear() => _channel.invokeMethod<void>('clear');
+}
+);
+    if (syntax.firstMatch(value)?.group(0) != value) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/') || uri.port != 443) {
+      return null;
+    }
+    return Uri(scheme: 'https', host: uri.host);
+  }
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    final origin = _origin;
+    if (origin == null) throw const AuthFailure('not_configured');
+    if (!path.startsWith('/api/v1/') || path.contains('?') ||
+        path.contains('#') || path.contains('..')) {
+      throw const AuthFailure('invalid_response');
+    }
+    if (token != null && !validSessionToken(token)) {
+      throw const AuthFailure('unauthorized', 401);
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      return await (() async {
+        final req = await client.openUrl(method, origin.replace(path: path));
+        req.followRedirects = false;
+        req.headers.set('X-Tando-Client', 'android');
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        if (token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        final res = await req.close();
+        final bytes = <int>[];
+        await for (final chunk in res) {
+          if (bytes.length + chunk.length > 256 * 1024) {
+            throw const AuthFailure('invalid_response');
+          }
+          bytes.addAll(chunk);
+        }
+        final dynamic decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is! Map<String, dynamic>) throw const AuthFailure('invalid_response');
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          final error = decoded['error'];
+          throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode);
+        }
+        final signed = res.headers.value('x-tando-session');
+        if (signed != null && !validSessionToken(signed)) {
+          throw const AuthFailure('invalid_response');
+        }
+        return AuthReply(decoded, token: signed);
+      })().timeout(const Duration(seconds: 20));
+    } on AuthFailure {
+      rethrow;
+    } catch (_) {
+      throw const AuthFailure('unavailable');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+abstract interface class SessionStore {
+  Future<String?> read();
+  Future<void> write(String token);
+  Future<void> clear();
+}
+
+class AndroidSessionStore implements SessionStore {
+  static const _channel = MethodChannel('vn.tando/auth_session');
+
+  @override
+  Future<String?> read() async {
+    final token = await _channel.invokeMethod<String>('read');
+    if (token != null && !validSessionToken(token)) throw const AuthFailure('storage');
+    return token;
+  }
+
+  @override
+  Future<void> write(String token) async {
+    if (!validSessionToken(token)) throw const AuthFailure('storage');
+    await _channel.invokeMethod<void>('write', token);
+  }
+
+  @override
+  Future<void> clear() => _channel.invokeMethod<void>('clear');
+}
+, caseSensitive: false);
+    if (uri.host.length > 253 || labels.length < 2 ||
+        labels.any((part) => !label.hasMatch(part)) ||
+        !RegExp(r'^[a-z]', caseSensitive: false).hasMatch(labels.last) ||
+        InternetAddress.tryParse(uri.host) != null) {
+      return null;
+    }
+    return Uri(scheme: 'https', host: uri.host);
+  }
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    final origin = _origin;
+    if (origin == null) throw const AuthFailure('not_configured');
+    if (!path.startsWith('/api/v1/') || path.contains('?') ||
+        path.contains('#') || path.contains('..')) {
+      throw const AuthFailure('invalid_response');
+    }
+    if (token != null && !validSessionToken(token)) {
+      throw const AuthFailure('unauthorized', 401);
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      return await (() async {
+        final req = await client.openUrl(method, origin.replace(path: path));
+        req.followRedirects = false;
+        req.headers.set('X-Tando-Client', 'android');
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        if (token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        if (body != null) {
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(body));
+        }
+        final res = await req.close();
+        final bytes = <int>[];
+        await for (final chunk in res) {
+          if (bytes.length + chunk.length > 256 * 1024) {
+            throw const AuthFailure('invalid_response');
+          }
+          bytes.addAll(chunk);
+        }
+        final dynamic decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is! Map<String, dynamic>) throw const AuthFailure('invalid_response');
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          final error = decoded['error'];
+          throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode);
+        }
+        final signed = res.headers.value('x-tando-session');
+        if (signed != null && !validSessionToken(signed)) {
+          throw const AuthFailure('invalid_response');
+        }
+        return AuthReply(decoded, token: signed);
+      })().timeout(const Duration(seconds: 20));
+    } on AuthFailure {
+      rethrow;
+    } catch (_) {
+      throw const AuthFailure('unavailable');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+abstract interface class SessionStore {
+  Future<String?> read();
+  Future<void> write(String token);
+  Future<void> clear();
+}
+
+class AndroidSessionStore implements SessionStore {
+  static const _channel = MethodChannel('vn.tando/auth_session');
+
+  @override
+  Future<String?> read() async {
+    final token = await _channel.invokeMethod<String>('read');
+    if (token != null && !validSessionToken(token)) throw const AuthFailure('storage');
+    return token;
+  }
+
+  @override
+  Future<void> write(String token) async {
+    if (!validSessionToken(token)) throw const AuthFailure('storage');
+    await _channel.invokeMethod<void>('write', token);
+  }
+
+  @override
+  Future<void> clear() => _channel.invokeMethod<void>('clear');
+}
+);
+    if (syntax.firstMatch(value)?.group(0) != value) return null;
     final uri = Uri.tryParse(value);
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
         uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
