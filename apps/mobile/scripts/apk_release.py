@@ -226,11 +226,13 @@ def verify_production():
     initialized = result.get("signingInitialized")
     require(isinstance(initialized,dict) and set(initialized) == set(PACKAGES)
             and all(type(v) is bool for v in initialized.values()), "invalid signing readiness response")
-    require(type(result.get("bootstrapEnabled")) is bool and type(result.get("publishEnabled")) is bool,
+    require(type(result.get("bootstrapEnabled")) is bool and type(result.get("publishEnabled")) is bool
+            and type(result.get("gatesValid")) is bool,
             "invalid Worker gate response")
     print("OIDC verified; wrap keys valid and distinct")
     print("Worker bootstrap=" + str(result["bootstrapEnabled"]).lower()
-          + " publish=" + str(result["publishEnabled"]).lower())
+          + " publish=" + str(result["publishEnabled"]).lower()
+          + " gates_valid=" + str(result["gatesValid"]).lower())
     print("Signing initialized: admin=" + str(initialized["admin"]).lower()
           + " customer=" + str(initialized["customer"]).lower())
     return result
@@ -245,17 +247,19 @@ def main():
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
     if operation != "verify":
-        require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
-                "production operation disabled")
+        enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if operation=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
+        require(os.environ.get(enabled)=="true" and os.environ.get(disabled)=="false",
+                "production operation disabled or conflicting GitHub gates")
     origin()
     status = verify_production()
     if operation == "verify":
         return
+    require(status["gatesValid"], "Worker production gates invalid or conflicting")
     if operation == "bootstrap":
         require(status["bootstrapEnabled"] and not status["publishEnabled"], "Worker bootstrap gate disabled or publish enabled")
         require(not status["signingInitialized"][ch], "signing already initialized; do not regenerate")
     else:
-        require(status["publishEnabled"] and status["signingInitialized"][ch], "Worker publish gate or signing not ready")
+        require(status["publishEnabled"] and not status["bootstrapEnabled"] and status["signingInitialized"][ch], "Worker publish gate or signing not ready")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
         directory=pathlib.Path(tmp)

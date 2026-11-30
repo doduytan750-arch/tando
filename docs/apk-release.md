@@ -96,7 +96,9 @@ creating keys or building APKs. A valid existing key must never be regenerated.
 ## APK publish (LOT 09 only, after production approval)
 
 For each channel, raise pubspec versionCode, ensure notes/min supported code are valid
-and both native updaters are ready. Set both publish gates true only after approval.
+and both native updaters are ready. Set both publish gates true only after approval,
+with both bootstrap gates explicitly false. Runner and Worker reject either mutation
+mode if the other gate is not exactly false (including absent/invalid values).
 Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Workflow verifies
 main SHA and exact CI success, restores channel key, builds release flavor, verifies
 aapt package/version and apksigner single signer certificate, SHA-256 and byte size.

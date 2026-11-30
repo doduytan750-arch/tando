@@ -167,6 +167,7 @@ export function handler(auth=authorize) {
         return json({ok:true,wrapKeysReady,
           bootstrapEnabled:env.SIGNING_BOOTSTRAP_ENABLED==='true',
           publishEnabled:env.PUBLISH_ENABLED==='true',
+          gatesValid:['true','false'].includes(env.SIGNING_BOOTSTRAP_ENABLED) && ['true','false'].includes(env.PUBLISH_ENABLED) && !(env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='true'),
           signingInitialized:{admin:!!await bucket.head(signingKey('admin')),customer:!!await bucket.head(signingKey('customer'))}});
       }
       const path=/^\/internal\/v1\/(admin|customer)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
@@ -176,7 +177,7 @@ export function handler(auth=authorize) {
       const [,ch,op,ver,action]=path;
       if(op==='signing') {
         if(req.method==='PUT') {
-          if(env.SIGNING_BOOTSTRAP_ENABLED!=='true') return error(403,'bootstrap_disabled');
+          if(env.SIGNING_BOOTSTRAP_ENABLED!=='true' || env.PUBLISH_ENABLED!=='false') return error(403,'bootstrap_disabled');
           return await initSigning(req,bucket,env,ch);
         }
         if(req.method==='GET') {
@@ -187,7 +188,7 @@ export function handler(auth=authorize) {
       }
       const v=Number(ver);
       if(!validCode(v)||String(v)!==ver) return error(400,'invalid_version');
-      if(env.PUBLISH_ENABLED!=='true') return error(403,'publish_disabled');
+      if(env.PUBLISH_ENABLED!=='true' || env.SIGNING_BOOTSTRAP_ENABLED!=='false') return error(403,'publish_disabled');
       if(action==='apk' && req.method==='PUT') return await stage(req,bucket,ch,v);
       if(action==='apk' && req.method==='GET') {
         const key=apkKey(ch,v),head=await bucket.head(key);

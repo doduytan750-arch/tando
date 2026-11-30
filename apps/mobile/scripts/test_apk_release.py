@@ -155,3 +155,20 @@ class ReleaseTests(unittest.TestCase):
                 response.read.return_value = body
                 with self.assertRaisesRegex(RuntimeError,"^OIDC rejected by Worker: "+expected+"$"):
                     release.request("GET","/internal/v1/verify")
+
+    def test_conflicting_or_invalid_gates_block_mutations(self):
+        base = {"CHANNEL":"admin","GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch",
+                "GITHUB_REPOSITORY":"doduytan750-arch/tando","GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1"}
+        for op in ("bootstrap","publish"):
+            enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if op=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
+            env = dict(base, OPERATION=op, CONFIRM=op.upper()+"-admin")
+            for bad in ("true","invalid",""):
+                with patch.dict(os.environ,{**env,enabled:"true",disabled:bad},clear=True), patch.object(release,"verify_production") as verify:
+                    with self.assertRaisesRegex(RuntimeError,"conflicting GitHub gates"):
+                        release.main()
+                    verify.assert_not_called()
+            with patch.dict(os.environ,{**env,enabled:"true",disabled:"false"},clear=True), patch.object(release,"origin"), patch.object(release,"verify_production",return_value={"bootstrapEnabled":True,"publishEnabled":True,"gatesValid":False,"signingInitialized":{"admin":True,"customer":False}}), patch.object(release,"bootstrap") as bootstrap, patch.object(release,"publish") as publish:
+                with self.assertRaisesRegex(RuntimeError,"Worker production gates invalid or conflicting"):
+                    release.main()
+                bootstrap.assert_not_called()
+                publish.assert_not_called()
