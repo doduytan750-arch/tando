@@ -30,14 +30,15 @@ const claims=()=>{const now=Math.floor(Date.now()/1000);return {
   repository:'doduytan750-arch/tando',repository_id:'1477542537',repository_owner_id:'362975011',
   actor_id:'362975011',ref:'refs/heads/main',event_name:'workflow_dispatch',
   workflow_ref:'doduytan750-arch/tando/.github/workflows/apk-release.yml@refs/heads/main',
-  environment:'apk-production',sha:'a'.repeat(40),run_id:'1234',iat:now,nbf:now,exp:now+300
+  environment:'apk-production',sha:'a'.repeat(40),workflow_sha:'a'.repeat(40),run_attempt:'1',runner_environment:'github-hosted',ref_type:'branch',run_id:'1234',iat:now,nbf:now,exp:now+300
 };};
 test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   const c=claims();
   assert.ok(claimsAllowed(c));
+  assert.ok(claimsAllowed({...c,actor_id:'42'}));
   assert.ok(claimsAllowed({...c,sub:'repo:doduytan750-arch/tando:environment:apk-production'}));
   for(const [name,value] of Object.entries({iss:'evil',aud:'other',sub:'other',repository_id:'2',
-    repository_owner_id:'3',repository:'fork/tando',actor_id:'4',ref:'refs/heads/pr',
+    repository_owner_id:'3',repository:'fork/tando',actor_id:'0',run_attempt:'2',runner_environment:'self-hosted',ref_type:'tag',workflow_sha:'b'.repeat(40),ref:'refs/heads/pr',
     event_name:'pull_request',workflow_ref:'other.yml',job_workflow_ref:'other.yml',
     environment:'preview',exp:c.iat-1,nbf:c.iat+1000,iat:c.iat-1000,sha:'oops'})){
     assert.equal(claimsAllowed({...c,[name]:value}),false,name);

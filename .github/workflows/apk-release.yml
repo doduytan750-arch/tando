@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.ref == 'refs/heads/main' && github.actor_id == '362975011' && github.repository == 'doduytan750-arch/tando'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.repository == 'doduytan750-arch/tando'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -38,7 +38,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Require protected production environment before scheduling production
+      - name: Verify authorized actor and main-only environment before production
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 apps/mobile/scripts/check_release_approval.py preflight
@@ -71,13 +71,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify independent approval and recheck main after environment approval
+      - name: Recheck authorized actor, main-only environment and exact main
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 apps/mobile/scripts/check_release_approval.py approved
+          python3 apps/mobile/scripts/check_release_approval.py authorized
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:

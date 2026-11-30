@@ -14,6 +14,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+from check_release_approval import require_current_actor
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGES = {"admin": "vn.tando.sales", "customer": "vn.tando.order"}
 AUDIENCE = "tando-apk-release-v1"
@@ -56,6 +58,11 @@ def require_current_main():
         check=True, capture_output=True, text=True, timeout=30)
     require(result.stdout.strip() == expected, "main advanced; dispatch a fresh release after CI passes")
 
+def require_current_release_access():
+    """Recheck authorization and main immediately before a sensitive request."""
+    require_current_actor()
+    require_current_main()
+
 def request(method, path, payload=None, upload=None, download=None, sha=None,
             public=False, expected=(200,)):
     headers = {"Accept": "application/json", "User-Agent":"tando-apk-release/1"}
@@ -68,15 +75,16 @@ def request(method, path, payload=None, upload=None, download=None, sha=None,
                             "Content-Type":"application/vnd.android.package-archive",
                             "X-Apk-Sha256":sha})
             with upload.open("rb") as f:
-                require_current_main()
+                require_current_release_access()
                 conn.request(method,path,body=f,headers=headers)
         else:
             body = json.dumps(payload,separators=(",",":")).encode() if payload is not None else None
             if body is not None:
                 headers["Content-Type"] = "application/json"
                 headers["Content-Length"] = str(len(body))
-            if method in ("PUT", "POST", "PATCH", "DELETE"):
-                require_current_main()
+            if method in ("PUT", "POST", "PATCH", "DELETE") or (
+                    not public and re.fullmatch(r"/internal/v1/(admin|customer)/signing", path)):
+                require_current_release_access()
             conn.request(method,path,body=body,headers=headers)
         response = conn.getresponse()
         require(response.status in expected, f"Worker rejected {method} {path} (HTTP {response.status})")
@@ -200,7 +208,8 @@ def main():
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
-            and os.environ.get("GITHUB_ACTOR_ID")=="362975011","release context rejected")
+            and re.fullmatch(r"[1-9][0-9]*",os.environ.get("GITHUB_ACTOR_ID","")) is not None
+            and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
     require(os.environ.get("BOOTSTRAP_ENABLED" if operation=="bootstrap" else "PUBLISH_ENABLED")=="true",
             "production operation disabled")
