@@ -54,7 +54,7 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   const jwks=async (url, init)=>{
     assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');
     assert.equal(init.method,'GET');
-    assert.equal(init.redirect,'error');
+    assert.equal(init.redirect,'manual');
     assert.equal(init.headers.Accept,'application/json');
     assert.equal(init.headers['User-Agent'],'tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)');
     assert.equal(init.headers.Authorization,undefined);
@@ -120,6 +120,33 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   assert.equal(loaded,false);
   assert.equal(source,'live');
   assert.equal(sourceCalls,1);
+
+  // Current Workers compatibility dates may throw before network I/O when
+  // redirect:'error' is used. Manual mode works and still never follows redirects.
+  const compatibleFetch=async (url,init)=>{
+    if(init.redirect==='error')throw new TypeError('fetch_redirect_error flag required');
+    assert.equal(url,JWKS_URI);
+    assert.equal(init.redirect,'manual');
+    return Response.json({keys:[jwk]});
+  };
+  assert.deepEqual(await authorize(req(jwt),compatibleFetch,report,{
+    loadSnapshot:async()=>null,reportSource:s=>{source=s;}
+  }),c);
+  assert.equal(source,'live');
+  let redirectCalls=0;
+  assert.equal(await authorize(req(jwt),async (url,init)=>{
+    redirectCalls++;
+    assert.equal(url,JWKS_URI);
+    assert.equal(init.redirect,'manual');
+    // Even a redirect response containing the correct key is not authoritative.
+    return Response.json({keys:[jwk]},{status:302,headers:{Location:'https://other.invalid/jwks'}});
+  },report,{loadSnapshot:async()=>null}),null);
+  assert.equal(redirectCalls,1);
+  assert.equal(failure,'jwks_snapshot_missing');
+  const followed=Response.json({keys:[jwk]});
+  Object.defineProperty(followed,'redirected',{value:true});
+  assert.equal(await authorize(req(jwt),async()=>followed,report,{loadSnapshot:async()=>null}),null);
+  assert.equal(failure,'jwks_snapshot_missing');
 });
 class Bucket {
   objects=new Map();
