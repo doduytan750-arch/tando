@@ -2,6 +2,48 @@
 
 ## Status and activation
 
+### 2026-12-01 — Separate owner-authorized initial Admin authentication pilot
+
+The owner completed email OTP, and the reviewed production API deployment
+for PR #22 confirmed the first administrator grant and read-only smoke.
+The owner now authorized **one initial signed Sales 0.1.0 (versionCode 1)**
+on the production channel solely for real-device Admin login and updater
+acceptance. This is not general Admin publishing or V1.0 acceptance; LOT
+02/03/08/09 remain subject to their outstanding acceptance criteria.
+
+The reviewed deployment contract keeps `ADMIN_PUBLISH_ENABLED=false`,
+`SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=true` and adds
+`ADMIN_AUTH_PILOT_ENABLED=true`. Only a fresh repository-owner comment
+`/apk publish admin-auth-pilot <full-main-SHA>` on open Issue #1, after
+exact PR CI, clean Codex, merge and exact main CI, can authorize the pilot.
+The exact event-derived channel determines a dedicated signed OIDC audience
+`tando-apk-admin-auth-pilot-v1`, accepted only for the immutable owner ID
+and issue_comment under the same existing workflow, repo, main, environment,
+signature and time checks. Normal Customer issue tokens and manual dispatch
+tokens cannot use this authorization. The pilot cannot read Customer signing
+material, initialize either key, publish a different version or change the
+minimum supported code. Worker preflight and internal routes refuse the
+pilot once `admin/latest.json` exists, so this narrow permission is consumed
+at first successful promotion. General Admin release and pilot release flags
+must not both be enabled; future reviewed LOT 09 configuration must disable
+the pilot flag before general Admin publication.
+
+The first Admin signed APK is served via the existing independent Sales
+install endpoint; distribution of the APK is not a grant of business role.
+Backend auth, ADMIN role checks, verification, and data boundaries remain
+unchanged. Keep the existing signing records and both wrapping secrets,
+no preview, no debug signing, no overwrite or downgrade. Record actual
+run ID, manifest, hash, and public-install smoke; do not claim device login
+or upgrade acceptance without owner test evidence. If an immutable stage
+or manifest was written but promotion failed, investigate before any retry;
+this one-version pilot does not authorize a second version.
+
+The earlier Customer-only configuration and historical release incidents
+below describe the prior reviewed rollout; the separate initial Admin pilot
+above supersedes only the prohibition on the first Admin device-validation
+APK, not the general LOT 09 gate.
+
+
 Code/CI review precedes production mutations. LOT 02 native updater is implemented;
 LOT 08/09 device upgrade QA and full Admin rollout remain separate acceptance gates.
 On 2026-12-01 the owner explicitly authorized a first signed Customer V1 APK release
@@ -30,9 +72,10 @@ Production configuration:
   backups, never write values in repo, CI output, chat or deployment manifests.
   Do not rotate without a tested re-encryption and recovery procedure.
 - Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=true`,
-  **`ADMIN_PUBLISH_ENABLED=false`** for the explicitly owner-authorized
-  initial Customer release. The Worker requires the separate Admin gate to be
-  exactly `true` before *any* Admin APK readback, staging or promotion;
+  **`ADMIN_PUBLISH_ENABLED=false`** for general Admin rollout, with the separately
+  scoped `ADMIN_AUTH_PILOT_ENABLED=true` described above. Outside the one-time
+  owner-only auth pilot, the Worker requires the general Admin gate to be
+  exactly `true` and the pilot flag `false` before Admin APK readback, staging or promotion;
   absent/invalid values deny Admin. Customer publishing remains permitted
   through the approved global gate. The authenticated preflight exposes
   `publishChannels: {admin:false, customer:true}`, and the GitHub runner
@@ -162,9 +205,10 @@ Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Alternatively
 for the initial Customer release only, the repository owner may add a new comment
 on open Master Plan Issue #1 with the exact command `/apk publish customer <full-main-SHA>`.
 The issue path additionally checks the exact merged PR's clean Codex receipt, event author,
-issue and main SHA, and rechecks current access before every sensitive request. It fixes
-Customer, operation publish, confirmation, min version 1 and initial OTP release notes;
-no Admin release or key initialization is accepted from this event, including by the Worker.
+issue and main SHA, and rechecks current access before every sensitive request. The Customer command fixes
+Customer, operation publish, confirmation, min version 1 and initial OTP release notes.
+The separate Admin auth-pilot command uses the restricted audience, channel, version and gate
+above. No key initialization is accepted from any issue event.
 The standard manual dispatch remains available. Workflow verifies
 main SHA and exact CI success, restores channel key, builds release flavor, verifies
 aapt package/version and apksigner single signer certificate, SHA-256 and byte size.
