@@ -4,6 +4,7 @@ import 'auth_api.dart';
 import 'auth_gate.dart';
 import 'brand_logo.dart';
 import 'catalog_panel.dart';
+import 'ordering_panel.dart';
 import 'update_gate.dart';
 
 enum AppChannel { admin, customer }
@@ -67,6 +68,11 @@ class _FoundationShell extends StatefulWidget {
 
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
+  bool cartOpen = false;
+  OrderingClient get ordering => OrderingClient(widget.api, widget.token);
+  void openCart() => setState(() => cartOpen = true);
+  void openAccount() => setState(() { cartOpen = false; selected = 3; });
+  void openOrders() => setState(() { cartOpen = false; selected = 2; });
 
   @override
   Widget build(BuildContext context) {
@@ -92,11 +98,12 @@ class _FoundationShellState extends State<_FoundationShell> {
     }
     return Scaffold(
       appBar: AppBar(
-        leading: Padding(
+        leading: cartOpen ? IconButton(tooltip: 'Quay lại', icon: const Icon(Icons.arrow_back),
+          onPressed: () => setState(() => cartOpen = false)) : Padding(
           padding: const EdgeInsets.all(8),
           child: TandoBrandLogo(admin: admin, size: 40),
         ),
-        title: Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
+        title: Text(cartOpen ? 'Giỏ hàng' : admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
         actions: [
           if (admin) ...[
             if (widget.checkUpdate != null)
@@ -107,7 +114,7 @@ class _FoundationShellState extends State<_FoundationShell> {
             IconButton(tooltip: 'Thông báo', icon: const Icon(Icons.notifications_none),
               onPressed: () => comingSoon('Thông báo sẽ có ở phần tiếp nhận và xử lý đơn.')),
             IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
-              onPressed: () => comingSoon('Giỏ hàng và gửi đơn sẽ được triển khai ở LOT 05.')),
+              onPressed: cartOpen ? null : openCart),
           ],
         ],
       ),
@@ -116,7 +123,12 @@ class _FoundationShellState extends State<_FoundationShell> {
           if (widget.updatePanel != null)
             Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
           Expanded(
-            child: selected == accountIndex
+            child: !admin && cartOpen
+                ? CartPanel(client: ordering, sessionError: widget.sessionError,
+                    openAccount: openAccount, openOrders: openOrders)
+                : !admin && selected == 2
+                ? OrdersPanel(client: ordering, sessionError: widget.sessionError, openCart: openCart)
+                : selected == accountIndex
                 ? (admin
                     ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                         Text(widget.account.email),
@@ -128,7 +140,12 @@ class _FoundationShellState extends State<_FoundationShell> {
                         checkUpdate: widget.checkUpdate))
                 : selected == productsIndex
                 ? CatalogPanel(admin: admin, api: widget.api, token: widget.token,
-                    sessionError: widget.sessionError)
+                    sessionError: widget.sessionError, onAdd: admin ? null : (items) async {
+                      await ordering.add(items);
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã thêm vào giỏ hàng.')));
+                      }
+                    })
                 : Center(child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Column(
@@ -154,7 +171,7 @@ class _FoundationShellState extends State<_FoundationShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selected,
-        onDestinationSelected: (index) => setState(() => selected = index),
+        onDestinationSelected: (index) => setState(() { selected = index; cartOpen = false; }),
         destinations: [
           for (final tab in tabs)
             NavigationDestination(icon: Icon(tab.$2), label: tab.$1),

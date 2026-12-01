@@ -1,0 +1,284 @@
+import 'package:flutter/material.dart';
+import 'auth_api.dart';
+import 'catalog_panel.dart';
+
+String orderStatus(Object? value) => switch (value) {
+  'NEW' => 'Chờ xác nhận',
+  'CONFIRMED' => 'Đã xác nhận',
+  'DELIVERING' => 'Đang giao',
+  'COMPLETED' => 'Hoàn thành',
+  'CANCELLED' => 'Đã hủy',
+  _ => asText(value),
+};
+
+Map<String,Object?> cartRef(Map<String,dynamic> line) => {
+  'productId': line['productId'], 'variantId': line['variantId'], 'quantity': line['quantity'],
+};
+
+class OrderingClient {
+  const OrderingClient(this.api,this.token);
+  final AuthApi api;
+  final String token;
+  Future<AuthReply> call(String path, {String method = 'GET', Map<String,Object?>? body}) =>
+    api.call('/api/v1/me/$path', method: method, body: body, token: token);
+  Future<Map<String,dynamic>> readCart() async => row((await call('cart')).data['cart']);
+  Future<Map<String,dynamic>> replace(Map<String,dynamic> cart, List<Map<String,Object?>> items) async =>
+    row((await call('cart',method:'PUT',body:{'version':cart['version'],'items':items})).data['cart']);
+  Future<void> add(List<Map<String,Object?>> items) async {
+    final cart = await readCart();
+    final refs = rows(cart['lines']).map(cartRef).toList();
+    for (final item in items) {
+      final i = refs.indexWhere((r) => r['productId'] == item['productId'] && r['variantId'] == item['variantId']);
+      if (i < 0) { refs.add(Map.of(item)); }
+      else {
+        final quantity = (refs[i]['quantity'] as int) + (item['quantity'] as int);
+        if (quantity > 999) throw const AuthFailure('cart_limit');
+        refs[i]['quantity'] = quantity;
+      }
+    }
+    await replace(cart,refs);
+  }
+}
+
+class CartPanel extends StatefulWidget {
+  const CartPanel({super.key,required this.client,required this.sessionError,
+    required this.openAccount,required this.openOrders});
+  final OrderingClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final VoidCallback openAccount,openOrders;
+  @override
+  State<CartPanel> createState() => _CartPanelState();
+}
+class _CartPanelState extends State<CartPanel> {
+  Map<String,dynamic>? cart;
+  List<Map<String,dynamic>> addresses = [];
+  Map<String,dynamic>? invoice;
+  String? addressId,error;
+  bool wantsInvoice = false,busy = false;
+  final notes = TextEditingController();
+  Map<String,Object?>? pending;
+  @override
+  void initState() { super.initState(); load(); }
+  @override
+  void dispose() { notes.dispose(); super.dispose(); }
+  void fail(Object e) {
+    if (!mounted) return;
+    setState(() => error = authMessage(e));
+    if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
+  }
+  Future<void> load() async {
+    if (busy || pending != null) return;
+    setState(() {busy = true;error = null;});
+    try {
+      final c = await widget.client.readCart();
+      final a = rows((await widget.client.call('addresses')).data['addresses']);
+      final raw = (await widget.client.call('invoice')).data['invoice'];
+      final bill = raw == null ? null : row(raw);
+      for (final entry in a) { itemId(entry); }
+      if (!mounted) return;
+      setState(() {
+        cart = c; addresses = a; invoice = bill;
+        if (!a.any((x) => itemId(x) == addressId)) {
+          final defaults = a.where((x) => x['isDefault'] == true);
+          addressId = defaults.isNotEmpty ? itemId(defaults.first) : a.isEmpty ? null : itemId(a.first);
+        }
+      });
+    } catch (e) { fail(e); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+  List<Map<String,dynamic>> get lines => cart == null ? [] : rows(cart!['lines']);
+  bool get locked => busy || pending != null;
+  Future<void> edit({int? index,int? quantity}) async {
+    if (locked || cart == null) return;
+    final refs = lines.map(cartRef).toList();
+    if (index != null) {
+      if (quantity == null || quantity == 0) { refs.removeAt(index); }
+      else { refs[index]['quantity'] = quantity; }
+    }
+    setState(() {busy = true;error = null;});
+    try {
+      final updated = await widget.client.replace(cart!,refs);
+      if (mounted) setState(() => cart = updated);
+    } catch (e) { fail(e); }
+    finally { if (mounted) setState(() => busy = false); }
+  }
+  Future<void> submit() async {
+    if (busy) return;
+    if (pending == null) {
+      if (cart == null || lines.isEmpty || addressId == null || lines.any((l) => l['available'] != true)) return;
+      pending = {'version':cart!['version'],'addressId':addressId,'invoice':wantsInvoice,'notes':notes.text.trim()};
+    }
+    setState(() {busy = true;error = null;});
+    try {
+      final order = row((await widget.client.call('cart/checkout',method:'POST',body:pending)).data['order']);
+      if (!mounted) return;
+      pending = null;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã gửi đơn ${asText(order['code'])}.')));
+      widget.openOrders();
+    } catch (e) {
+      if (!mounted) return;
+      // Keep the exact revision and payload on ambiguous network/server failures.
+      if (e is AuthFailure && e.status >= 400 && e.status < 500) pending = null;
+      fail(e);
+      if (pending != null) setState(() => error = 'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.');
+    } finally { if (mounted) setState(() => busy = false); }
+  }
+  @override
+  Widget build(BuildContext context) {
+    final items = lines;
+    final ready = !locked && cart != null && items.isNotEmpty && addressId != null &&
+      items.every((l) => l['available'] == true) &&
+      (!wantsInvoice || (asText(invoice?['legalName']).isNotEmpty && asText(invoice?['billingAddress']).isNotEmpty));
+    return ListView(padding: const EdgeInsets.all(16),children: [
+      if (busy) const LinearProgressIndicator(),
+      if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
+      if (pending == null) TextButton.icon(onPressed: busy ? null : load,
+        icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),
+      if (cart != null && items.isEmpty) const Text('Giỏ hàng đang trống. Hãy chọn sản phẩm.'),
+      for (var i = 0; i < items.length; i++) ...[
+        Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,children: [
+            Text(asText(items[i]['name']),style: Theme.of(context).textTheme.titleMedium),
+            if (asText(items[i]['variantName']).isNotEmpty) Text(asText(items[i]['variantName'])),
+            Text('${asText(items[i]['sku'])} · ${asText(items[i]['unit'])}'),
+            if (items[i]['available'] != true) const Text('Ngừng bán — hãy xóa sản phẩm.')
+            else Text('${money(items[i]['unitPriceVnd'])} × ${items[i]['quantity']} = ${money((items[i]['unitPriceVnd'] as int) * (items[i]['quantity'] as int))}'),
+            Row(children: [
+              IconButton(tooltip:'Giảm số lượng',onPressed: locked || (items[i]['quantity'] as int) <= 1 ? null :
+                () => edit(index:i,quantity:(items[i]['quantity'] as int)-1),icon: const Icon(Icons.remove_circle_outline)),
+              Text('${items[i]['quantity']}'),
+              IconButton(tooltip:'Tăng số lượng',onPressed: locked || items[i]['available'] != true || (items[i]['quantity'] as int) >= 999 ? null :
+                () => edit(index:i,quantity:(items[i]['quantity'] as int)+1),icon: const Icon(Icons.add_circle_outline)),
+              const Spacer(),
+              IconButton(tooltip:'Xóa khỏi giỏ',onPressed: locked ? null : () => edit(index:i),icon: const Icon(Icons.delete_outline)),
+            ]),
+          ],
+        ))),
+      ],
+      if (items.isNotEmpty) ...[
+        OutlinedButton.icon(onPressed: locked ? null : () => edit(),icon: const Icon(Icons.refresh),
+          label: const Text('Cập nhật giá hiện hành')),
+        Text('Tổng tiền: ${money(cart?['totalVnd'])}',style: Theme.of(context).textTheme.titleLarge),
+        const Divider(height: 32),
+        Text('Giao hàng',style: Theme.of(context).textTheme.titleMedium),
+        if (addresses.isEmpty) const Text('Chưa có địa chỉ giao hàng.')
+        else DropdownButtonFormField<String>(
+          key: ValueKey(addressId),initialValue: addressId,isExpanded:true,
+          decoration: const InputDecoration(labelText:'Chọn địa chỉ giao hàng'),
+          items: [for (final a in addresses) DropdownMenuItem(value:itemId(a),
+            child:Text('${asText(a['label'])} · ${asText(a['address'])}',overflow:TextOverflow.ellipsis))],
+          onChanged: locked ? null : (v) => setState(() => addressId = v),
+        ),
+        for (final a in addresses.where((a) => itemId(a) == addressId))
+          Text('${asText(a['recipient'])} · ${asText(a['phone'])}\n${asText(a['address'])}'),
+        TextButton.icon(onPressed: locked ? null : widget.openAccount,icon:const Icon(Icons.edit_outlined),
+          label:const Text('Quản lý địa chỉ / hóa đơn')),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Yêu cầu xuất hóa đơn'),
+          value:wantsInvoice,onChanged:locked ? null : (v) => setState(() => wantsInvoice=v)),
+        if (wantsInvoice) Text(asText(invoice?['legalName']).isEmpty || asText(invoice?['billingAddress']).isEmpty ?
+          'Bổ sung tên đơn vị và địa chỉ xuất hóa đơn trong Tài khoản.' :
+          [invoice?['legalName'],invoice?['taxCode'],invoice?['billingAddress'],invoice?['invoiceEmail']].whereType<String>().join('\n')),
+        TextField(controller:notes,enabled:!locked,maxLength:1000,maxLines:3,
+          decoration:const InputDecoration(labelText:'Ghi chú đơn hàng',border:OutlineInputBorder())),
+        FilledButton(onPressed:ready ? submit : null,child: const Text('Xác nhận đặt hàng')),
+      ],
+    ]);
+  }
+}
+
+class OrdersPanel extends StatefulWidget {
+  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart});
+  final OrderingClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final VoidCallback openCart;
+  @override
+  State<OrdersPanel> createState() => _OrdersPanelState();
+}
+class _OrdersPanelState extends State<OrdersPanel> {
+  List<Map<String,dynamic>> orders = [];
+  int? next;
+  bool busy = false;
+  String? error;
+  @override
+  void initState() { super.initState(); load(); }
+  void fail(Object e) {
+    if (!mounted) return;
+    setState(() => error = authMessage(e));
+    if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
+  }
+  Future<void> load({bool more=false}) async {
+    if (busy || (more && next == null)) return;
+    setState(() {busy = true;error = null;});
+    try {
+      final result = await widget.client.call('orders/search',method:'POST',body:{'offset':more?next:0});
+      final data = rows(result.data['orders']);
+      if (mounted) setState(() {
+        orders = more ? [...orders,...data] : data;
+        next = result.data['nextOffset'] as int?;
+      });
+    } catch (e) { fail(e); }
+    finally { if (mounted) setState(() => busy=false); }
+  }
+  Future<void> open(Map<String,dynamic> summary) async {
+    if (busy) return;
+    setState(() {busy=true;error=null;});
+    Map<String,dynamic>? order;
+    try { order = row((await widget.client.call('orders/${itemId(summary)}')).data['order']); }
+    catch(e) { fail(e); }
+    finally { if(mounted) setState(() => busy=false); }
+    if (!mounted || order == null) return;
+    final detail = order;
+    final items = rows(detail['items']);
+    final bill = detail['invoice'] == null ? null : row(detail['invoice']);
+    final buy = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(asText(detail['code'])),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(orderStatus(detail['status'])),
+        Text('${asText(detail['recipient'])} · ${asText(detail['phone'])}\n${asText(detail['address'])}'),
+        if (bill != null) Text('Hóa đơn: ${[bill['legalName'],bill['taxCode'],bill['billingAddress'],bill['invoiceEmail']].whereType<String>().join(' · ')}'),
+        if (asText(detail['notes']).isNotEmpty) Text('Ghi chú: ${asText(detail['notes'])}'),
+        const Divider(),
+        for(final item in items) ListTile(contentPadding:EdgeInsets.zero,title:Text(asText(item['name'])),
+          subtitle:Text('${asText(item['sku'])} · ${item['quantity']} ${asText(item['unit'])} × ${money(item['unitPriceVnd'])}'),
+          trailing:Text(money(item['lineTotalVnd']))),
+        Text('Tổng: ${money(detail['totalVnd'])}'),
+        const Text('Mua lại chỉ thêm vào giỏ theo giá hiện hành; sản phẩm ngừng bán sẽ được bỏ qua.'),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Đóng')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Mua lại'))],
+    ));
+    if(mounted && buy == true) await reorder(detail);
+  }
+  Future<void> reorder(Map<String,dynamic> order) async {
+    if (busy) return;
+    setState(() {busy=true;error=null;});
+    try {
+      final cart = await widget.client.readCart();
+      final reply = await widget.client.call('orders/${itemId(order)}/reorder',method:'POST',body:{'version':cart['version']});
+      final skipped = reply.data['skipped'];
+      if (!mounted) return;
+      if (skipped is List && skipped.isNotEmpty) {
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Một số mặt hàng không thể mua lại'),
+          content:SingleChildScrollView(child:Text(skipped.join('\n'))),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Xem giỏ hàng'))]));
+      }
+      if (mounted) widget.openCart();
+    } catch(e) { fail(e); }
+    finally { if(mounted) setState(() => busy=false); }
+  }
+  @override
+  Widget build(BuildContext context) => RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+      Text('Lịch sử đơn hàng',style:Theme.of(context).textTheme.titleLarge),
+      if(busy) const LinearProgressIndicator(),
+      if(error != null) Text(error!),
+      if(!busy && orders.isEmpty) const Text('Chưa có đơn hàng.'),
+      for(final o in orders) Card(child:ListTile(title:Text(asText(o['code'])),
+        subtitle:Text('${orderStatus(o['status'])} · ${asText(o['createdAt'])}'),
+        trailing:Text(money(o['totalVnd'])),onTap:busy?null:()=>open(o))),
+      if(next != null) TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+    ],
+  ));
+}
