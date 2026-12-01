@@ -1,0 +1,70 @@
+name: Tân Đô Turso production maintenance (owner command)
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+concurrency:
+  group: tando-api-production
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/turso ') && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      mode: ${{ steps.auth.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: auth
+        name: Authorize exact owner command and backup attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 infra/compute/turso_gate.py
+  database:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - name: Install locked client without production credentials
+        working-directory: backend
+        run: npm ci
+      - name: Recheck exact main and owner immediately before database operation
+        id: recheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 infra/compute/turso_gate.py
+      - name: Inspect or initialize only the fixed Turso database
+        working-directory: backend
+        env:
+          MODE: ${{ steps.recheck.outputs.mode }}
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in inspect|initialize) ;; *) exit 1 ;; esac
+          node scripts/turso-production.mjs "$MODE"
+      - name: Verify deployed API after initialization
+        if: steps.recheck.outputs.mode == 'initialize'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py

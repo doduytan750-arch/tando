@@ -1,0 +1,40 @@
+import copy
+import unittest
+import gate
+import turso_gate
+from test_gate import ENV, EVENT, SHA, HEAD
+
+class TursoGateTests(unittest.TestCase):
+    def owner(self, body):
+        event = copy.deepcopy(EVENT)
+        actor = {"login": turso_gate.OWNER, "id": int(turso_gate.OWNER_ID), "type": "User"}
+        event["comment"]["body"] = body
+        event["comment"]["user"] = actor
+        event["sender"] = actor
+        env = {**ENV, "GITHUB_ACTOR": turso_gate.OWNER, "GITHUB_ACTOR_ID": turso_gate.OWNER_ID}
+        return env, event
+
+    def test_exact_owner_commands(self):
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso inspect " + SHA))[0], "inspect")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize " + SHA + " backup-confirmed"))[0],
+                         "initialize")
+        for body in ["/turso inspect", "/turso initialize " + SHA,
+                     "/turso initialize " + HEAD + " backup-confirmed",
+                     "/turso initialize " + SHA + " backup-confirmed\n",
+                     "/deploy production " + SHA]:
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(body))
+
+    def test_reject_other_actor_and_rerun(self):
+        e = copy.deepcopy(EVENT)
+        e["comment"]["body"] = "/turso inspect " + SHA
+        with self.assertRaises(RuntimeError):
+            turso_gate.authorize(ENV, e)
+        env, event = self.owner("/turso inspect " + SHA)
+        with self.assertRaises(RuntimeError):
+            turso_gate.authorize({**env, "GITHUB_RUN_ATTEMPT": "2"}, event)
+
+    def test_deploy_gate_does_not_accept_turso_commands(self):
+        env, event = self.owner("/turso inspect " + SHA)
+        with self.assertRaises(RuntimeError):
+            gate.event_authorization(env, event)
