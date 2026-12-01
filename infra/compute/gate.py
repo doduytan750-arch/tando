@@ -52,6 +52,33 @@ def api(path):
                             check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
+def verify_main_ci(sha, get=api):
+    prefix = "repos/" + REPO
+    require(re.fullmatch(r"[0-9a-f]{40}", sha) is not None, "invalid main SHA")
+    require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    # The workflow-specific combined head_sha/status filter can omit a completed
+    # run. Use the repository's main run list and verify every field locally.
+    page = 1
+    while True:
+        runs = get(prefix + "/actions/runs?branch=main&per_page=100&page=" + str(page))
+        entries = runs.get("workflow_runs", [])
+        valid = [r for r in entries
+                 if r.get("path") == ".github/workflows/ci.yml"
+                 and r.get("head_sha") == sha and r.get("head_branch") == "main"
+                 and r.get("event") in ("push", "workflow_dispatch")
+                 and r.get("status") == "completed" and r.get("conclusion") == "success"]
+        if valid or len(entries) < 100:
+            break
+        page += 1
+    require(bool(valid), "exact main CI has not passed")
+    jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
+    require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
+            and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
+            "all five main checks must pass")
+    require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+
 def verify_release(sha, actor, actor_id, get=api):
     prefix = "repos/" + REPO
     permission = get(prefix + "/collaborators/" + actor + "/permission")
@@ -61,17 +88,7 @@ def verify_release(sha, actor, actor_id, get=api):
             "current repository write/admin permission required")
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
-    runs = get(prefix + "/actions/workflows/ci.yml/runs?head_sha=" + sha
-               + "&branch=main&status=success&per_page=100")
-    valid = [r for r in runs.get("workflow_runs", [])
-             if r.get("head_sha") == sha and r.get("head_branch") == "main"
-             and r.get("event") in ("push", "workflow_dispatch")
-             and r.get("status") == "completed" and r.get("conclusion") == "success"]
-    require(bool(valid), "exact main CI has not passed")
-    jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
-    require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
-            and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
-            "all five main checks must pass")
+    verify_main_ci(sha, get)
     prs = get(prefix + "/commits/" + sha + "/pulls")
     candidates = [p for p in prs if p.get("merge_commit_sha") == sha
                   and p.get("merged_at") and p.get("base", {}).get("ref") == "main"]

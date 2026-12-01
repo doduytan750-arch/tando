@@ -30,6 +30,22 @@ class TursoGateTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(RuntimeError):
                 turso_gate.authorize(*self.owner(body))
 
+    def test_ordering_empty_recovery_requires_separate_mode(self):
+        cmd = "/turso migrate-ordering " + SHA + " verify-empty-recovery"
+        env, event = self.owner(cmd)
+        self.assertEqual(turso_gate.authorize(env, event)[0], "migrate-ordering-empty-recovery")
+        for body in ["/turso migrate-ordering " + HEAD + " verify-empty-recovery",
+                     cmd + "\n", cmd + " backup-confirmed",
+                     "/turso migrate-ordering " + SHA + " no-backup-accepted",
+                     "/turso initialize " + SHA + " verify-empty-recovery",
+                     "/turso migrate-catalog " + SHA + " verify-empty-recovery"]:
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(body))
+        for modified in [{**env, "GITHUB_ACTOR_ID": "1"},
+                         {**env, "GITHUB_RUN_ATTEMPT": "2"}]:
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize(modified, event)
+
     def test_reject_other_actor_and_rerun(self):
         e = copy.deepcopy(EVENT)
         e["comment"]["body"] = "/turso inspect " + SHA

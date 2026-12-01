@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { orderingPlan, migrateOrdering, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { orderingPlan, migrateOrdering, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -359,6 +359,24 @@ test("catalog migration is additive, requires verified grant, preserves data and
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201000000_catalog_account'");
   assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
   await assert.rejects(migrateCatalog(db,plan),/exact initialized schema/);
+}));
+
+test("empty ordering recovery rehearses and rolls back DDL, refuses business rows", async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);
+  const before=await inspect(db,plan);
+  await rehearseOrderingRecovery(db,plan);
+  assert.deepEqual(await inspect(db,plan),before);
+  await db.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g','Synthetic group',CURRENT_TIMESTAMP)");
+  await assert.rejects(migrateOrdering(db,plan,{emptyRecovery:true}),/verified backup\/recovery required/);
+  assert.deepEqual(await inspect(db,plan),before);
+  assert.equal((await db.execute('SELECT count(*) AS n FROM product_groups')).rows[0].n,1);
+  await db.execute("DELETE FROM product_groups WHERE id='g'");
+  assert.equal((await migrateOrdering(db,plan,{emptyRecovery:true})).ordering,true);
+  assert.equal((await migrateOrdering(db,plan,{emptyRecovery:true})).ordering,true);
+  assert.equal(Number((await db.execute('SELECT count(*) AS n FROM users')).rows[0].n),1);
 }));
 
 test("ordering migration requires catalog receipt, preserves existing data and rejects tampering", async()=>local(async db=>{

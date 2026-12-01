@@ -297,7 +297,73 @@ export async function migrateCatalog(client, plan = reviewedPlan()) {
 
 // Separately authorized additive migration. Existing catalog and admin receipts
 // must match before writing; all DDL and receipts share one write transaction.
-export async function migrateOrdering(client, plan = reviewedPlan()) {
+async function requireEmptyOrderingBaseline(tx, plan) {
+  // Exact schema and receipts have already been checked under a write lock.
+  // Every existing business table must be empty. Only the known administrator
+  // identity and migration receipts may remain; no row values leave the runner.
+  const tables = [...plan.schema, ...catalogPlan().schema].filter(x => x.type === "table" && !["users", "tando_schema_migrations"].includes(x.name));
+  const results = await tx.batch([
+    'SELECT "authSubject",email,role,active FROM users LIMIT 2',
+    ...tables.map(x => 'SELECT 1 FROM "' + x.name + '" LIMIT 1'),
+    'PRAGMA foreign_key_check',
+  ]);
+  const admin = results[0]?.rows;
+  if (results.length !== tables.length + 2 || admin?.length !== 1 ||
+      admin[0].role !== "ADMIN" || Number(admin[0].active) !== 1 ||
+      adminGrantFingerprint(admin[0].authSubject, admin[0].email) !== plan.adminGrantFingerprint ||
+      results.slice(1).some(x => x.rows.length !== 0))
+    throw new Refusal("Empty recovery unavailable: existing business data or unexpected administrator/integrity state; verified backup/recovery required.");
+}
+
+async function applyOrderingSchema(tx, extension) {
+  await tx.batch([...extension.steps,
+    {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[ORDERING_MIGRATION,extension.sha256]}]);
+}
+
+async function requireOrderingReadback(tx, plan) {
+  const after = await inspect(tx,plan);
+  const fk = await tx.execute("PRAGMA foreign_key_check");
+  if(after.state!=="INITIALIZED" || after.ordering!==true || fk.rows.length!==0)
+    throw new Refusal("Ordering migration readback failed; no commit.");
+}
+
+// For a verified empty business-data baseline, rehearse the exact pinned DDL
+// plus receipt and explicitly roll it back. No backup or successful rollback
+// is claimed until the original schema and empty baseline are read back.
+export async function rehearseOrderingRecovery(client, plan = reviewedPlan()) {
+  const tx = await client.transaction("write");
+  let rolledBack = false;
+  try {
+    const before = await inspect(tx, plan);
+    if (before.state !== "INITIALIZED" || before.catalog !== true)
+      throw new Refusal("Ordering recovery requires verified catalog and administrator receipts.");
+    if (before.ordering) {
+      await tx.rollback();
+      rolledBack = true;
+      return;
+    }
+    await requireEmptyOrderingBaseline(tx, plan);
+    await applyOrderingSchema(tx, orderingPlan());
+    await requireOrderingReadback(tx, plan);
+    await tx.rollback();
+    rolledBack = true;
+  } finally {
+    if (!rolledBack) { try { await tx.rollback(); } catch {} }
+    tx.close();
+  }
+  const check = await client.transaction("write");
+  try {
+    const restored = await inspect(check, plan);
+    if (restored.state !== "INITIALIZED" || restored.catalog !== true || restored.ordering)
+      throw new Refusal("Ordering recovery rehearsal did not restore the original schema and receipts.");
+    await requireEmptyOrderingBaseline(check, plan);
+    await check.rollback();
+  } finally { check.close(); }
+  console.log("LOT 05 empty business baseline and transactional rollback verified; no physical backup claimed.");
+}
+
+export async function migrateOrdering(client, plan = reviewedPlan(), {emptyRecovery = false} = {}) {
+  if (emptyRecovery) await rehearseOrderingRecovery(client, plan);
   const extension = orderingPlan();
   const tx = await client.transaction("write");
   let committed = false;
@@ -306,13 +372,11 @@ export async function migrateOrdering(client, plan = reviewedPlan()) {
     if (before.state !== "INITIALIZED" || before.catalog !== true)
       throw new Refusal("Ordering migration requires verified catalog and administrator receipts.");
     if (!before.ordering) {
-      await tx.batch([...extension.steps,
-        {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[ORDERING_MIGRATION,extension.sha256]}]);
+      // Recheck under the actual migration lock to close the rehearsal/write race.
+      if (emptyRecovery) await requireEmptyOrderingBaseline(tx, plan);
+      await applyOrderingSchema(tx, extension);
     }
-    const after = await inspect(tx,plan);
-    const fk = await tx.execute("PRAGMA foreign_key_check");
-    if(after.state!=="INITIALIZED" || after.ordering!==true || fk.rows.length!==0)
-      throw new Refusal("Ordering migration readback failed; no commit.");
+    await requireOrderingReadback(tx, plan);
     await tx.commit();
     committed = true;
   } finally {
@@ -511,13 +575,14 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     throw new Refusal("Unexpected schema. No automatic repair.");
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-ordering") return migrateOrdering(client, plan);
+  if (mode === "migrate-ordering-empty-recovery") return migrateOrdering(client, plan, {emptyRecovery:true});
   if (mode === "inspect" || before.state === "INITIALIZED") return before;
   return initialize(client, plan);
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
