@@ -198,8 +198,12 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
       const body = await json(req);
       const data = addressFields(body);
       const position = coordinates(body);
-      const address = await db.customerAddress.create({data: {...data, customerId: customer.id,
-        ...(position ? {location:{create:position}} : {})}, select: addressSelect});
+      const address = await db.$transaction(async tx=>{
+        if(await tx.customerAddress.count({where:{customerId:customer.id}})>=100)
+          throw new ApiError(400,"address_limit");
+        return tx.customerAddress.create({data: {...data, customerId: customer.id,
+          ...(position ? {location:{create:position}} : {})}, select: addressSelect});
+      });
       send(res, 201, {address});
     }
     return true;

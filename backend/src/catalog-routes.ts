@@ -11,10 +11,10 @@ const imagePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 const imageOrigin = "https://tando-catalog-images.tando-release-vn.workers.dev";
 function imageKey(body:Record<string,unknown>) {
   if(body.imageKey===undefined || body.imageKey===null) return body.imageKey as undefined|null;
-  if(typeof body.imageKey!=="string" || !imagePattern.test(body.imageKey)) throw new ApiError(400,"invalid_image");
+  if(typeof body.imageKey!=="string" || body.imageKey.length!==40 || !imagePattern.test(body.imageKey)) throw new ApiError(400,"invalid_image");
   return body.imageKey;
 }
-function publicImage(key:string|null) { return key && imagePattern.test(key) ? key : null; }
+function publicImage(key:string|null) { return key && key.length===40 && imagePattern.test(key) ? key : null; }
 async function verifyImages(keys: (string|null|undefined)[]) {
   const unique=[...new Set(keys.filter((v):v is string=>typeof v==="string"))];
   // No arbitrary hosts, redirects or credentials. Existing images are immutable.

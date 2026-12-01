@@ -12,9 +12,11 @@ class CatalogImages {
 
   static Future<String?> pickAndUpload(String token) async {
     if (!validSessionToken(token)) throw const AuthFailure('unauthorized', 401);
-    final bytes = await _channel.invokeMethod<Uint8List>('pick');
+    final bytes = await _channel.invokeMethod<Object>('pick');
     if (bytes == null) return null;
-    if (bytes.length < 4 || bytes.length > 2 * 1024 * 1024) throw const AuthFailure('invalid_image');
+    if (bytes is! List<int> || bytes.length < 4 || bytes.length > 2 * 1024 * 1024) {
+      throw const AuthFailure('invalid_image');
+    }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       return await (() async {

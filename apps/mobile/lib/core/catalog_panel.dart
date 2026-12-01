@@ -53,6 +53,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
   List<Map<String, dynamic>> _products = [];
   String? _group;
   int? _next;
+  String _appliedQuery = '';
   bool _busy = false;
   String? _error;
   String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
@@ -73,16 +74,19 @@ class _CatalogPanelState extends State<CatalogPanel> {
     if (_busy || (more && _next == null)) return;
     setState(() { _busy = true; _error = null; });
     try {
+      final query = more ? _appliedQuery : _query.text.trim();
       final groups = more ? _groups : rows((await _call('groups')).data['groups']);
+      for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final reply = await _call('products/search', method: 'POST', body: {
-        'groupId': group, 'query': _query.text.trim(), 'offset': more ? _next : 0,
+        'groupId': group, 'query': query, 'offset': more ? _next : 0,
       });
       final products = rows(reply.data['products']);
       for (final p in products) { itemId(p); }
       if (!mounted) return;
       _groups = groups;
       _group = group;
+      _appliedQuery = query;
       _products = more ? [..._products, ...products] : products;
       final next = reply.data['nextOffset'];
       _next = next is int ? next : null;
@@ -166,7 +170,10 @@ class _CatalogPanelState extends State<CatalogPanel> {
             '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
             overflow: TextOverflow.ellipsis)),
         ],
-        onChanged: _busy ? null : (value) { setState(() => _group = value == '' ? null : value); _load(); },
+        onChanged: _busy ? null : (value) {
+          setState(() { _group = value == '' ? null : value; _next = null; _products = []; });
+          _load();
+        },
       ),
       if (widget.admin) Wrap(spacing: 6, children: [
         TextButton.icon(onPressed: _busy ? null : () => _editGroup(null),

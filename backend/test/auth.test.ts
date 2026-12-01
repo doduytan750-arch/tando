@@ -96,6 +96,8 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.deepEqual((await (await request("/me/address-locations","b")).json()).locations,[]);
     assert.equal((await request("/me/addresses/"+id,"b","PUT",{label:"Home",recipient:"A",phone:"000",address:"Synthetic",latitude:9,longitude:105})).status,404);
     assert.equal((await request("/me/addresses/"+id,"a","PUT",{label:"Home",recipient:"A",phone:"000",address:"Synthetic",latitude:91,longitude:105})).status,400);
+    assert.equal((await request("/me/addresses/"+id,"a","PUT",{label:"Home",recipient:"A",phone:"000",address:"Changed by old app"})).status,200);
+    assert.deepEqual((await (await request("/me/address-locations","a")).json()).locations,[]);
     const second=await request("/me/addresses","a","POST",{label:"Shop",recipient:"A",phone:"000",address:"Synthetic 2",latitude:10,longitude:106});
     assert.equal(second.status,201);
     const secondId=(await second.json()).address.id;

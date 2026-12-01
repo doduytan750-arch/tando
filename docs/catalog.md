@@ -9,7 +9,7 @@ is never sold as its parent SKU; LOT 05 must resolve variant ID and effective pr
 Customer search excludes disabled groups/products/variants; products with no active variants
 are hidden. Group/product/variant edits require verified ADMIN. All amounts are bounded integer VND.
 
-Customer account: multiple addresses retained, optional coordinate pair per address, tax invoice
+Customer account: multiple addresses retained (up to 100), optional coordinate pair per address, tax invoice
 profile (legal name, tax code, billing address, email), scoped to the authenticated customer.
 This stores invoice details only, not tax validation or actual electronic invoice issuance.
 Location is optional, not a background tracking feature. Exact GPS and invoice information
@@ -32,8 +32,8 @@ Do not deploy customer APK using new endpoints until migration and live smoke su
 Android: Admin catalog editor and Customer list/detail popup; account invoice fields, multiple
 addresses and explicit one-shot foreground GPS stored only when saving an address. Customer top
 actions reserve notification/cart, update and logout are in Account, no separate quick-order tab.
-No actual cart, order or notification behavior is claimed. APK version remains unchanged until
-the complete production rollout is ready. Real-device GPS, permission denial and image-picker
+No actual cart, order or notification behavior is claimed. Both APKs are version 0.1.2+3;
+do not release until the complete production rollout is ready. Real-device GPS, permission denial and image-picker
 UAT are still required. No real customer data or live writes in CI.
 
 ## Product images — private R2, separate from APK releases

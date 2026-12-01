@@ -127,6 +127,14 @@ jobs:
           minimum_sdk="$(sed -n "s/^sdkVersion:'\([0-9][0-9]*\)'$/\1/p" <<< "$badging")"
           [[ "$minimum_sdk" =~ ^[0-9]+$ ]]
           test "$minimum_sdk" -ge 23
+          permissions="$("$aapt" dump permissions "$apk")"
+          if [ "$FLAVOR" = customer ]; then
+            grep -F 'android.permission.ACCESS_COARSE_LOCATION' <<< "$permissions"
+            grep -F 'android.permission.ACCESS_FINE_LOCATION' <<< "$permissions"
+          else
+            ! grep -Eq 'android\.permission\.(ACCESS_COARSE_LOCATION|ACCESS_FINE_LOCATION)' <<< "$permissions"
+          fi
+          ! grep -F 'android.permission.ACCESS_BACKGROUND_LOCATION' <<< "$permissions"
       - name: Build isolated offline QA APK (no production signing or network)
         env:
           FLAVOR: ${{ matrix.flavor }}
