@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
 
 // Fixed production database; no caller-supplied URL, SQL, or migration filename.
 export const TARGET = "https://tan-do-tando.aws-ap-southeast-1.turso.io";
 const MIGRATION = "20261130000000_initial";
+// Reviewed one-time data operation. Only a digest of the verified Neon subject
+// and normalized email is committed; the identity itself is in Compute's encrypted input.
+const ADMIN_GRANT = "20261201_initial_admin_grant";
+const ADMIN_GRANT_FINGERPRINT = "a30be7637099f9005cfdd4c1b2697a46668016ed3c6793a05e5fa8ff1b05161d";
 const BLOB = "cf28df4891f6d1b31ea0a404eadd49f0cc522d0f";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
@@ -29,7 +33,7 @@ export function reviewedPlan() {
       new Set(schema.map(x => x.name)).size !== schema.length) {
     throw new Refusal("Unexpected baseline object set.");
   }
-  return { steps, schema, sha256: createHash("sha256").update(raw).digest("hex") };
+  return { steps, schema, sha256: createHash("sha256").update(raw).digest("hex"), adminGrantFingerprint: ADMIN_GRANT_FINGERPRINT };
 }
 
 function exactSchema(rows, plan) {
@@ -51,9 +55,129 @@ export async function inspect(client, plan = reviewedPlan()) {
     sql: 'SELECT migration, sha256 FROM "tando_schema_migrations"',
     args: [],
   });
-  const applied = receipt.rows.length === 1 &&
-    receipt.rows[0].migration === MIGRATION && receipt.rows[0].sha256 === plan.sha256;
+  const baseline = receipt.rows.find(row => row.migration === MIGRATION);
+  const admin = receipt.rows.find(row => row.migration === ADMIN_GRANT);
+  const applied = baseline?.sha256 === plan.sha256 &&
+    receipt.rows.length === (admin ? 2 : 1) &&
+    (!admin || admin.sha256 === plan.adminGrantFingerprint);
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length };
+}
+
+// Not an HTTP endpoint, not a login hook, and not an email allowlist. The
+// operator reviews a verified Neon identity, stores it as a redacted service
+// input, and authorizes an exact CI-reviewed production deployment.
+export function adminGrantFingerprint(subject, email) {
+  return createHash("sha256").update(subject + "\n" + email, "utf8").digest("hex");
+}
+
+function grantIdentity(raw, plan) {
+  let value;
+  try {
+    if (typeof raw !== "string" || raw.length > 1024) throw new Error();
+    value = JSON.parse(raw);
+  } catch { throw new Refusal("Invalid initial admin grant input."); }
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).sort().join(",") !== "email,subject" ||
+      typeof value.subject !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.subject) ||
+      typeof value.email !== "string" || value.email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email) ||
+      value.email !== value.email.trim().toLowerCase() ||
+      adminGrantFingerprint(value.subject, value.email) !== plan.adminGrantFingerprint) {
+    throw new Refusal("Initial admin identity differs from reviewed fingerprint.");
+  }
+  return value;
+}
+
+async function matchingAccount(client, identity) {
+  const result = await client.execute({
+    sql: 'SELECT id, "authSubject", email, role, active FROM users WHERE "authSubject"=? OR lower(email)=?',
+    args: [identity.subject, identity.email],
+  });
+  if (result.rows.length > 1 || (result.rows.length === 1 &&
+      (result.rows[0].authSubject !== identity.subject || result.rows[0].email !== identity.email))) {
+    throw new Refusal("Initial admin account identity conflict.");
+  }
+  return result.rows[0];
+}
+const activeAdmin = row => row?.role === "ADMIN" && Number(row.active) === 1;
+
+export async function grantInitialAdmin(client, raw, plan = reviewedPlan()) {
+  const identity = grantIdentity(raw, plan);
+  const tx = await client.transaction("write");
+  let committed = false, result;
+  try {
+    if ((await inspect(tx, plan)).state !== "INITIALIZED")
+      throw new Refusal("Initial admin grant requires reviewed initialized schema.");
+    const receipt = await tx.execute({sql:'SELECT sha256 FROM "tando_schema_migrations" WHERE migration=?', args:[ADMIN_GRANT]});
+    const account = await matchingAccount(tx, identity);
+    if (receipt.rows.length === 1) {
+      // A consumed grant must never restore revoked, disabled or deleted access.
+      result = activeAdmin(account) ? "ALREADY_GRANTED" : "CONSUMED";
+    } else {
+      const existingAdmins = await tx.execute('SELECT count(*) AS n FROM users WHERE role=\'ADMIN\'');
+      if (Number(existingAdmins.rows[0]?.n) !== 0)
+        throw new Refusal("An admin already exists; separate operator review required.");
+      const now = new Date().toISOString();
+      if (account) {
+        if (account.role !== "CUSTOMER" || Number(account.active) !== 1)
+          throw new Refusal("Existing account is not an active customer.");
+        const changed = await tx.execute({
+          sql: 'UPDATE users SET role=\'ADMIN\', "updatedAt"=? WHERE id=? AND "authSubject"=? AND email=? AND role=\'CUSTOMER\' AND active=1',
+          args: [now, account.id, identity.subject, identity.email],
+        });
+        if (changed.rowsAffected !== 1) throw new Refusal("Admin role update did not affect exactly one row.");
+      } else {
+        // No fabricated provider account: the subject/email were independently
+        // verified in Neon. A business admin does not need a customer profile.
+        const inserted = await tx.execute({
+          sql: 'INSERT INTO users (id,"authSubject",email,role,active,"createdAt","updatedAt") VALUES (?,?,?,\'ADMIN\',1,?,?)',
+          args: [randomUUID(), identity.subject, identity.email, now, now],
+        });
+        if (inserted.rowsAffected !== 1) throw new Refusal("Admin insert did not affect exactly one row.");
+      }
+      if (!activeAdmin(await matchingAccount(tx, identity)))
+        throw new Refusal("Initial admin verification failed under lock.");
+      const recorded = await tx.execute({
+        sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',
+        args:[ADMIN_GRANT,plan.adminGrantFingerprint],
+      });
+      if (recorded.rowsAffected !== 1 || (await inspect(tx, plan)).state !== "INITIALIZED")
+        throw new Refusal("Admin grant receipt verification failed.");
+      result = "GRANTED";
+    }
+    await tx.commit();
+    committed = true;
+  } finally {
+    if (!committed) { try { await tx.rollback(); } catch {} }
+    tx.close();
+  }
+  if ((await inspect(client, plan)).state !== "INITIALIZED")
+    throw new Refusal("Admin grant receipt readback failed.");
+  if (result !== "CONSUMED" && !activeAdmin(await matchingAccount(client, identity)))
+    throw new Refusal("Admin role readback failed; inspect before retrying.");
+  return result;
+}
+
+// The deployment must not listen on HTTP until the one-time operation has
+// returned its verified outcome. Close the maintenance connection on every path.
+// CONSUMED means a durable, valid grant receipt exists but access was subsequently
+// revoked: permit ordinary service restart without restoring the role.
+export async function startAfterAdminGrant(client, readGrant, startApi, plan = reviewedPlan()) {
+  let grant;
+  try {
+    const result = await runMaintenance(client, "inspect", plan);
+    if (result.state !== "INITIALIZED") throw new Refusal("First schema not confirmed.");
+    grant = await grantInitialAdmin(client, readGrant(), plan);
+    if (!["GRANTED", "ALREADY_GRANTED", "CONSUMED"].includes(grant))
+      throw new Refusal("Unknown initial admin grant outcome.");
+  } finally {
+    client.close();
+  }
+  console.log("Tân Đô production first schema: verified");
+  console.log("Tân Đô initial administrator grant: " + grant);
+  await startApi();
+  return grant;
 }
 
 export async function initialize(client, plan = reviewedPlan()) {
