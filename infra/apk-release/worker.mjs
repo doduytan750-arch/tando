@@ -30,7 +30,7 @@ async function canPublish(env,ch,claims,bucket) {
   if(!normalAudience(claims)) return false;
   if(ch==='customer') return true;
   return ch==='admin' && claims.event_name==='workflow_dispatch' &&
-    env.ADMIN_PUBLISH_ENABLED==='true';
+    env.ADMIN_PUBLISH_ENABLED==='true' && env.ADMIN_AUTH_PILOT_ENABLED==='false';
 }
 export function validateManifest(m,ch,v) {
   return m && exists(PACKAGES,ch) && m.schema === 1 && m.app === ch && m.channel === ch &&
