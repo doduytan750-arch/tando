@@ -73,7 +73,7 @@ function present(product:Item, admin:boolean, detail:boolean) {
 }
 const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
 
-function parseProduct(body:Record<string,unknown>) {
+function parseProduct(body:Record<string,unknown>, editing:boolean) {
   keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants","imageKey"]);
   const optionName1=optionalField(body,"optionName1",40)??null;
   const optionName2=optionalField(body,"optionName2",40)??null;
@@ -89,7 +89,9 @@ function parseProduct(body:Record<string,unknown>) {
     return {id:v.id===undefined?undefined:id(v,"id"),sku:sku(v),value1,value2,active:active(v),
       sortOrder:index,imageKey:imageKey(v),priceVnd:v.priceOverrideVnd===null?null:price(v.priceOverrideVnd)};
   });
-  const product={groupId:id(body,"groupId"),sku:sku(body),name:field(body,"name",160),
+  // The original schema allowed arbitrary SKU spelling. Updates must echo
+  // the exact stored string, not pass it through the new-SKU normalizer.
+  const product={groupId:id(body,"groupId"),sku:editing?field(body,"sku",65536,0,false):sku(body),name:field(body,"name",160),
     unit:field(body,"unit",40),priceVnd:price(body.priceVnd),active:active(body),imageKey:imageKey(body)};
   const all=[product.sku,...variants.map(v=>v.sku)];
   if(new Set(all).size!==all.length ||
@@ -100,7 +102,7 @@ function parseProduct(body:Record<string,unknown>) {
 }
 
 async function saveProduct(db:PrismaClient, productId:string|undefined, body:Record<string,unknown>) {
-  const data=parseProduct(body);
+  const data=parseProduct(body,productId!==undefined);
   await verifyImages([data.product.imageKey,...data.variants.map(v=>v.imageKey)]);
   return db.$transaction(async tx=>{
     if(!await tx.productGroup.findUnique({where:{id:data.product.groupId}})) throw new ApiError(400,"invalid_group");

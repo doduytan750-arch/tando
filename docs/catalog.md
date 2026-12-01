@@ -4,7 +4,8 @@ Owner decision: one category level grouping products; optional variants inside e
 with one or two attribute names (e.g. flavor and package), each combination a stable independent SKU.
 Base VND integer price inherited unless variant override; independent active flags, no inventory.
 No hard-delete of published product/variant through API; archive by disabling. SKU and variant
-identity cannot be changed; add a new variant and disable the old one. A product with variants
+identity cannot be changed; add a new variant and disable the old one. New SKUs are normalized
+to uppercase; edits preserve the exact original SKU spelling of legacy products. A product with variants
 is never sold as its parent SKU; LOT 05 must resolve variant ID and effective price server-side.
 Customer search excludes disabled groups/products/variants; products with no active variants
 are hidden. Group/product/variant edits require verified ADMIN. All amounts are bounded integer VND.

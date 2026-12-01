@@ -354,7 +354,8 @@ class _ProductEditorState extends State<_ProductEditor> {
   Future<void> _save() async {
     if (_locked) return;
     final price = int.tryParse(_price.text.trim());
-    if (price == null || price < 0 || [_sku, _name, _unit].any((c) => c.text.trim().isEmpty) ||
+    if (price == null || price < 0 || [_name, _unit].any((c) => c.text.trim().isEmpty) ||
+        (widget.product == null && _sku.text.trim().isEmpty) ||
         (_variants.isNotEmpty && _first.text.trim().isEmpty)) {
       setState(() => _message = 'Vui lòng nhập đủ tên, mã SKU, đơn vị, giá và tên phân loại.'); return;
     }
@@ -366,7 +367,8 @@ class _ProductEditorState extends State<_ProductEditor> {
       final existing = widget.product;
       await widget.call(existing == null ? 'products' : 'products/${itemId(existing)}',
         method: existing == null ? 'POST' : 'PUT', body: {
-          'groupId': _group, 'sku': _sku.text.trim(), 'name': _name.text.trim(), 'unit': _unit.text.trim(),
+          'groupId': _group, 'sku': existing == null ? _sku.text.trim() : existing['sku'],
+          'name': _name.text.trim(), 'unit': _unit.text.trim(),
           'priceVnd': price, 'description': _desc.text.trim(), 'active': _active, 'imageKey': _imageKey,
           'optionName1': variants.isEmpty ? null : _first.text.trim(),
           'optionName2': variants.isEmpty || !_two ? null : _second.text.trim(),

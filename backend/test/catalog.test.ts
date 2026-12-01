@@ -63,6 +63,26 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal((await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-A",optionName1:null,variants:[]})).status,400);
     const single=await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-S",optionName1:null,variants:[]});
     assert.equal(single.status,201);
+    // A baseline-schema product can predate the uppercase/format rules.
+    // Editing price or availability cannot rewrite its stable SKU.
+    const legacySku=prefix+"-legacy";
+    const legacy=await db.product.create({data:{groupId:gid,sku:legacySku,name:"Legacy product",unit:"Chai",priceVnd:123n}});
+    const legacyInput={...input,sku:legacySku,name:"Legacy product",priceVnd:456,
+      optionName1:null,optionName2:null,variants:[],active:false};
+    const legacyUpdate=await call("/admin/catalog/products/"+legacy.id,"admin","PUT",legacyInput);
+    assert.equal(legacyUpdate.status,200);
+    assert.equal((await legacyUpdate.json()).product.sku,legacySku);
+    const unchangedSku=await db.product.findUniqueOrThrow({where:{id:legacy.id}});
+    assert.equal(unchangedSku.sku,legacySku);
+    assert.equal(unchangedSku.priceVnd,456n);
+    assert.equal(unchangedSku.active,false);
+    const changedSku=await call("/admin/catalog/products/"+legacy.id,"admin","PUT",{...legacyInput,sku:legacySku.toUpperCase()});
+    assert.equal(changedSku.status,400);
+    assert.deepEqual(await changedSku.json(),{error:"sku_immutable"});
+    assert.equal((await db.product.findUniqueOrThrow({where:{id:legacy.id}})).sku,legacySku);
+    const normalized=await call("/admin/catalog/products","admin","POST",{...legacyInput,sku:prefix+"-new",active:true});
+    assert.equal(normalized.status,201);
+    assert.equal((await normalized.json()).product.sku,prefix+"-NEW");
     assert.equal((await call("/admin/catalog/groups/"+gid,"admin","PUT",{name:prefix,active:false,sortOrder:0})).status,200);
     assert.deepEqual((await (await call("/catalog/products/search","customer","POST",{query:"",groupId:gid,offset:0})).json()).products,[]);
   }finally{

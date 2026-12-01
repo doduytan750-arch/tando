@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
+import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
 
 class FakeStore implements SessionStore {
@@ -78,6 +79,22 @@ Future<void> open(WidgetTester tester, AppChannel channel, FakeApi api, FakeStor
 Future<void> tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> logoutCustomer(WidgetTester tester) async {
+  await tap(tester, find.text('Tài khoản'));
+  final account = find.byType(AccountPanel);
+  final scrollable = find.descendant(of: account, matching: find.byType(Scrollable)).first;
+  final logout = find.descendant(of: account, matching: find.widgetWithText(ListTile, 'Đăng xuất'));
+  await tester.scrollUntilVisible(logout, 200, scrollable: scrollable);
+  // scrollUntilVisible can leave a newly laid-out tile at the viewport edge.
+  // Settle the scroll before hit-testing, then center it as far as possible.
+  await tester.pumpAndSettle();
+  await Scrollable.ensureVisible(tester.element(logout), alignment: 0.5);
+  await tester.pumpAndSettle();
+  expect(logout.hitTestable(), findsOneWidget);
+  await tester.tap(logout.hitTestable());
   await tester.pumpAndSettle();
 }
 
@@ -200,9 +217,8 @@ void main() {
     final api = FakeApi('CUSTOMER')..logoutFails = true;
     final store = FakeStore('test.signed');
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.text('Tài khoản'));
-    await tester.scrollUntilVisible(find.text('Đăng xuất'), 300, scrollable: find.byType(Scrollable).first);
-    await tap(tester, find.text('Đăng xuất'));
+    await logoutCustomer(tester);
+    expect(api.calls, contains('POST /api/v1/auth/logout'));
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
@@ -212,9 +228,8 @@ void main() {
     final api = FakeApi('CUSTOMER');
     final store = FakeStore('test.signed')..clearFails = true;
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.text('Tài khoản'));
-    await tester.scrollUntilVisible(find.text('Đăng xuất'), 300, scrollable: find.byType(Scrollable).first);
-    await tap(tester, find.text('Đăng xuất'));
+    await logoutCustomer(tester);
+    expect(api.calls, contains('POST /api/v1/auth/logout'));
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.text('Kiểm tra phiên đăng nhập'), findsOneWidget);
     store.clearFails = false;
