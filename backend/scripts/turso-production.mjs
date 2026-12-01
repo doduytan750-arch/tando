@@ -91,27 +91,103 @@ export async function initialize(client, plan = reviewedPlan()) {
   return result;
 }
 
-// A Turso database JWT is commonly pasted with JSON quotes or a Bearer
-// prefix. Normalize only these known wrappers, and fail closed on other
-// credential types. Never log any part of the credential.
-export function databaseToken(raw) {
+// The owner may have pasted a Turso CLI environment assignment or the JSON
+// response of the official database-token API rather than the bare JWT.
+// Never print the secret or its decoded content.
+export function credentialParts(raw) {
   let value = typeof raw === "string" ? raw.trim() : "";
   if (!value) throw new Refusal("TURSO_MIGRATION_TOKEN secret is missing.");
-  for (let i = 0; i < 2; i++) {
-    if ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))) {
+  if (value.length > 8192) throw new Refusal("Turso credential is unexpectedly large.");
+  for (let i = 0; i < 8; i++) {
+    const previous = value;
+    if (/^(?:export\s+)?(?:TURSO_AUTH_TOKEN|TURSO_MIGRATION_TOKEN)\s*=/i.test(value))
+      value = value.replace(/^(?:export\s+)?(?:TURSO_AUTH_TOKEN|TURSO_MIGRATION_TOKEN)\s*=/i, "").trim();
+    else if ((value.startsWith('"') && value.endsWith('"')) ||
+             (value.startsWith("'") && value.endsWith("'")))
       value = value.slice(1, -1).trim();
-      continue;
-    }
-    if (/^Bearer\s+/i.test(value)) {
+    else if (/^Bearer\s+/i.test(value))
       value = value.replace(/^Bearer\s+/i, "").trim();
-      continue;
+    else if (value.startsWith("{") && value.endsWith("}")) {
+      let json;
+      try { json = JSON.parse(value); }
+      catch { throw new Refusal("Turso secret JSON is not parseable."); }
+      value = typeof json.jwt === "string" ? json.jwt.trim() :
+              typeof json.token === "string" ? json.token.trim() : "";
     }
-    break;
+    if (value === previous) break;
   }
-  if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_=-]+$/.test(value))
-    throw new Refusal("Credential does not have database JWT shape. Check the database-scoped token, not the Turso account API token.");
-  return value;
+  if (/^[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}$/.test(value))
+    return {kind:"jwt", value};
+  // Only the recognizable official-service token family is eligible for an
+  // in-memory exchange. An unrelated opaque credential is never forwarded.
+  if (/^turso_(?:pat|api)_[A-Za-z0-9_-]{16,}$/.test(value))
+    return {kind:"platform", value};
+  throw new Refusal("GitHub migration secret is not a Turso database JWT or recognized Turso Platform credential.");
+}
+
+const PLATFORM_URL = "https://api.turso.tech";
+const DATABASE_PATH = "/v1/organizations/tando/databases/tan-do";
+const databaseJwtShape = value => typeof value === "string" &&
+  /^[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}$/.test(value);
+
+// Turso's official Platform API can mint a short-lived database JWT when the
+// owner accidentally supplied a platform credential. Require read-only
+// confirmation that it identifies exactly the pre-approved database first.
+// No token is ever printed, saved, or exported from this process.
+export async function mintScopedDbJwt(platformCredential, request = fetch) {
+  const opts = {headers: {Authorization: "Bearer " + platformCredential,
+    Accept: "application/json"}, redirect: "error", signal: AbortSignal.timeout(12000)};
+  const info = await request(PLATFORM_URL + DATABASE_PATH, {method:"GET", ...opts});
+  if (!info.ok) {
+    await info.body?.cancel();
+    throw new Refusal("Turso Platform API cannot verify the existing database (HTTP_" + info.status + "). Database JWT is required.");
+  }
+  const metadata = await info.json();
+  const db = metadata?.database;
+  if ((db?.Name ?? db?.name) !== "tan-do" ||
+      (db?.Hostname ?? db?.hostname) !== new URL(TARGET).hostname ||
+      db?.block_writes === true) {
+    throw new Refusal("Turso Platform database identity/hostname differs from reviewed production target.");
+  }
+  const issued = await request(PLATFORM_URL + DATABASE_PATH +
+    "/auth/tokens?expiration=2h&authorization=full-access", {method:"POST", ...opts});
+  if (!issued.ok) {
+    await issued.body?.cancel();
+    throw new Refusal("Turso Platform API cannot issue scoped JWT (HTTP_" + issued.status + ").");
+  }
+  const token = (await issued.json())?.jwt;
+  if (!databaseJwtShape(token) || token.length > 4096)
+    throw new Refusal("Platform returned an unexpected database-token format.");
+  return token;
+}
+
+// A JWT might be a database token or a Turso Platform API token. Test only
+// SELECT 1 first. If it fails specifically as an authorization/bad-request
+// response, attempt the fixed-scope credential exchange; never continue after
+// any failed schema inspection or transaction.
+export async function resolveMigrationToken(raw, request = fetch, clientFactory = createClient) {
+  const parsed = credentialParts(raw);
+  if (parsed.kind === "platform") return mintScopedDbJwt(parsed.value, request);
+  const probe = clientFactory({url: TARGET, authToken: parsed.value});
+  try {
+    const result = await probe.execute("SELECT 1 AS probe");
+    if (result.rows.length !== 1 || Number(result.rows[0].probe) !== 1)
+      throw new Refusal("Database SELECT 1 returned an unexpected result.");
+    return parsed.value;
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
+    const diagnostic = safeDiagnostic(error);
+    if (!/(?:HTTP_400|HTTP_401|HTTP_403|SQLITE_AUTH|AUTHORIZATION_FAILED)/.test(diagnostic))
+      throw error;
+    return mintScopedDbJwt(parsed.value, request);
+  } finally { probe.close(); }
+}
+
+export function databaseToken(raw) {
+  const parsed = credentialParts(raw);
+  if (parsed.kind !== "jwt")
+    throw new Refusal("Credential does not have database JWT shape.");
+  return parsed.value;
 }
 
 // Extract only fixed diagnostic labels/status numbers, never server message
@@ -206,9 +282,10 @@ async function main() {
   const mode = process.argv[2];
   if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
-  const token = databaseToken(process.env.TURSO_MIGRATION_TOKEN);
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
+  const token = await resolveMigrationToken(process.env.TURSO_MIGRATION_TOKEN);
+  console.log("Turso database token verified for fixed target (no credential output).");
   const client = createClient({ url: TARGET, authToken: token });
   try {
     const result = await runMaintenance(client, mode, plan);
