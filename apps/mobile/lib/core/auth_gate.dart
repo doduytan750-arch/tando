@@ -39,6 +39,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _mustClear = false;
   bool _revalidating = false;
   bool _resumeRejected = false;
+  OverlayEntry? _resumeOverlay;
 
   String get _role => widget.admin ? 'ADMIN' : 'CUSTOMER';
   String get _title => widget.admin ? 'Tân Đô Sales' : 'Tân Đô Order';
@@ -54,6 +55,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _removeResumeOverlay();
     _email.dispose();
     _password.dispose();
     _name.dispose();
@@ -68,6 +70,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
+  void _removeResumeOverlay() {
+    final overlay = _resumeOverlay;
+    _resumeOverlay = null;
+    if (overlay != null) { overlay.remove(); overlay.dispose(); }
+  }
+  void _closeDialogs() => Navigator.maybeOf(context, rootNavigator: true)?.popUntil((route) => route.isFirst);
+
   // Revalidate exactly as on startup, but keep in-memory form state mounted
   // behind a blank blocking screen (e.g. Android's location permission dialog).
   Future<void> _revalidateResume() async {
@@ -75,6 +84,15 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     final token = _token;
     if (!mounted || _busy || account == null || token == null) return;
     setState(() { _busy = true; _revalidating = true; _resumeRejected = false; });
+    // Cover root dialog routes as well as the authenticated shell during revalidation.
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay != null) {
+      final entry = OverlayEntry(opaque: true, builder: (_) => const Positioned.fill(
+        child: Material(child: Center(child: CircularProgressIndicator())),
+      ));
+      _resumeOverlay = entry;
+      overlay.insert(entry);
+    }
     try {
       if (await widget.store.read() != token) throw const AuthFailure('unauthorized', 401);
       final confirmed = await _validate(token);
@@ -83,13 +101,16 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       }
       if (mounted) _account = confirmed;
     } catch (error) {
+      if (!mounted) return;
+      _closeDialogs();
       _account = null;
       _locked = true;
       _message = authMessage(error);
       if (error is AuthFailure && error.invalidSession) {
-        try { await _wipe(); } catch (_) { _message = const AuthFailure('storage').message; }
+        try { await _wipe(); _locked = false; } catch (_) { _message = const AuthFailure('storage').message; }
       }
     } finally {
+      _removeResumeOverlay();
       if (mounted) setState(() { _busy = false; _revalidating = false; });
     }
   }
@@ -149,6 +170,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   Future<void> _logout({String? message}) async {
     if (_busy || !mounted) return;
+    _closeDialogs();
     final token = _token;
     setState(() {
       _busy = true;

@@ -32,7 +32,25 @@ Do not deploy customer APK using new endpoints until migration and live smoke su
 Android: Admin catalog editor and Customer list/detail popup; account invoice fields, multiple
 addresses and explicit one-shot foreground GPS stored only when saving an address. Customer top
 actions reserve notification/cart, update and logout are in Account, no separate quick-order tab.
-No actual cart, order or notification behavior is claimed. APK version is unchanged until the
-complete LOT 04 image integration and production database rollout pass. Remaining: private R2
-product/variant image upload and display, actual device GPS permission and denied-permission UAT.
-No real customer data or live writes in CI. This PR does not publish APKs.
+No actual cart, order or notification behavior is claimed. APK version remains unchanged until
+the complete production rollout is ready. Real-device GPS, permission denial and image-picker
+UAT are still required. No real customer data or live writes in CI.
+
+## Product images — private R2, separate from APK releases
+Use `tando-product-images` (new dedicated private bucket; the existing release bucket is untouched).
+Production Worker `tando-catalog-images` with only native R2 binding IMAGES. No new credentials,
+R2 public endpoint or preview. POST /v1/images accepts bounded JPEG (2 MiB) only after fresh
+backend /admin/session validation over the exact pinned production HTTPS API origin. Reject
+redirects, cookies and non-admins; never log session tokens. Native Android file picker
+downsamples/re-encodes, removes metadata, requires no broad storage permission. Worker writes
+an opaque UUID key create-only under catalog/. Public GET/HEAD only by that exact key through
+the Worker; product photos must be non-sensitive because anyone with the photo URL can view it.
+No arbitrary URL, list, overwrite, delete, or access to private signing material. Product/variant
+references store validated image keys; backend verifies every non-null submitted reference via
+HEAD on the fixed Worker. Omitted variant image inherits the product photo in the customer UI.
+Replacing/removing a reference does not immediately delete immutable objects; orphan cleanup
+requires a later reviewed maintenance procedure. Admin user must select and upload a photo;
+no automatic photo scanning or access. Deploy Worker from reviewed exact main after CI,
+create/verify private bucket and no previews, smoke /health and unauthorized upload, then
+verify catalog images using an authorized real admin device without creating fake production
+catalog data. Production deployment, migration, and both APK releases remain separate steps.

@@ -1,5 +1,6 @@
 package vn.tando.tando
 
+import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -8,12 +9,18 @@ class MainActivity : FlutterActivity() {
     private var updater: NativeUpdater? = null
     private var authSession: AuthSession? = null
     private var deliveryLocation: DeliveryLocation? = null
+    private var catalogImage: CatalogImagePicker? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         authSession = AuthSession(this, MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "vn.tando/auth_session"
         )).also { it.bind() }
+        if (packageName == "vn.tando.sales") {
+            catalogImage = CatalogImagePicker(this, MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger, "vn.tando/catalog_image"
+            )).also { it.bind() }
+        }
         if (packageName == "vn.tando.order") {
             deliveryLocation = DeliveryLocation(this, MethodChannel(
                 flutterEngine.dartExecutor.binaryMessenger, "vn.tando/delivery_location"
@@ -29,12 +36,20 @@ class MainActivity : FlutterActivity() {
         deliveryLocation?.permissionsResult(requestCode)
     }
 
+    @Deprecated("Activity result API used for Android 6 compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        catalogImage?.activityResult(requestCode, resultCode, data)
+    }
+
     override fun onStop() {
         deliveryLocation?.cancel()
         super.onStop()
     }
 
     override fun onDestroy() {
+        catalogImage?.unbind()
+        catalogImage = null
         deliveryLocation?.unbind()
         deliveryLocation = null
         authSession?.unbind()
