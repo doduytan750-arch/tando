@@ -1,13 +1,13 @@
 import service from "./service.mjs";
 import bootstrap from "./src/bootstrap.js";
 import { createClient } from "@libsql/client";
-import { TARGET, reviewedPlan, runMaintenance } from "./scripts/turso-production.mjs";
+import { TARGET, reviewedPlan, runMaintenance, grantInitialAdmin } from "./scripts/turso-production.mjs";
 
 try {
   const input = service.input();
   // The existing Prisma Compute production secret is already provisioned.
-  // Never export/copy it into GitHub Actions. Run the pinned first migration
-  // only for the exact production Turso database after an owner-gated deploy.
+  // Never export/copy it into GitHub Actions. The already-initialized database
+  // must pass the reviewed schema and receipt check before the one-time grant.
   const liveDb = "libsql://tan-do-tando.aws-ap-southeast-1.turso.io";
   if (input.tursoUrl !== liveDb || typeof input.tursoToken.expose() !== "string" ||
       !input.tursoToken.expose()) {
@@ -21,21 +21,23 @@ try {
     NEON_AUTH_BASE_URL: input.neonAuthUrl,
     TANDO_AUTH_ORIGIN: input.authOrigin,
   });
-  // Liveness stays online during first-schema provisioning. Readiness is
-  // already gated by the real users table. No HTTP route or env override may
-  // trigger DDL; this only runs on an explicitly deployed production revision.
+  // No HTTP route or login may grant roles. Only the exact reviewed production
+  // deployment can consume the redacted administrator authorization.
   const maintenance = createClient({
     url: TARGET,
     authToken: input.tursoToken.expose(),
   });
   try {
-    const result = await runMaintenance(maintenance, "initialize-empty", reviewedPlan());
+    const plan = reviewedPlan();
+    const result = await runMaintenance(maintenance, "inspect", plan);
     if (result.state !== "INITIALIZED") throw new Error("First schema not confirmed");
     console.log("Tân Đô production first schema: verified");
+    const grant = await grantInitialAdmin(maintenance, input.initialAdminGrant.expose(), plan);
+    console.log("Tân Đô initial administrator grant: " + grant);
   } catch {
     // No raw error text or token material in logs. The smoke gate reports
     // failed readiness and keeps the release from being accepted.
-    console.error("Tân Đô production schema: verification failed; no startup DDL retry");
+    console.error("Tân Đô production maintenance: verification or grant failed; inspect before retry");
   } finally {
     maintenance.close();
   }
