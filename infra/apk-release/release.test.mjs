@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handler, parseRange, validateManifest } from './worker.mjs';
-import { authorize, claimsAllowed, claimsFailure, AUDIENCE, ADMIN_PILOT_AUDIENCE, JWKS_URI, JWKS_SNAPSHOT_KEY, JWKS_MAX_AGE } from './oidc.mjs';
+import { authorize, claimsAllowed, claimsFailure, AUDIENCE, ADMIN_ISSUE_AUDIENCE, JWKS_URI, JWKS_SNAPSHOT_KEY, JWKS_MAX_AGE } from './oidc.mjs';
 
 // Node test double: enforce the fixed byte count, as the Workers runtime does.
 const fixedLengths=[];
@@ -39,10 +39,11 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   assert.equal(claimsFailure({...c,workflow_sha:'b'.repeat(40)}),'workflow_sha');
   assert.ok(claimsAllowed({...c,actor_id:'42'}));
   assert.ok(claimsAllowed({...c,event_name:'issue_comment'}));
-  assert.ok(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_PILOT_AUDIENCE}));
-  assert.equal(claimsAllowed({...c,aud:ADMIN_PILOT_AUDIENCE}),false);
-  assert.equal(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_PILOT_AUDIENCE,actor_id:'42'}),false);
-  assert.equal(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_PILOT_AUDIENCE,run_attempt:'2'}),false);
+  assert.ok(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_ISSUE_AUDIENCE}));
+  assert.equal(claimsAllowed({...c,event_name:'issue_comment',aud:'tando-apk-admin-auth-pilot-v1'}),false);
+  assert.equal(claimsAllowed({...c,aud:ADMIN_ISSUE_AUDIENCE}),false);
+  assert.equal(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_ISSUE_AUDIENCE,actor_id:'42'}),false);
+  assert.equal(claimsAllowed({...c,event_name:'issue_comment',aud:ADMIN_ISSUE_AUDIENCE,run_attempt:'2'}),false);
   assert.equal(claimsAllowed({...c,event_name:'issue_comment',actor_id:'42'}),false);
   assert.equal(claimsAllowed({...c,event_name:'issue_comment',run_attempt:'2'}),false);
   assert.ok(claimsAllowed({...c,sub:'repo:doduytan750-arch/tando:environment:apk-production'}));
@@ -188,7 +189,7 @@ const manifest=async(ch='admin',v=1,overrides={})=>({
 });
 function setup(eventName='workflow_dispatch',aud=AUDIENCE,existingEnv=null){
   const env=existingEnv??{RELEASES:new Bucket(),ADMIN_WRAP_KEY:'1'.repeat(64),CUSTOMER_WRAP_KEY:'2'.repeat(64),
-    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false',ADMIN_PUBLISH_ENABLED:'true',ADMIN_AUTH_PILOT_ENABLED:'false'};
+    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false'};
   const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?{...claims(),event_name:eventName,aud}:null);
   const call=(path,method='GET',body=null,headers={},auth=true)=>{
     if(body!==null&&!(body instanceof Uint8Array))body=enc.encode(JSON.stringify(body));
@@ -330,29 +331,25 @@ test('snapshot object is not writable or readable through release API',async()=>
 });
 
 
-test('Customer-only publish scope blocks Admin staging, readback, promotion and invalid gate',async()=>{
+test('shared publish gate applies equally to Admin and Customer',async()=>{
   const {env,call,stage}=setup();
   env.SIGNING_BOOTSTRAP_ENABLED='false';
-  env.PUBLISH_ENABLED='true';
-  env.ADMIN_PUBLISH_ENABLED='false';
-  assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
-    {admin:false,customer:true});
-  assert.equal((await stage(1,'admin')).status,403);
-  assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
-  const adminManifest=await manifest('admin',1);
-  assert.equal((await call('/internal/v1/admin/releases/1/promote','POST',adminManifest)).status,403);
-  assert.equal((await stage(1,'customer')).status,201);
-  assert.equal(env.RELEASES.objects.has('admin/releases/1/tando-admin.apk'),false);
-  assert.equal(env.RELEASES.objects.has('customer/releases/1/tando-customer.apk'),true);
-  for(const invalid of [undefined,'invalid','TRUE']) {
-    env.ADMIN_PUBLISH_ENABLED=invalid;
-    assert.equal((await stage(2,'admin')).status,403);
-    assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,false);
+  for(const value of ['false',undefined,'invalid','TRUE']){
+    env.PUBLISH_ENABLED=value;
+    for(const ch of ['admin','customer']){
+      assert.equal((await stage(1,ch)).status,403);
+      assert.equal((await call('/internal/v1/'+ch+'/signing')).status,403);
+      assert.equal((await call('/internal/v1/'+ch+'/releases/1/apk')).status,403);
+      assert.equal((await call('/internal/v1/'+ch+'/releases/1/promote','POST',await manifest(ch))).status,403);
+    }
+    assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
+      {admin:false,customer:false});
   }
-  env.ADMIN_PUBLISH_ENABLED='true';
-  assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,true);
+  env.PUBLISH_ENABLED='true';
   assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
     {admin:true,customer:true});
+  assert.equal((await stage(1,'admin')).status,201);
+  assert.equal((await stage(1,'customer')).status,201);
 });
 
 test('owner issue command never grants Admin or key bootstrap access',async()=>{
@@ -362,7 +359,6 @@ test('owner issue command never grants Admin or key bootstrap access',async()=>{
   }
   assert.equal((await call('/internal/v1/admin/signing')).status,403);
   env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
-  env.ADMIN_PUBLISH_ENABLED='true';
   assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
   assert.equal((await call('/internal/v1/admin/releases/1/apk','PUT',APK,{'x-apk-sha256':await digest(APK)})).status,403);
   assert.equal((await call('/internal/v1/admin/releases/1/promote','POST',await manifest('admin'))).status,403);
@@ -371,54 +367,48 @@ test('owner issue command never grants Admin or key bootstrap access',async()=>{
 });
 
 
-test('Admin auth pilot only consumes first version with its existing independent signer',async()=>{
+test('owner Admin command publishes successive versions with the existing signer',async()=>{
   const {env,call:manual}=setup();
   assert.equal((await manual('/internal/v1/admin/signing','PUT',fakeSigning)).status,201);
   assert.equal((await manual('/internal/v1/customer/signing','PUT',{...fakeSigning,signerSha256:'b'.repeat(64)})).status,201);
-  const signingEtag=(await env.RELEASES.head('_private/signing/admin.json')).etag;
+  const adminKey=(await env.RELEASES.head('_private/signing/admin.json')).etag;
+  const customerKey=(await env.RELEASES.head('_private/signing/customer.json')).etag;
   env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
-  env.ADMIN_PUBLISH_ENABLED='false';env.ADMIN_AUTH_PILOT_ENABLED='true';
-  const {call,stage,promote}=setup('issue_comment',ADMIN_PILOT_AUDIENCE,env);
+  const {call,stage,promote}=setup('issue_comment',ADMIN_ISSUE_AUDIENCE,env);
   const customer=setup('issue_comment',AUDIENCE,env);
   const readiness=async()=>(await (await call('/internal/v1/verify')).json()).publishChannels;
   assert.deepEqual(await readiness(),{admin:true,customer:false});
   assert.deepEqual((await (await customer.call('/internal/v1/verify')).json()).publishChannels,{admin:false,customer:true});
-  assert.deepEqual((await (await manual('/internal/v1/verify')).json()).publishChannels,{admin:false,customer:true});
+  assert.deepEqual((await (await manual('/internal/v1/verify')).json()).publishChannels,{admin:true,customer:true});
   assert.equal((await customer.call('/internal/v1/admin/signing')).status,403);
-  assert.equal((await manual('/internal/v1/admin/signing')).status,403);
   assert.equal((await call('/internal/v1/customer/signing')).status,403);
-  assert.equal((await call('/internal/v1/admin/signing','PUT',fakeSigning)).status,403);
-  assert.equal((await stage(1,'customer')).status,403);
-  assert.equal((await stage(2)).status,403);
-  assert.equal((await call('/internal/v1/admin/releases/2/apk')).status,403);
-  assert.equal((await promote(2,{versionName:'0.1.0'})).status,403);
-  for(const invalid of [undefined,'false','invalid']){
-    env.ADMIN_AUTH_PILOT_ENABLED=invalid;
-    assert.deepEqual(await readiness(),{admin:false,customer:false});
-    assert.equal((await call('/internal/v1/admin/signing')).status,403);
-    assert.equal((await stage()).status,403);
+  for(const ch of ['admin','customer']){
+    assert.equal((await call('/internal/v1/'+ch+'/signing','PUT',fakeSigning)).status,403);
   }
-  env.ADMIN_AUTH_PILOT_ENABLED='true';env.ADMIN_PUBLISH_ENABLED='true';
-  assert.equal((await call('/internal/v1/admin/signing')).status,403);
-  assert.equal((await manual('/internal/v1/admin/signing')).status,403);
-  assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,false);
-  env.ADMIN_PUBLISH_ENABLED='false';
+  assert.equal((await stage(1,'customer')).status,403);
+  assert.equal((await call('/internal/v1/customer/releases/1/apk')).status,403);
+  assert.equal((await call('/internal/v1/customer/releases/1/promote','POST',await manifest('customer'))).status,403);
   assert.deepEqual(await (await call('/internal/v1/admin/signing')).json(),fakeSigning);
-  assert.equal((await stage()).status,201);
+  assert.equal((await stage(1)).status,201);
   assert.equal((await call('/v1/apps/admin/latest','GET',null,{},false)).status,404);
-  const privateRead=await call('/internal/v1/admin/releases/1/apk');
-  assert.equal(await digest(await privateRead.arrayBuffer()),await digest(APK));
-  assert.equal((await promote()).status,403);
-  assert.equal((await promote(1,{versionName:'0.1.0',signerSha256:'b'.repeat(64)})).status,409);
   assert.equal((await promote(1,{versionName:'0.1.0'})).status,200);
-  assert.deepEqual(await readiness(),{admin:false,customer:false});
-  assert.equal((await call('/internal/v1/admin/signing')).status,403);
-  assert.equal((await stage()).status,403);
-  assert.equal((await promote(1,{versionName:'0.1.0'})).status,403);
-  assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
-  assert.equal((await env.RELEASES.head('_private/signing/admin.json')).etag,signingEtag);
-  assert.equal((await env.RELEASES.head('customer/latest.json')),null);
+  assert.deepEqual(await readiness(),{admin:true,customer:false});
+  assert.equal((await stage(2)).status,201);
+  const privateRead=await call('/internal/v1/admin/releases/2/apk');
+  assert.equal(await digest(await privateRead.arrayBuffer()),await digest(APK));
+  assert.equal((await promote(2,{versionName:'0.1.1',signerSha256:'b'.repeat(64)})).status,409);
+  assert.equal((await promote(2,{versionName:'0.1.1'})).status,200);
+  assert.equal((await promote(1,{versionName:'0.1.0'})).status,409);
+  assert.equal((await stage(1)).status,409);
+  assert.equal((await (await call('/v1/apps/admin/latest','GET',null,{},false)).json()).versionCode,2);
+  assert.equal((await env.RELEASES.head('_private/signing/admin.json')).etag,adminKey);
+  assert.equal((await env.RELEASES.head('_private/signing/customer.json')).etag,customerKey);
+  assert.ok(await env.RELEASES.head('admin/releases/1/manifest.json'));
+  assert.equal(await env.RELEASES.head('customer/latest.json'),null);
   const published=await call('/v1/apps/admin/install.apk','GET',null,{},false);
   assert.equal(await digest(await published.arrayBuffer()),await digest(APK));
   assert.equal((await customer.stage(1,'customer')).status,201);
+  env.PUBLISH_ENABLED='false';
+  assert.equal((await stage(3)).status,403);
+  assert.deepEqual(await readiness(),{admin:false,customer:false});
 });

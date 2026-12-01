@@ -82,7 +82,7 @@ class OwnerIssueCommandTests(unittest.TestCase):
                     {"action":"edited"},
                     {"issue":{"number":2,"state":"open"}},
                     {"issue":{"number":1,"state":"open","pull_request":{}}},
-                    {"comment":{"body":"/apk publish admin "+sha,"user":owner}},
+                    {"comment":{"body":"/apk publish admin-auth-pilot "+sha,"user":owner}},
                     {"comment":{"body":"/apk publish customer","user":owner}},
                     {"comment":{"body":"/apk publish customer "+sha+"\nextra","user":owner}},
                     {"sender":{"login":"other","id":42,"type":"User"}}):
@@ -92,13 +92,13 @@ class OwnerIssueCommandTests(unittest.TestCase):
                             approval.require_issue_command()
 
 
-    def test_admin_auth_pilot_is_separate_exact_owner_command(self):
+    def test_admin_publish_is_separate_exact_owner_command(self):
         sha = "a" * 40
         owner = {"login": "doduytan750-arch", "id": 362975011, "type": "User"}
         event = {"action": "created", "repository": {"id": 1477542537,
                     "full_name": approval.REPO, "default_branch": "main"},
                  "issue": {"number": 1, "state": "open"},
-                 "comment": {"body": approval.ADMIN_PILOT_COMMAND + " " + sha, "user": owner},
+                 "comment": {"body": approval.ADMIN_ISSUE_COMMAND + " " + sha, "user": owner},
                  "sender": owner}
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "event.json"
@@ -111,8 +111,8 @@ class OwnerIssueCommandTests(unittest.TestCase):
                 path.write_text(json.dumps(event))
                 self.assertEqual(approval.issue_channel(), "admin")
                 self.assertEqual(approval.require_issue_command(), (sha, owner["login"], str(owner["id"])))
-                for body in (approval.ADMIN_PILOT_COMMAND, approval.ADMIN_PILOT_COMMAND + " " + "b"*40,
-                             approval.ADMIN_PILOT_COMMAND + " " + sha + " extra", "/apk publish admin " + sha):
+                for body in (approval.ADMIN_ISSUE_COMMAND, approval.ADMIN_ISSUE_COMMAND + " " + "b"*40,
+                             approval.ADMIN_ISSUE_COMMAND + " " + sha + " extra", "/apk publish admin-auth-pilot " + sha):
                     path.write_text(json.dumps({**event,"comment":{"body":body,"user":owner}}))
                     with self.assertRaises(RuntimeError):
                         approval.issue_channel()

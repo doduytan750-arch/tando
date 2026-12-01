@@ -19,7 +19,7 @@ from check_release_approval import require_current_actor, issue_channel
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGES = {"admin": "vn.tando.sales", "customer": "vn.tando.order"}
 AUDIENCE = "tando-apk-release-v1"
-ADMIN_PILOT_AUDIENCE = "tando-apk-admin-auth-pilot-v1"
+ADMIN_ISSUE_AUDIENCE = "tando-apk-admin-release-v1"
 MAX_APK = 100 * 1024 * 1024
 BUILD_TOOLS_VERSION = "36.0.0"
 
@@ -35,7 +35,7 @@ def token():
     url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
     audience = AUDIENCE
     if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment" and issue_channel() == "admin":
-        audience = ADMIN_PILOT_AUDIENCE
+        audience = ADMIN_ISSUE_AUDIENCE
     url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": audience})
     request = urllib.request.Request(url, headers={
         "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
@@ -323,9 +323,6 @@ def main():
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
     if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
         require(operation == "publish" and ch == issue_channel(), "issue command channel/operation mismatch")
-        if ch == "admin":
-            require(version() == ("0.1.0", 1) and os.environ.get("MIN_SUPPORTED_VERSION_CODE") == "1",
-                    "Admin auth pilot is only version 0.1.0+1 with minimum code 1")
     if operation != "verify":
         enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if operation=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
         require(os.environ.get(enabled)=="true" and os.environ.get(disabled)=="false",
