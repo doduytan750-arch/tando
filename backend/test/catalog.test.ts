@@ -80,6 +80,46 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal(changedSku.status,400);
     assert.deepEqual(await changedSku.json(),{error:"sku_immutable"});
     assert.equal((await db.product.findUniqueOrThrow({where:{id:legacy.id}})).sku,legacySku);
+    // New identities must not collide with any stored ASCII casing, even
+    // when the legacy row is disabled or the request adds a variant.
+    const legacyCount=await db.product.count({where:{groupId:gid}});
+    for(const candidate of [legacySku,legacySku.toUpperCase()]) {
+      const collision=await call("/admin/catalog/products","admin","POST",{...legacyInput,sku:candidate});
+      assert.equal(collision.status,400);
+      assert.deepEqual(await collision.json(),{error:"duplicate_sku"});
+    }
+    const newVariant={sku:legacySku.toUpperCase(),value1:"Legacy",value2:"",priceOverrideVnd:null,active:true};
+    const variantCollision=await call("/admin/catalog/products","admin","POST",{
+      ...input,sku:prefix+"-COLLISION",variants:[newVariant],
+    });
+    assert.equal(variantCollision.status,400);
+    assert.deepEqual(await variantCollision.json(),{error:"duplicate_sku"});
+    assert.equal(await db.product.count({where:{groupId:gid}}),legacyCount);
+    const appendCollision=await call("/admin/catalog/products/"+saved.id,"admin","PUT",{
+      ...updated,variants:[...updated.variants,newVariant],
+    });
+    assert.equal(appendCollision.status,400);
+    assert.deepEqual(await appendCollision.json(),{error:"duplicate_sku"});
+    assert.equal(await db.productVariant.count({where:{productId:saved.id}}),3);
+    const selfCollision=await call("/admin/catalog/products/"+legacy.id,"admin","PUT",{
+      ...legacyInput,optionName1:"Flavor",variants:[newVariant],
+    });
+    assert.equal(selfCollision.status,400);
+    assert.deepEqual(await selfCollision.json(),{error:"duplicate_sku"});
+    const oldVariantCollision=await call("/admin/catalog/products","admin","POST",{
+      ...legacyInput,sku:prefix+"-a",
+    });
+    assert.equal(oldVariantCollision.status,400);
+    assert.deepEqual(await oldVariantCollision.json(),{error:"duplicate_sku"});
+    const spaced=await db.product.create({data:{groupId:gid,sku:prefix+"- spaced",name:"Legacy spaced",unit:"Chai",priceVnd:1n}});
+    const paddedSku=prefix+"-pad\t";
+    await db.product.create({data:{groupId:gid,sku:paddedSku,name:"Legacy padded",unit:"Chai",priceVnd:1n}});
+    const padded=await call("/admin/catalog/products","admin","POST",{...legacyInput,sku:prefix+"-PAD"});
+    assert.equal(padded.status,400);
+    assert.deepEqual(await padded.json(),{error:"duplicate_sku"});
+    const spacedEdit=await call("/admin/catalog/products/"+spaced.id,"admin","PUT",{...legacyInput,sku:spaced.sku});
+    assert.equal(spacedEdit.status,200);
+    assert.equal((await spacedEdit.json()).product.sku,spaced.sku);
     const normalized=await call("/admin/catalog/products","admin","POST",{...legacyInput,sku:prefix+"-new",active:true});
     assert.equal(normalized.status,201);
     assert.equal((await normalized.json()).product.sku,prefix+"-NEW");

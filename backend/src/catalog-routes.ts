@@ -1,12 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
-const skuPattern = /^[A-Z0-9][A-Z0-9._-]{0,63}$/;
+const skuPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Match SQLite's ASCII UPPER/TRIM semantics for legacy collision detection.
+// Only newly assigned SKUs must obey the current ASCII format.
+function canonicalSku(value:string) {
+  return value.replace(/^[\x09-\x0d ]+|[\x09-\x0d ]+$/g,"")
+    .replace(/[a-z]/g,c=>c.toUpperCase());
+}
 const imagePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/;
 const imageOrigin = "https://tando-catalog-images.tando-release-vn.workers.dev";
 function imageKey(body:Record<string,unknown>) {
@@ -38,9 +44,9 @@ function integer(value: unknown, min:number,max:number) {
   return value;
 }
 function sku(body:Record<string,unknown>) {
-  const value=field(body,"sku",64).toUpperCase();
+  const value=field(body,"sku",64);
   if(!skuPattern.test(value)) throw new ApiError(400,"invalid_sku");
-  return value;
+  return canonicalSku(value);
 }
 function id(body:Record<string,unknown>,key:string) {
   const value=field(body,key,100);
@@ -94,11 +100,11 @@ function parseProduct(body:Record<string,unknown>, editing:boolean) {
   const product={groupId:id(body,"groupId"),sku:editing?field(body,"sku",65536,0,false):sku(body),name:field(body,"name",160),
     unit:field(body,"unit",40),priceVnd:price(body.priceVnd),active:active(body),imageKey:imageKey(body)};
   const all=[product.sku,...variants.map(v=>v.sku)];
-  if(new Set(all).size!==all.length ||
-    new Set(variants.map(v=>JSON.stringify([v.value1.toLowerCase(),v.value2.toLowerCase()]))).size!==variants.length ||
+  if(new Set(all.map(canonicalSku)).size!==all.length) throw new ApiError(400,"duplicate_sku");
+  if(new Set(variants.map(v=>JSON.stringify([v.value1.toLowerCase(),v.value2.toLowerCase()]))).size!==variants.length ||
     new Set(variants.filter(v=>v.id).map(v=>v.id)).size!==variants.filter(v=>v.id).length)
     throw new ApiError(400,"duplicate_variant");
-  return {product,details:{description:field(body,"description",1000,0),optionName1,optionName2},variants,all};
+  return {product,details:{description:field(body,"description",1000,0),optionName1,optionName2},variants};
 }
 
 async function saveProduct(db:PrismaClient, productId:string|undefined, body:Record<string,unknown>) {
@@ -120,9 +126,21 @@ async function saveProduct(db:PrismaClient, productId:string|undefined, body:Rec
     if(old.some(o=>!data.variants.some(v=>v.id===o.id))) throw new ApiError(400,"disable_variant_instead");
     if(old.length && (existing?.details?.optionName1!==data.details.optionName1 ||
       existing?.details?.optionName2!==data.details.optionName2)) throw new ApiError(400,"variant_identity_immutable");
-    const productConflict=await tx.product.findFirst({where:{sku:{in:data.all},...(productId?{id:{not:productId}}:{})}});
-    const variantConflict=await tx.productVariant.findFirst({where:{sku:{in:data.all},...(productId?{productId:{not:productId}}:{})}});
-    if(productConflict||variantConflict) throw new ApiError(400,"duplicate_sku");
+    // Check only identities being introduced, across BOTH tables (including
+    // disabled products and the current product's existing variants). Never
+    // rewrite existing SKUs or block unrelated edits to legacy spellings.
+    const newSkus=[...(existing?[]:[data.product.sku]),...data.variants.filter(v=>!v.id).map(v=>v.sku)];
+    if(newSkus.length) {
+      const conflicts=await tx.$queryRaw<{conflict:number}[]>(Prisma.sql`
+        SELECT 1 AS conflict FROM "products"
+          WHERE UPPER(TRIM("sku",char(9,10,11,12,13,32))) IN (${Prisma.join(newSkus)})
+        UNION ALL
+        SELECT 1 AS conflict FROM "product_variants"
+          WHERE UPPER(TRIM("sku",char(9,10,11,12,13,32))) IN (${Prisma.join(newSkus)})
+        LIMIT 1
+      `);
+      if(conflicts.length) throw new ApiError(400,"duplicate_sku");
+    }
     const saved=existing?await tx.product.update({where:{id:existing.id},data:data.product}):await tx.product.create({data:data.product});
     await tx.productDetails.upsert({where:{productId:saved.id},create:{productId:saved.id,...data.details},update:data.details});
     for(const variant of data.variants) {
