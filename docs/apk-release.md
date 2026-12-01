@@ -94,6 +94,13 @@ The Worker uses the fixed HTTPS URL with no redirect or credential forwarding an
 transient network/HTTP failures with bounded timeouts. The outbound public-key
 request sets an explicit repository-identifying User-Agent because some WAFs reject
 headerless Worker fetches; this changes no OIDC trust/claim/signature rule.
+Cloudflare's redirect error mode is not enabled by default before compatibility date
+2026-12-22. The reviewed production Worker uses compatibility date 2026-11-30.
+An unflagged redirect:'error' fetch rejects before contacting GitHub. Use
+redirect:'manual' and accept only successful, non-redirected responses; never follow a
+Location header. The regression test exercises a runtime without error-mode support
+and rejects redirect responses even if they contain a valid verification key.
+Reference: https://developers.cloudflare.com/changelog/post/2026-11-28-fetch-redirect-error/
 The first owner Customer publish run 46582535259 was rejected with
 `jwks_snapshot_expired` because live JWKS was unavailable and the cached key
 snapshot was older than one hour. Do not simply extend its timestamp.
