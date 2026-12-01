@@ -94,7 +94,7 @@ test("normalizes only known pasted credential wrappers and never logs token", ()
   assert.equal(databaseToken('"' + jwt + '"'), jwt);
   assert.equal(databaseToken("'Bearer " + jwt + "'"), jwt);
   assert.equal(databaseToken("Bearer " + jwt), jwt);
-  assert.throws(() => databaseToken("turso_pat_example"), /database JWT shape/);
+  assert.throws(() => databaseToken("turso_pat_example"), /not a Turso database JWT/);
   assert.throws(() => databaseToken(""), /secret is missing/);
 });
 
