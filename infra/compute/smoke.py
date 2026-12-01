@@ -1,0 +1,41 @@
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def verify(origin):
+    if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
+        raise RuntimeError("missing verified Prisma HTTPS service URL")
+    opener = urllib.request.build_opener(NoRedirect)
+    for path, status, expected in [
+        ("/healthz", 200, {"status": "ok", "service": "tando-api"}),
+        ("/readyz", 200, {"status": "ready"}),
+        ("/api/v1/me", 401, {"error": "unauthorized"}),
+        ("/api/v1/admin/session", 401, {"error": "unauthorized"}),
+    ]:
+        ok = False
+        for _ in range(6):
+            try:
+                try:
+                    response = opener.open(origin + path, timeout=10)
+                except urllib.error.HTTPError as e:
+                    response = e
+                with response:
+                    ok = response.code == status and json.loads(response.read(4096)) == expected
+            except (OSError, ValueError):
+                ok = False
+            if ok:
+                break
+            time.sleep(5)
+        if not ok:
+            raise RuntimeError("production smoke failed: " + path)
+        print(path, "PASS", status)
+
+if __name__ == "__main__":
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"))

@@ -28,3 +28,8 @@ apps/mobile/.metadata
 *.iml
 .idea/
 .DS_Store
+
+# Compute deployment state and generated output
+.prisma-composer/
+.prisma/
+.alchemy/

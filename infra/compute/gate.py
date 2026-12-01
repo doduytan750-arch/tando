@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Authorize a fresh explicit Issue #1 command against the exact reviewed main."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+REPO = "doduytan750-arch/tando"
+REPO_ID = 1477542537
+CHECKS = {
+    "backend", "flutter", "release-infra",
+    "android (admin, lib/main_admin.dart, vn.tando.sales)",
+    "android (customer, lib/main_customer.dart, vn.tando.order)",
+}
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+def event_authorization(env, event):
+    sha = env.get("GITHUB_SHA", "")
+    actor = env.get("GITHUB_ACTOR", "")
+    actor_id = env.get("GITHUB_ACTOR_ID", "")
+    require(env.get("GITHUB_REPOSITORY") == REPO
+            and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
+            and env.get("GITHUB_EVENT_NAME") == "issue_comment"
+            and env.get("GITHUB_REF") == "refs/heads/main"
+            and not env.get("GITHUB_HEAD_REF")
+            and env.get("GITHUB_RUN_ATTEMPT") == "1"
+            and re.fullmatch(r"[0-9a-f]{40}", sha) is not None,
+            "fresh comment on default main required")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", actor) is not None
+            and re.fullmatch(r"[1-9][0-9]*", actor_id) is not None,
+            "invalid actor")
+    repo, issue, comment = (event.get(k) or {} for k in ("repository", "issue", "comment"))
+    require(event.get("action") == "created"
+            and repo.get("id") == REPO_ID and repo.get("full_name") == REPO
+            and repo.get("default_branch") == "main"
+            and issue.get("number") == 1 and "pull_request" not in issue
+            and issue.get("state") == "open",
+            "only a new comment on open Master Plan issue #1 is allowed")
+    require(comment.get("body") in ("/deploy production", "/deploy production " + sha),
+            "exact production command and SHA required")
+    for user in (comment.get("user") or {}, event.get("sender") or {}):
+        require(user.get("login") == actor and str(user.get("id")) == actor_id
+                and user.get("type") == "User", "human comment author required")
+    return sha, actor, actor_id
+
+def api(path):
+    result = subprocess.run(["gh", "api", path], capture_output=True,
+                            check=True, text=True, timeout=30)
+    return json.loads(result.stdout)
+
+def verify_release(sha, actor, actor_id, get=api):
+    prefix = "repos/" + REPO
+    permission = get(prefix + "/collaborators/" + actor + "/permission")
+    user = permission.get("user") or {}
+    require(permission.get("permission") in ("write", "admin")
+            and user.get("type") == "User" and str(user.get("id")) == actor_id,
+            "current repository write/admin permission required")
+    require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    runs = get(prefix + "/actions/workflows/ci.yml/runs?head_sha=" + sha
+               + "&branch=main&status=success&per_page=100")
+    valid = [r for r in runs.get("workflow_runs", [])
+             if r.get("head_sha") == sha and r.get("head_branch") == "main"
+             and r.get("event") in ("push", "workflow_dispatch")
+             and r.get("status") == "completed" and r.get("conclusion") == "success"]
+    require(bool(valid), "exact main CI has not passed")
+    jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
+    require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
+            and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
+            "all five main checks must pass")
+    prs = get(prefix + "/commits/" + sha + "/pulls")
+    candidates = [p for p in prs if p.get("merge_commit_sha") == sha
+                  and p.get("merged_at") and p.get("base", {}).get("ref") == "main"]
+    require(len(candidates) == 1, "reviewed merged PR required")
+    pr = get(prefix + "/pulls/" + str(candidates[0]["number"]))
+    require(pr.get("merged") is True and pr.get("merge_commit_sha") == sha,
+            "merged PR does not match main")
+    head = pr.get("head", {}).get("sha")
+    require(isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
+            "missing PR head")
+    comments = get(prefix + "/issues/" + str(pr["number"]) + "/comments?per_page=100")
+    receipts = []
+    for c in comments:
+        if c.get("user", {}).get("login") != "chatgpt-codex-connector[bot]":
+            continue
+        match = re.search(r"<!-- codex-review-state:v1 (.*?) -->", c.get("body") or "")
+        if match:
+            receipts.append(json.loads(match.group(1)).get("code_review") or {})
+    require(bool(receipts), "Codex review receipt missing")
+    latest = receipts[-1]
+    require(latest.get("commit_sha") == head and latest.get("status") == "completed"
+            and latest.get("has_any_findings") is False
+            and latest.get("has_unresolved_findings") is False,
+            "exact PR head must have clean Codex review")
+    require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+
+if __name__ == "__main__":
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+            event = json.load(f)
+        verify_release(*event_authorization(os.environ, event))
+        print("Production command, actor, exact main CI and Codex verified")
+    except Exception as exc:
+        print("Production blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
+        sys.exit(1)

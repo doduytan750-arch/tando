@@ -1,0 +1,79 @@
+import copy
+import json
+import unittest
+
+import gate
+
+SHA = "a" * 40
+HEAD = "b" * 40
+USER = {"id": 42, "login": "maintainer", "type": "User"}
+ENV = {
+    "GITHUB_REPOSITORY": gate.REPO, "GITHUB_REPOSITORY_ID": str(gate.REPO_ID),
+    "GITHUB_EVENT_NAME": "issue_comment", "GITHUB_REF": "refs/heads/main",
+    "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": SHA,
+    "GITHUB_ACTOR": "maintainer", "GITHUB_ACTOR_ID": "42",
+}
+EVENT = {
+    "action": "created", "repository": {"id": gate.REPO_ID, "full_name": gate.REPO, "default_branch": "main"},
+    "issue": {"number": 1, "state": "open"},
+    "comment": {"body": "/deploy production " + SHA, "user": USER},
+    "sender": USER,
+}
+
+class ProductionGateTests(unittest.TestCase):
+    def test_exact_command(self):
+        self.assertEqual(gate.event_authorization(ENV, EVENT), (SHA, "maintainer", "42"))
+        for value in ["/deploy preview", "/deploy production " + HEAD, "/deploy production\nrun", "/deploy production; echo x"]:
+            event = copy.deepcopy(EVENT)
+            event["comment"]["body"] = value
+            with self.assertRaises(RuntimeError):
+                gate.event_authorization(ENV, event)
+
+    def test_reject_other_context(self):
+        for key, value in [("GITHUB_REF", "refs/heads/preview"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REPOSITORY_ID", "1")]:
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                gate.event_authorization({**ENV, key: value}, EVENT)
+        for change in ("pr", "bot", "edited", "other_issue"):
+            event = copy.deepcopy(EVENT)
+            if change == "pr":
+                event["issue"]["pull_request"] = {}
+            elif change == "bot":
+                event["comment"]["user"]["type"] = "Bot"
+            elif change == "edited":
+                event["action"] = "edited"
+            else:
+                event["issue"]["number"] = 2
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                gate.event_authorization(ENV, event)
+
+    def test_release_gates(self):
+        def fake_get(path, failure=None):
+            if "/permission" in path:
+                return {"permission": "read" if failure == "actor" else "write", "user": USER}
+            if "/git/ref/" in path:
+                return {"object": {"sha": HEAD if failure == "main" else SHA}}
+            if "/workflows/ci.yml/runs?" in path:
+                return {"workflow_runs": [{"id": 1, "head_sha": SHA, "head_branch": "main", "event": "push",
+                                           "status": "completed", "conclusion": "success"}]}
+            if "/actions/runs/" in path:
+                return {"jobs": [{"name": n, "status": "completed", "conclusion": "failure" if failure == "ci" else "success"}
+                                 for n in gate.CHECKS]}
+            if "/commits/" in path:
+                return [{"number": 11, "merge_commit_sha": SHA, "merged_at": "now", "base": {"ref": "main"}}]
+            if "/pulls/" in path:
+                return {"number": 11, "merged": True, "merge_commit_sha": SHA, "head": {"sha": HEAD}}
+            if "/issues/" in path:
+                receipt = {"code_review": {"commit_sha": SHA if failure == "stale" else HEAD,
+                                           "status": "completed", "has_any_findings": failure == "codex",
+                                           "has_unresolved_findings": failure == "codex"}}
+                return [{"user": {"login": "chatgpt-codex-connector[bot]"},
+                         "body": "<!-- codex-review-state:v1 " + json.dumps(receipt) + " -->"}]
+            raise AssertionError(path)
+        gate.verify_release(SHA, "maintainer", "42", fake_get)
+        for failure in ("actor", "main", "ci", "stale", "codex"):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                gate.verify_release(SHA, "maintainer", "42", lambda p: fake_get(p, failure))
+
+if __name__ == "__main__":
+    unittest.main()
