@@ -24,3 +24,21 @@ for attempt in $(seq 1 20); do
 done
 curl --silent --fail --max-time 5 http://127.0.0.1:18080/healthz | jq -e '.status == "ok" and .service == "tando-api"'
 curl --silent --fail --max-time 5 http://127.0.0.1:18080/readyz | jq -e '.status == "ready"'
+
+# Verify the actual Compute bundle can initialize a disposable empty local
+# database using exactly the same reviewed first-schema code as production.
+# No production endpoint or credential is used here.
+BUNDLE_TEST_DB="$tmp/compute-first-schema.db" node --input-type=module <<'NODE'
+import { createClient } from "@libsql/client";
+import { runMaintenance, inspect, reviewedPlan } from "./dist/scripts/turso-production.mjs";
+const plan = reviewedPlan();
+const db = createClient({url: "file:" + process.env.BUNDLE_TEST_DB});
+try {
+  const first = await runMaintenance(db, "initialize-empty", plan);
+  if (first.state !== "INITIALIZED") throw Error("Bundled first-schema initial apply failed");
+  const second = await runMaintenance(db, "initialize-empty", plan);
+  if (second.state !== "INITIALIZED") throw Error("Bundled first-schema repeat not a no-op");
+  const found = await inspect(db, plan);
+  if (found.state !== "INITIALIZED") throw Error("Bundled schema receipt invalid");
+} finally { db.close(); }
+NODE
