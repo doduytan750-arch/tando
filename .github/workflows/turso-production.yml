@@ -25,7 +25,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: auth
-        name: Authorize exact owner command and backup attestation
+        name: Authorize exact owner command
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 infra/compute/turso_gate.py
@@ -61,10 +61,10 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify deployed API after initialization
-        if: steps.recheck.outputs.mode == 'initialize'
+        if: steps.recheck.outputs.mode == 'initialize' || steps.recheck.outputs.mode == 'initialize-empty'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py

@@ -18,7 +18,9 @@ class TursoGateTests(unittest.TestCase):
         self.assertEqual(turso_gate.authorize(*self.owner("/turso inspect " + SHA))[0], "inspect")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize " + SHA + " backup-confirmed"))[0],
                          "initialize")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize-empty " + SHA))[0], "initialize-empty")
         for body in ["/turso inspect", "/turso initialize " + SHA,
+                     "/turso initialize-empty " + HEAD, "/turso initialize-empty " + SHA + " extra",
                      "/turso initialize " + HEAD + " backup-confirmed",
                      "/turso initialize " + SHA + " backup-confirmed\n",
                      "/deploy production " + SHA]:
