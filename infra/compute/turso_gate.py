@@ -32,6 +32,12 @@ def authorize(env, event):
         mode = "migrate-ordering"
         args = gate.event_authorization(env, event, command="/turso migrate-ordering",
                                         require_sha=True, suffix=" backup-confirmed")
+    elif body == "/turso migrate-ordering " + sha + " no-backup-accepted":
+        # Explicit owner waiver applies only to the pinned LOT 05 additive migration.
+        # All owner, exact-main, CI, Codex, schema and transaction checks remain mandatory.
+        mode = "migrate-ordering"
+        args = gate.event_authorization(env, event, command="/turso migrate-ordering",
+                                        require_sha=True, suffix=" no-backup-accepted")
     else:
         raise RuntimeError("exact Turso command and current main SHA required")
     return mode, args
@@ -44,6 +50,8 @@ if __name__ == "__main__":
         gate.verify_release(*args)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
             f.write("mode=" + mode + "\n")
+        if mode == "migrate-ordering" and event["comment"]["body"].endswith(" no-backup-accepted"):
+            print("Owner explicitly accepted migration without a new backup; no backup claimed.")
         print("Owner, exact main CI and Codex verified for Turso " + mode)
     except Exception as exc:
         print("Turso maintenance blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)

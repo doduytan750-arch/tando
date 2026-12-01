@@ -30,6 +30,21 @@ class TursoGateTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(RuntimeError):
                 turso_gate.authorize(*self.owner(body))
 
+    def test_explicit_ordering_backup_waiver_only(self):
+        cmd = "/turso migrate-ordering " + SHA + " no-backup-accepted"
+        env, event = self.owner(cmd)
+        self.assertEqual(turso_gate.authorize(env, event)[0], "migrate-ordering")
+        for body in ["/turso migrate-ordering " + HEAD + " no-backup-accepted",
+                     cmd + "\n", cmd + " backup-confirmed",
+                     "/turso initialize " + SHA + " no-backup-accepted",
+                     "/turso migrate-catalog " + SHA + " no-backup-accepted"]:
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(body))
+        for modified in [{**env, "GITHUB_ACTOR_ID": "1"},
+                         {**env, "GITHUB_RUN_ATTEMPT": "2"}]:
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize(modified, event)
+
     def test_reject_other_actor_and_rerun(self):
         e = copy.deepcopy(EVENT)
         e["comment"]["body"] = "/turso inspect " + SHA
