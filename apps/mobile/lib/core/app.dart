@@ -1,11 +1,18 @@
 import 'package:flutter/material.dart';
+import 'account_panel.dart';
+import 'auth_api.dart';
+import 'auth_gate.dart';
 import 'update_gate.dart';
 
 enum AppChannel { admin, customer }
 
 class TandoApp extends StatelessWidget {
-  const TandoApp({super.key, required this.channel});
+  const TandoApp({super.key, required this.channel, this.authApi, this.sessionStore,
+    this.updatesEnabled});
   final AppChannel channel;
+  final AuthApi? authApi;
+  final SessionStore? sessionStore;
+  final bool? updatesEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -20,8 +27,15 @@ class TandoApp extends StatelessWidget {
         useMaterial3: true,
       ),
       home: UpdateGate(
-        builder: (context, check, panel) => _FoundationShell(
-          channel: channel, checkUpdate: check, updatePanel: panel,
+        enabled: updatesEnabled,
+        builder: (context, check, panel) => AuthGate(
+          admin: admin, api: authApi ?? TandoAuthApi(),
+          store: sessionStore ?? AndroidSessionStore(),
+          checkUpdate: check, updatePanel: panel,
+          builder: (account, token, api, logout, sessionError) => _FoundationShell(
+            channel: channel, account: account, token: token, api: api,
+            logout: logout, sessionError: sessionError, checkUpdate: check, updatePanel: panel,
+          ),
         ),
       ),
     );
@@ -30,11 +44,16 @@ class TandoApp extends StatelessWidget {
 
 class _FoundationShell extends StatefulWidget {
   const _FoundationShell({
-    required this.channel,
-    this.checkUpdate,
-    this.updatePanel,
+    required this.channel, required this.account, required this.token,
+    required this.api, required this.logout, required this.sessionError,
+    this.checkUpdate, this.updatePanel,
   });
   final AppChannel channel;
+  final AuthAccount account;
+  final String token;
+  final AuthApi api;
+  final VoidCallback logout;
+  final ValueChanged<AuthFailure> sessionError;
   final VoidCallback? checkUpdate;
   final Widget? updatePanel;
 
@@ -73,6 +92,7 @@ class _FoundationShellState extends State<_FoundationShell> {
               icon: const Icon(Icons.system_update_outlined),
               onPressed: widget.checkUpdate,
             ),
+          IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
         ],
       ),
       body: Column(
@@ -80,24 +100,31 @@ class _FoundationShellState extends State<_FoundationShell> {
           if (widget.updatePanel != null)
             Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
           Expanded(
-            child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(tabs[selected].$2, size: 48),
-                      const SizedBox(height: 16),
-                      Text(tabs[selected].$1, style: Theme.of(context).textTheme.headlineSmall),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Nền tảng LOT 00. Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-            ),
+            child: selected == 4
+                ? (admin
+                    ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Text(widget.account.email),
+                        const Text('Quản trị viên'),
+                        OutlinedButton(onPressed: widget.logout, child: const Text('Đăng xuất')),
+                      ]))
+                    : AccountPanel(account: widget.account, token: widget.token,
+                        api: widget.api, logout: widget.logout, sessionError: widget.sessionError))
+                : Center(child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(tabs[selected].$2, size: 48),
+                        const SizedBox(height: 16),
+                        Text(tabs[selected].$1, style: Theme.of(context).textTheme.headlineSmall),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  )),
           ),
         ],
       ),

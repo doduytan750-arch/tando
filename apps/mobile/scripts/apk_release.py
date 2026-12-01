@@ -178,11 +178,27 @@ def verify_apk(apk,ch,name,code,signer):
     info=subprocess.check_output([str(tools/"aapt"),"dump","badging",str(apk)],text=True)
     package=re.search(r"(?m)^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'",info)
     require(package and package.groups()==(PACKAGES[ch],str(code),name),"APK package/version mismatch")
+    minimum_sdk=re.search(r"(?m)^sdkVersion:'([0-9]+)'$",info)
+    require(minimum_sdk and int(minimum_sdk.group(1))>=23,"APK minimum SDK must support secure sessions")
     certs=subprocess.check_output([str(tools/"apksigner"),"verify","--verbose","--print-certs",str(apk)],text=True)
     hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
     require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
 
+def api_origin():
+    value=os.environ.get("TANDO_API_ORIGIN","")
+    require(re.fullmatch(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::443)?/?",value) is not None,
+            "TANDO_API_ORIGIN must be a configured HTTPS production origin")
+    parsed=urllib.parse.urlsplit(value)
+    host=parsed.hostname or ""
+    labels=host.split(".")
+    require(len(host)<=253 and len(labels)>=2
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",label,re.IGNORECASE) for label in labels)
+            and re.match(r"[a-z]",labels[-1],re.IGNORECASE) is not None,
+            "TANDO_API_ORIGIN must be a valid DNS host, not an IP literal")
+    return "https://"+host
+
 def publish(ch,directory):
+    api=api_origin()
     name,code=version()
     minimum=int(os.environ["MIN_SUPPORTED_VERSION_CODE"])
     notes=os.environ["RELEASE_NOTES"]
@@ -195,7 +211,7 @@ def publish(ch,directory):
     env.pop("GH_TOKEN",None)
     env.pop("GITHUB_TOKEN",None)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
-                    "-t",f"lib/main_{ch}.dart"],cwd=ROOT,env=env,check=True)
+                    "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
     require(apk.is_file() and 0<apk.stat().st_size<=MAX_APK,"APK size outside limit")
     verify_apk(apk,ch,name,code,signer)

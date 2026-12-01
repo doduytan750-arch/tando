@@ -19,7 +19,8 @@ android {
 
     defaultConfig {
         applicationId = "vn.tando.tando"
-        minSdk = flutter.minSdkVersion
+        // Android Keystore AES-GCM session storage requires API 23.
+        minSdk = maxOf(flutter.minSdkVersion, 23)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

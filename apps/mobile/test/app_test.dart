@@ -1,25 +1,187 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
+import 'package:tando/core/auth_api.dart';
+
+class FakeStore implements SessionStore {
+  FakeStore([this.token]);
+  String? token;
+  int clears = 0;
+  bool clearFails = false;
+  @override
+  Future<String?> read() async => token;
+  @override
+  Future<void> write(String value) async { token = value; }
+  @override
+  Future<void> clear() async {
+    clears++;
+    if (clearFails) throw const AuthFailure('storage');
+    token = null;
+  }
+}
+
+class FakeApi implements AuthApi {
+  FakeApi(this.role);
+  String role;
+  bool offline = false;
+  bool expired = false;
+  bool logoutFails = false;
+  final calls = <String>[];
+  AuthReply get user => AuthReply({'user': {'id': 'one', 'email': 'test@example.invalid', 'role': role}});
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET', Map<String, Object?>? body, String? token}) async {
+    calls.add('$method $path');
+    if (path.endsWith('/logout')) {
+      if (logoutFails) throw const AuthFailure('unavailable', 503);
+      return const AuthReply({'ok': true});
+    }
+    if (offline) throw const AuthFailure('unavailable', 503);
+    if (path.endsWith('/login')) {
+      expect(body?.containsKey('role'), isFalse);
+      return AuthReply(user.data, token: 'test.signed');
+    }
+    if (path == '/api/v1/me' || path.endsWith('/admin/session')) {
+      expect(token, 'test.signed');
+      if (expired) throw const AuthFailure('unauthorized', 401);
+      return user;
+    }
+    if (path.endsWith('/profile')) {
+      expect(token, 'test.signed');
+      return const AuthReply({'profile': {'name': 'Khách thử', 'storeName': 'Cửa hàng thử', 'phone': '000'}});
+    }
+    if (path.endsWith('/addresses')) {
+      expect(token, 'test.signed');
+      return const AuthReply({'addresses': []});
+    }
+    expect(body?.containsKey('role'), isFalse);
+    return const AuthReply({'ok': true});
+  }
+}
+
+Future<void> open(WidgetTester tester, AppChannel channel, FakeApi api, FakeStore store) async {
+  await tester.pumpWidget(TandoApp(channel: channel, authApi: api, sessionStore: store, updatesEnabled: false));
+  await tester.pumpAndSettle();
+}
+
+Future<void> tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> login(WidgetTester tester) async {
+  await tester.enterText(find.byType(TextFormField).at(0), 'test@example.invalid');
+  await tester.enterText(find.byType(TextFormField).at(1), 'test-password');
+  await tap(tester, find.widgetWithText(FilledButton, 'Đăng nhập'));
+}
 
 void main() {
-  testWidgets('customer has quick ordering and account destinations', (tester) async {
-    await tester.pumpWidget(const TandoApp(channel: AppChannel.customer));
-    expect(find.text('Tân Đô Order'), findsOneWidget);
+  test('production origin requires HTTPS and no extra URL components', () {
+    for (final value in ['', 'http://api.example.invalid', 'https://api.example.invalid/path',
+      'https://user@api.example.invalid', 'https://api.example.invalid?token=x',
+      'https://127.0.0.1', 'https://192.0.2.1', 'https://[::1]', 'https://2130706433',
+      'https://0x7f.0.0.0x1', 'https://a.-bad.example', 'https://a.bad-.example',
+      'https://localhost', 'https://a..example.invalid']) {
+      expect(TandoAuthApi.parseOrigin(value), isNull);
+    }
+    expect(TandoAuthApi.parseOrigin('https://api.example.invalid/')?.origin, 'https://api.example.invalid');
+  });
+
+  testWidgets('customer login unlocks only customer navigation and profile', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    final store = FakeStore();
+    await open(tester, AppChannel.customer, api, store);
+    expect(find.byType(NavigationBar), findsNothing);
+    await login(tester);
+    expect(store.token, 'test.signed');
     expect(find.text('Đặt nhanh'), findsOneWidget);
     expect(find.text('Khách hàng'), findsNothing);
-    await tester.tap(find.text('Đặt nhanh'));
-    await tester.pumpAndSettle();
+    await tap(tester, find.text('Đặt nhanh'));
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
+    await tap(tester, find.text('Tài khoản'));
+    expect(find.text('Hồ sơ khách hàng'), findsOneWidget);
+    expect(api.calls, contains('GET /api/v1/me/addresses'));
+  });
+
+  testWidgets('admin requires server admin role, restores valid session', (tester) async {
+    final api = FakeApi('ADMIN');
+    await open(tester, AppChannel.admin, api, FakeStore('test.signed'));
+    expect(api.calls, contains('GET /api/v1/admin/session'));
+    expect(find.text('Khách hàng'), findsOneWidget);
+    expect(find.text('Đặt nhanh'), findsNothing);
+    await tap(tester, find.text('Khách hàng'));
     expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
   });
 
-  testWidgets('admin has CRM and separate navigation', (tester) async {
-    await tester.pumpWidget(const TandoApp(channel: AppChannel.admin));
-    expect(find.text('Tân Đô Sales'), findsOneWidget);
-    expect(find.text('Khách hàng'), findsOneWidget);
-    expect(find.text('Đặt nhanh'), findsNothing);
-    await tester.tap(find.text('Khách hàng'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
+  testWidgets('wrong role never stored or granted access', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    final store = FakeStore();
+    await open(tester, AppChannel.admin, api, store);
+    expect(find.text('Tạo tài khoản'), findsNothing);
+    await login(tester);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.textContaining('không có quyền'), findsOneWidget);
+    expect(store.token, isNull);
+    expect(api.calls, contains('POST /api/v1/auth/logout'));
+  });
+
+  testWidgets('expired sessions wiped, network outage blocks stored sessions', (tester) async {
+    final api = FakeApi('CUSTOMER')..offline = true;
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.customer, api, store);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(store.token, 'test.signed');
+    api.offline = false;
+    api.expired = true;
+    await tap(tester, find.widgetWithText(FilledButton, 'Thử lại'));
+    expect(store.token, isNull);
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+  });
+
+  testWidgets('customer signup, resend, OTP and password reset', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    await open(tester, AppChannel.customer, api, FakeStore());
+    await tap(tester, find.text('Tạo tài khoản'));
+    await tester.enterText(find.byType(TextFormField).at(0), 'Khách thử');
+    await tester.enterText(find.byType(TextFormField).at(1), 'test@example.invalid');
+    await tester.enterText(find.byType(TextFormField).at(2), 'test-password');
+    await tap(tester, find.widgetWithText(FilledButton, 'Đăng ký'));
+    await tap(tester, find.text('Gửi lại mã OTP'));
+    await tester.enterText(find.byType(TextFormField).at(1), '123456');
+    await tap(tester, find.widgetWithText(FilledButton, 'Xác thực email'));
+    await tap(tester, find.text('Quên mật khẩu?'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Quên mật khẩu'));
+    await tester.enterText(find.byType(TextFormField).at(1), '123456');
+    await tester.enterText(find.byType(TextFormField).at(2), 'new-password');
+    await tap(tester, find.widgetWithText(FilledButton, 'Đặt lại mật khẩu'));
+    expect(api.calls, containsAllInOrder([
+      'POST /api/v1/auth/signup', 'POST /api/v1/auth/resend-verification',
+      'POST /api/v1/auth/verify-email', 'POST /api/v1/auth/forgot-password',
+      'POST /api/v1/auth/reset-password',
+    ]));
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+  });
+
+  testWidgets('logout wipes device credential despite upstream failure', (tester) async {
+    final api = FakeApi('CUSTOMER')..logoutFails = true;
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.customer, api, store);
+    await tap(tester, find.byTooltip('Đăng xuất'));
+    expect(store.token, isNull);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+  });
+
+  testWidgets('failed local wipe locks app until secure storage clears', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    final store = FakeStore('test.signed')..clearFails = true;
+    await open(tester, AppChannel.customer, api, store);
+    await tap(tester, find.byTooltip('Đăng xuất'));
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('Kiểm tra phiên đăng nhập'), findsOneWidget);
+    store.clearFails = false;
+    await tap(tester, find.widgetWithText(FilledButton, 'Thử lại'));
+    expect(store.token, isNull);
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
   });
 }

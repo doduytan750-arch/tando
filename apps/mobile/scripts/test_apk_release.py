@@ -21,6 +21,20 @@ class ReleaseTests(unittest.TestCase):
                     release.origin()
         with patch.dict(os.environ,{"TANDO_APK_RELEASE_URL":"https://tando-apk-release.example.workers.dev"}):
             self.assertEqual(release.origin(),"tando-apk-release.example.workers.dev")
+    def test_api_origin_required_for_publish(self):
+        for value in ["", "http://api.example.invalid", "https://user@api.example.invalid",
+                      "https://api.example.invalid/path", "https://api.example.invalid?x=1",
+                      "https://api.example.invalid:8443", "https://a..example.invalid",
+                      "https://127.0.0.1", "https://192.0.2.1", "https://[::1]",
+                      "https://2130706433", "https://0x7f.0.0.0x1",
+                      "https://a.-bad.example", "https://a.bad-.example",
+                      "https://localhost", "https://"+("a"*64)+".example.invalid"]:
+            with patch.dict(os.environ,{"TANDO_API_ORIGIN":value}):
+                with self.assertRaisesRegex(RuntimeError,"TANDO_API_ORIGIN"):
+                    release.api_origin()
+        with patch.dict(os.environ,{"TANDO_API_ORIGIN":"https://api.example.invalid/"}):
+            self.assertEqual(release.api_origin(),"https://api.example.invalid")
+
     def test_release_gate_fails_before_network(self):
         base={"CHANNEL":"admin","OPERATION":"publish","GITHUB_REF":"refs/heads/main",
               "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"doduytan750-arch/tando",
