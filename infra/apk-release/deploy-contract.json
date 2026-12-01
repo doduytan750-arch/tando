@@ -27,6 +27,11 @@
       "name": "ADMIN_PUBLISH_ENABLED",
       "type": "plain_text",
       "text": "false"
+    },
+    {
+      "name": "ADMIN_AUTH_PILOT_ENABLED",
+      "type": "plain_text",
+      "text": "true"
     }
   ],
   "secretNames": [
