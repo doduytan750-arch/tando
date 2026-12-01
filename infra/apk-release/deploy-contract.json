@@ -16,7 +16,7 @@
     {
       "name": "PUBLISH_ENABLED",
       "type": "plain_text",
-      "text": "false"
+      "text": "true"
     },
     {
       "name": "SIGNING_BOOTSTRAP_ENABLED",

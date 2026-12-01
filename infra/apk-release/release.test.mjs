@@ -48,7 +48,15 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,
     publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
   const jwk={...await crypto.subtle.exportKey('jwk',keys.publicKey),kid:'test-key',alg:'RS256',use:'sig'};
-  const jwks=async url=>{assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');return Response.json({keys:[jwk]});};
+  const jwks=async (url, init)=>{
+    assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');
+    assert.equal(init.method,'GET');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.headers.Accept,'application/json');
+    assert.equal(init.headers['User-Agent'],'tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)');
+    assert.equal(init.headers.Authorization,undefined);
+    return Response.json({keys:[jwk]});
+  };
   const h=b64url(JSON.stringify({alg:'RS256',kid:'test-key'}));
   const p=b64url(JSON.stringify(c));
   const sig=b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,enc.encode(h+'.'+p)));
@@ -90,6 +98,25 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   let loaded=false;
   assert.deepEqual(await authorize(req(jwt),jwks,report,{loadSnapshot:async()=>{loaded=true;return snapshot;},reportSource:s=>{source=s;}}),c);
   assert.equal(loaded,false);assert.equal(source,'live');
+  // Simulate an edge that rejects a missing User-Agent as HTTP 403. A fresh
+  // signed JWT must verify against the live HTTPS source without requiring
+  // any snapshot, rather than accepting an expired public-key cache.
+  let sourceCalls=0;
+  const edge=async (url, init)=>{
+    sourceCalls++;
+    if(init.headers['User-Agent']!=='tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)')
+      return new Response(null,{status:403});
+    return Response.json({keys:[jwk]});
+  };
+  source='unknown';
+  loaded=false;
+  assert.deepEqual(await authorize(req(jwt),edge,report,{
+    loadSnapshot:async()=>{loaded=true;return {...snapshot,fetchedAt:now-JWKS_MAX_AGE};},
+    reportSource:s=>{source=s;}
+  }),c);
+  assert.equal(loaded,false);
+  assert.equal(source,'live');
+  assert.equal(sourceCalls,1);
 });
 class Bucket {
   objects=new Map();
