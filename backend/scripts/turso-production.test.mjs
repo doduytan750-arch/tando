@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody } from "./turso-production.mjs";
+import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -94,7 +94,7 @@ test("normalizes only known pasted credential wrappers and never logs token", ()
   assert.equal(databaseToken('"' + jwt + '"'), jwt);
   assert.equal(databaseToken("'Bearer " + jwt + "'"), jwt);
   assert.equal(databaseToken("Bearer " + jwt), jwt);
-  assert.throws(() => databaseToken("turso_pat_example"), /database JWT shape/);
+  assert.throws(() => databaseToken("turso_pat_example"), /not a Turso database JWT/);
   assert.throws(() => databaseToken(""), /secret is missing/);
 });
 
@@ -116,4 +116,85 @@ test("read-only HTTP v3 probe never changes host or SQL", async () => {
     return Response.json({error:"Unexpected request shape"}, {status:400});
   }, "v3");
   assert.equal(status, "HTTP_400_PROTOCOL_REQUEST");
+});
+
+test("accepts exact database JWT from environment assignment and official API JSON without changing JWT", () => {
+  const jwt = "eyJhIjoiYiJ9.eyJzY29wZSI6ImRiIn0.signature";
+  assert.equal(databaseToken("TURSO_AUTH_TOKEN=" + jwt), jwt);
+  assert.equal(databaseToken("export TURSO_MIGRATION_TOKEN='" + jwt + "'"), jwt);
+  assert.equal(databaseToken(JSON.stringify({jwt})), jwt);
+  assert.equal(databaseToken(JSON.stringify({token:jwt})), jwt);
+  assert.equal(credentialParts("turso_pat_" + "a".repeat(32)).kind, "platform");
+  assert.throws(() => credentialParts("github_pat_" + "a".repeat(40)), /not a Turso database JWT/);
+  assert.throws(() => credentialParts("turso_pat_example"), /not a Turso database JWT/);
+});
+
+test("short-lived Turso JWT exchange verifies exact existing database before mint", async () => {
+  const platform = "turso_pat_" + "a".repeat(32);
+  const minted = "header.payload.signature";
+  const paths = [];
+  const fake = async (url, opts) => {
+    paths.push([url, opts.method]);
+    assert.equal(opts.headers.Authorization, "Bearer " + platform);
+    assert.equal(opts.redirect, "error");
+    if (opts.method === "GET") return Response.json({database:{
+      Name:"tan-do", Hostname:new URL(TARGET).hostname, block_writes:false
+    }});
+    return Response.json({jwt: minted});
+  };
+  assert.equal(await mintScopedDbJwt(platform, fake), minted);
+  assert.deepEqual(paths, [
+    ["https://api.turso.tech/v1/organizations/tando/databases/tan-do","GET"],
+    ["https://api.turso.tech/v1/organizations/tando/databases/tan-do/auth/tokens?expiration=2h&authorization=full-access","POST"]
+  ]);
+});
+
+test("mismatched platform database blocks mint", async () => {
+  let called = 0;
+  await assert.rejects(mintScopedDbJwt("turso_pat_"+"a".repeat(32), async (url, opts) => {
+    called++;
+    return Response.json({database:{Name:"another",Hostname:new URL(TARGET).hostname}});
+  }), /identity\/hostname differs/);
+  assert.equal(called, 1);
+});
+
+test("bad platform auth produces only HTTP status and does not echo token", async () => {
+  await assert.rejects(mintScopedDbJwt("turso_pat_"+"secret".repeat(8), async () =>
+    Response.json({error:"sensitive"}, {status:403})), /HTTP_403/);
+});
+
+test("existing database JWT is reused without contacting Turso Platform API", async () => {
+  const jwt="header.payload.signature";
+  let platformCalls=0,closed=0;
+  const result=await resolveMigrationToken(jwt, async () => {
+    platformCalls++;throw Error("should never call platform");
+  }, () => ({
+    execute: async sql => {assert.equal(sql, "SELECT 1 AS probe");return {rows:[{probe:1}]};},
+    close: () => {closed++}
+  }));
+  assert.equal(result,jwt);
+  assert.equal(platformCalls,0);
+  assert.equal(closed,1);
+});
+
+test("JWT failing only SQL preflight can exchange as Turso Platform token", async () => {
+  const jwt="header.payload.signature";
+  const fake=async (url,opts) => opts.method==="GET" ?
+    Response.json({database:{Name:"tan-do",Hostname:new URL(TARGET).hostname}}) :
+    Response.json({jwt:"new.header.signature"});
+  const result=await resolveMigrationToken(jwt,fake,()=>({
+    execute:async()=>{throw Object.assign(new Error("Server returned HTTP status 400"),{code:"SERVER_ERROR"});},
+    close:()=>{}
+  }));
+  assert.equal(result,"new.header.signature");
+});
+
+test("network errors do not cause Turso platform credential exchange", async () => {
+  const jwt="header.payload.signature";
+  let called=0;
+  await assert.rejects(resolveMigrationToken(jwt,async()=>{called++;},()=>({
+    execute:async()=>{throw Object.assign(new Error("temporary timeout"),{code:"ETIMEDOUT"});},
+    close:()=>{}
+  })), /temporary timeout/);
+  assert.equal(called,0);
 });
