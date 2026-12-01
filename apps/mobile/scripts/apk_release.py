@@ -180,9 +180,34 @@ def verify_apk(apk,ch,name,code,signer):
     require(package and package.groups()==(PACKAGES[ch],str(code),name),"APK package/version mismatch")
     minimum_sdk=re.search(r"(?m)^sdkVersion:'([0-9]+)'$",info)
     require(minimum_sdk and int(minimum_sdk.group(1))>=23,"APK minimum SDK must support secure sessions")
+    require("application-debuggable" not in info, "release APK must not be debuggable")
     certs=subprocess.check_output([str(tools/"apksigner"),"verify","--verbose","--print-certs",str(apk)],text=True)
     hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
     require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
+
+def sign_with_durable_key(apk, key, password, directory):
+    """Final-sign a mismatched Flutter APK with the existing R2-provisioned identity.
+
+    apksigner replaces existing signatures; no new keystore is generated.
+    Keep both the password and GitHub OIDC credentials out of process arguments.
+    """
+    signed = directory / "durable-signed.apk"
+    tools = build_tools()
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "GH_TOKEN", "GITHUB_TOKEN", "TANDO_SIGNING_PASSWORD", "TANDO_KEY_PASSWORD")}
+    env["TANDO_APKSIGN_PASSWORD"] = password
+    subprocess.run([str(tools / "apksigner"), "sign",
+        "--ks", str(key), "--ks-type", "PKCS12", "--ks-key-alias", "tando",
+        "--ks-pass", "env:TANDO_APKSIGN_PASSWORD",
+        "--key-pass", "env:TANDO_APKSIGN_PASSWORD",
+        "--debuggable-apk-permitted", "false",
+        "--out", str(signed), str(apk)],
+        env=env, check=True, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=180)
+    require(signed.is_file() and 0 < signed.stat().st_size <= MAX_APK,
+            "final-signed APK missing or oversized")
+    return signed
 
 def api_origin():
     value=os.environ.get("TANDO_API_ORIGIN","")
@@ -214,7 +239,15 @@ def publish(ch,directory):
                     "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
     require(apk.is_file() and 0<apk.stat().st_size<=MAX_APK,"APK size outside limit")
-    verify_apk(apk,ch,name,code,signer)
+    try:
+        verify_apk(apk,ch,name,code,signer)
+    except RuntimeError as exc:
+        if str(exc) != "APK signer mismatch":
+            raise
+        print("Gradle signer differs; final-signing with the existing durable certificate")
+        apk = sign_with_durable_key(apk,key,password,directory)
+        # Mandatory independent verification: never upload an unapproved signer.
+        verify_apk(apk,ch,name,code,signer)
     size=apk.stat().st_size
     sha=digest(apk)
     prefix=f"/internal/v1/{ch}/releases/{code}"
