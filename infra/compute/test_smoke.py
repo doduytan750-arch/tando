@@ -1,0 +1,68 @@
+import io
+import json
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import smoke
+
+ORIGIN = "https://catalog.prisma.build"
+BASE = {
+    "/healthz": (200, {"status": "ok", "service": "tando-api"}),
+    "/readyz": (200, {"status": "ready"}),
+    "/api/v1/me": (401, {"error": "unauthorized"}),
+    "/api/v1/admin/session": (401, {"error": "unauthorized"}),
+}
+CATALOG = {
+    path: (401, {"error": "unauthorized"}) for path in (
+        "/api/v1/catalog/groups", "/api/v1/admin/catalog/groups",
+        "/api/v1/me/invoice", "/api/v1/me/address-locations",
+    )
+}
+
+class Response(io.BytesIO):
+    def __init__(self, status, body):
+        super().__init__(json.dumps(body).encode())
+        self.code = status
+
+class Fixture:
+    def __init__(self, routes):
+        self.routes = routes
+        self.paths = []
+
+    def open(self, url, timeout):
+        if not url.startswith(ORIGIN + "/") or timeout != 10:
+            raise AssertionError("unexpected origin or timeout")
+        path = url[len(ORIGIN):]
+        self.paths.append(path)
+        status, body = self.routes.get(path, (404, {"error": "not_found"}))
+        if status >= 300:
+            raise HTTPError(url, status, "fixture", {}, Response(status, body))
+        return Response(status, body)
+
+class SmokeTests(unittest.TestCase):
+    def check(self, routes, catalog):
+        fixture = Fixture(routes)
+        with patch.object(smoke.urllib.request, "build_opener", return_value=fixture), \
+             patch.object(smoke.time, "sleep"):
+            smoke.verify(ORIGIN, catalog=catalog)
+        return fixture.paths
+
+    def test_original_smoke_remains_compatible(self):
+        self.assertEqual(self.check(BASE, False), list(BASE))
+
+    def test_catalog_runtime_passes_without_auth_or_schema_writes(self):
+        self.assertEqual(self.check({**BASE, **CATALOG}, True), [*BASE, *CATALOG])
+
+    def test_catalog_gate_rejects_baseline_runtime(self):
+        with self.assertRaisesRegex(RuntimeError, "/api/v1/catalog/groups"):
+            self.check(BASE, True)
+
+    def test_catalog_gate_rejects_redirect_or_wrong_body(self):
+        for response in [(302, {"error": "unauthorized"}), (401, {"error": "other"}), (200, {"error": "unauthorized"})]:
+            with self.subTest(response=response), self.assertRaisesRegex(RuntimeError, "/api/v1/admin/catalog/groups"):
+                self.check({**BASE, **CATALOG, "/api/v1/admin/catalog/groups": response}, True)
+
+    def test_invalid_origin_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "verified Prisma HTTPS"):
+            smoke.verify("https://example.invalid", catalog=True)

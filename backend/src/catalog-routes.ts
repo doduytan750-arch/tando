@@ -157,9 +157,16 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
       keys(body,["name","active","sortOrder"]);
       const data={name:field(body,"name",120),active:active(body),sortOrder:integer(body.sortOrder,0,100000)};
       if(groupId&&!await db.productGroup.findUnique({where:{id:groupId}})) throw new ApiError(404,"not_found");
-      const group=groupId?await db.productGroup.update({where:{id:groupId},data,select:groupSelect}):
-        await db.productGroup.create({data,select:groupSelect});
-      send(res,groupId?200:201,{group});
+      try {
+        const group=groupId?await db.productGroup.update({where:{id:groupId},data,select:groupSelect}):
+          await db.productGroup.create({data,select:groupSelect});
+        send(res,groupId?200:201,{group});
+      } catch (error) {
+        // Translate the actual unique-index conflict, including concurrent writes.
+        if (error && typeof error==="object" && "code" in error && error.code==="P2002")
+          throw new ApiError(400,"duplicate_group");
+        throw error;
+      }
     } else if(path==="products/search") {
       const body=await json(req);keys(body,["query","groupId","offset"]);
       const query=field(body,"query",100,0);

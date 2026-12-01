@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import re
@@ -9,16 +10,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin):
+def verify(origin, *, catalog=False):
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
-    for path, status, expected in [
+    checks = [
         ("/healthz", 200, {"status": "ok", "service": "tando-api"}),
         ("/readyz", 200, {"status": "ready"}),
         ("/api/v1/me", 401, {"error": "unauthorized"}),
         ("/api/v1/admin/session", 401, {"error": "unauthorized"}),
-    ]:
+    ]
+    if catalog:
+        # These routes authenticate before touching the new tables, so the
+        # probe works on both baseline and extended schemas. A baseline-only
+        # API returns 404, rather than the exact unauthorized response.
+        checks.extend([
+            ("/api/v1/catalog/groups", 401, {"error": "unauthorized"}),
+            ("/api/v1/admin/catalog/groups", 401, {"error": "unauthorized"}),
+            ("/api/v1/me/invoice", 401, {"error": "unauthorized"}),
+            ("/api/v1/me/address-locations", 401, {"error": "unauthorized"}),
+        ])
+    for path, status, expected in checks:
         ok = False
         for _ in range(6):
             try:
@@ -38,4 +50,7 @@ def verify(origin):
         print(path, "PASS", status)
 
 if __name__ == "__main__":
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--catalog", action="store_true")
+    args = parser.parse_args()
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog)

@@ -39,7 +39,7 @@ jobs:
       - name: Verify Compute deployment build and issue command gates (local only)
         working-directory: infra/compute
         run: |
-          python3 -m unittest test_gate test_turso_gate
+          python3 -m unittest test_gate test_turso_gate test_smoke
           npm ci
           npm run build
           bash test_runtime.sh

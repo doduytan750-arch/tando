@@ -25,7 +25,11 @@ Turso backup before writing. Only then owner may post
 `/turso migrate-catalog <full-main-SHA> backup-confirmed` in Issue #1.
 The migration checks exact original schema and administrator receipt under write lock,
 applies the pinned CREATE TABLE/INDEX statements and receipt atomically, verifies exact
-schema and foreign keys, and verifies again after commit. No reset, no arbitrary SQL.
+schema and foreign keys, and verifies again after commit. The maintenance workflow first
+requires the live fixed production API to return exact 401 responses for catalog and new
+account routes, rather than a baseline-only 404; it checks main/owner again before the
+credentialed operation and repeats the catalog-capability/health smoke after commit.
+No reset, no arbitrary SQL.
 Do not roll back to an old runtime that rejects the extension; recover with forward fixes.
 Do not deploy customer APK using new endpoints until migration and live smoke succeed.
 

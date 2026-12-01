@@ -30,6 +30,16 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal((await call("/admin/catalog/groups","customer")).status,403);
     const group=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});
     assert.equal(group.status,201);const gid=(await group.json()).group.id;
+    const duplicate=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});
+    assert.equal(duplicate.status,400);
+    assert.deepEqual(await duplicate.json(),{error:"duplicate_group"});
+    const other=await call("/admin/catalog/groups","admin","POST",{name:prefix+"-OTHER",active:true,sortOrder:1});
+    assert.equal(other.status,201);
+    const otherId=(await other.json()).group.id;
+    const rename=await call("/admin/catalog/groups/"+otherId,"admin","PUT",{name:prefix,active:true,sortOrder:1});
+    assert.equal(rename.status,400);
+    assert.deepEqual(await rename.json(),{error:"duplicate_group"});
+    assert.equal((await db.productGroup.findUniqueOrThrow({where:{id:otherId}})).name,prefix+"-OTHER");
     const input={groupId:gid,sku:prefix+"-P",name:"Synthetic syrup",unit:"Chai",priceVnd:95000,active:true,description:"Synthetic",optionName1:"Flavor",optionName2:null,variants:[
       {sku:prefix+"-A",value1:"A",value2:"",priceOverrideVnd:null,active:true},
       {sku:prefix+"-B",value1:"B",value2:"",priceOverrideVnd:110000,active:true},
@@ -59,7 +69,7 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
     await db.productVariant.deleteMany({where:{sku:{startsWith:prefix}}});
     await db.product.deleteMany({where:{sku:{startsWith:prefix}}});
-    await db.productGroup.deleteMany({where:{name:prefix}});
+    await db.productGroup.deleteMany({where:{name:{startsWith:prefix}}});
     await db.customer.deleteMany({where:{user:{authSubject:{startsWith:prefix}}}});
     await db.user.deleteMany({where:{authSubject:{startsWith:prefix}}});
     await db.$disconnect();

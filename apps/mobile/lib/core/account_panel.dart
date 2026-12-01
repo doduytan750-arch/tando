@@ -147,8 +147,10 @@ class _AccountPanelState extends State<AccountPanel> {
         setState(() { _latitude = lat.toDouble(); _longitude = lng.toDouble(); });
       }
     } catch (_) {
-      if (mounted) setState(() => _message =
-        'Không lấy được định vị. Kiểm tra quyền vị trí, bật GPS hoặc nhập địa chỉ thủ công.');
+      if (mounted) {
+        setState(() => _message =
+          'Không lấy được định vị. Kiểm tra quyền vị trí, bật GPS hoặc nhập địa chỉ thủ công.');
+      }
     } finally {
       if (mounted) setState(() => _locating = false);
     }

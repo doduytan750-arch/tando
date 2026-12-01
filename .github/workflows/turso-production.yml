@@ -49,6 +49,11 @@ jobs:
       - name: Install locked client without production credentials
         working-directory: backend
         run: npm ci
+      - name: Verify deployed API supports catalog before any migration
+        if: needs.gate.outputs.mode == 'migrate-catalog'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog
       - name: Recheck exact main and owner immediately before database operation
         id: recheck
         env:
@@ -68,3 +73,8 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py
+      - name: Verify deployed catalog API after migration
+        if: steps.recheck.outputs.mode == 'migrate-catalog'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog
