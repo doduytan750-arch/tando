@@ -91,6 +91,29 @@ export async function initialize(client, plan = reviewedPlan()) {
   return result;
 }
 
+// A Turso database JWT is commonly pasted with JSON quotes or a Bearer
+// prefix. Normalize only these known wrappers, and fail closed on other
+// credential types. Never log any part of the credential.
+export function databaseToken(raw) {
+  let value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) throw new Refusal("TURSO_MIGRATION_TOKEN secret is missing.");
+  for (let i = 0; i < 2; i++) {
+    if ((value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1).trim();
+      continue;
+    }
+    if (/^Bearer\s+/i.test(value)) {
+      value = value.replace(/^Bearer\s+/i, "").trim();
+      continue;
+    }
+    break;
+  }
+  if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_=-]+$/.test(value))
+    throw new Refusal("Credential does not have database JWT shape. Check the database-scoped token, not the Turso account API token.");
+  return value;
+}
+
 // Extract only fixed diagnostic labels/status numbers, never server message
 // text, authorization headers, URLs from errors, response bodies, or tokens.
 export function safeDiagnostic(error) {
@@ -114,11 +137,25 @@ export function safeDiagnostic(error) {
   return [...labels].join(", ") || "UNCLASSIFIED";
 }
 
-export async function probeHttp(token, request = fetch) {
+export function classifyHttpBody(responseBody) {
+  const error = (responseBody && typeof responseBody === "object") ?
+    (responseBody.error || responseBody.message || "") : "";
+  if (typeof error !== "string") return "UNCLASSIFIED";
+  if (/\b(jwt|token|signature|credentials?|authentication|authorization)\b/i.test(error))
+    return "AUTH_TOKEN";
+  if (/\b(database|namespace|tenant|organization|libsql)\b/i.test(error))
+    return "DATABASE_TARGET";
+  if (/\b(baton|stream|protocol|request|json|syntax|malformed)\b/i.test(error))
+    return "PROTOCOL_REQUEST";
+  return "UNCLASSIFIED";
+}
+
+export async function probeHttp(token, request = fetch, protocol = "v2") {
   // Read-only protocol probe on the exact approved host. Redirects are
   // refused, so the database bearer credential cannot leave this origin.
   try {
-    const response = await request(TARGET + "/v2/pipeline", {
+    if (!["v2", "v3"].includes(protocol)) throw new Refusal("Unsupported read-only probe protocol.");
+    const response = await request(TARGET + "/" + protocol + "/pipeline", {
       method: "POST",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ requests: [
@@ -129,8 +166,14 @@ export async function probeHttp(token, request = fetch) {
       signal: AbortSignal.timeout(12000),
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      return "HTTP_" + response.status;
+      let kind = "UNCLASSIFIED";
+      try {
+        if (response.headers.get("content-type")?.includes("json")) {
+          const body = await response.json();
+          kind = classifyHttpBody(body);
+        } else { await response.body?.cancel(); }
+      } catch { /* never print the untrusted response */ }
+      return "HTTP_" + response.status + "_" + kind;
     }
     const value = await response.json();
     const result = value?.results?.[0];
@@ -163,8 +206,7 @@ async function main() {
   const mode = process.argv[2];
   if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
-  const token = process.env.TURSO_MIGRATION_TOKEN?.trim();
-  if (!token) throw new Refusal("TURSO_MIGRATION_TOKEN secret is missing.");
+  const token = databaseToken(process.env.TURSO_MIGRATION_TOKEN);
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
   const client = createClient({ url: TARGET, authToken: token });
@@ -174,7 +216,8 @@ async function main() {
   } catch (error) {
     if (!(error instanceof Refusal)) {
       console.error("Turso SDK diagnostic: " + safeDiagnostic(error));
-      console.error("Turso read-only HTTP diagnostic: " + await probeHttp(token));
+      console.error("Turso read-only HTTP v2 diagnostic: " + await probeHttp(token));
+      console.error("Turso read-only HTTP v3 diagnostic: " + await probeHttp(token, fetch, "v3"));
     }
     throw error;
   } finally { client.close(); }

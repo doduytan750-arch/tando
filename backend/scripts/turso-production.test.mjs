@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance } from "./turso-production.mjs";
+import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -82,8 +82,38 @@ test("HTTP probe is read-only, fixed-origin and suppresses credentials and respo
     assert.equal(JSON.parse(options.body).requests[0].stmt.sql, "SELECT 1 AS probe");
     return new Response("never print this body", {status:401});
   });
-  assert.equal(status, "HTTP_401");
+  assert.equal(status, "HTTP_401_UNCLASSIFIED");
   assert.equal(await probeHttp(token, async () => Response.json({results:[{
     type:"ok",response:{type:"execute",result:{rows:[[{type:"integer",value:"1"}]]}}
   }]})), "HTTP_SELECT_1_OK");
+});
+
+test("normalizes only known pasted credential wrappers and never logs token", () => {
+  const jwt = "eyJhIjoiYiJ9.eyJzY29wZSI6ImRiIn0.signature";
+  assert.equal(databaseToken(jwt), jwt);
+  assert.equal(databaseToken('"' + jwt + '"'), jwt);
+  assert.equal(databaseToken("'Bearer " + jwt + "'"), jwt);
+  assert.equal(databaseToken("Bearer " + jwt), jwt);
+  assert.throws(() => databaseToken("turso_pat_example"), /database JWT shape/);
+  assert.throws(() => databaseToken(""), /secret is missing/);
+});
+
+test("safe HTTP error category classifies authentication versus request shape without printing body", async () => {
+  assert.equal(classifyHttpBody({error: "Invalid JWT: secret eyJfake"}), "AUTH_TOKEN");
+  assert.equal(classifyHttpBody({error: "Invalid request baton"}), "PROTOCOL_REQUEST");
+  assert.equal(classifyHttpBody({error: "Unknown database name"}), "DATABASE_TARGET");
+  assert.equal(classifyHttpBody({error: "some secret value"}), "UNCLASSIFIED");
+  const result = await probeHttp("synthetic-token", async () =>
+    Response.json({error: "Invalid JWT: sensitive-value"}, {status:400}), "v3");
+  assert.equal(result, "HTTP_400_AUTH_TOKEN");
+});
+
+test("read-only HTTP v3 probe never changes host or SQL", async () => {
+  const status = await probeHttp("synthetic-token", async (url, opts) => {
+    assert.equal(url, TARGET + "/v3/pipeline");
+    assert.equal(opts.redirect, "error");
+    assert.equal(JSON.parse(opts.body).requests[0].stmt.sql, "SELECT 1 AS probe");
+    return Response.json({error:"Unexpected request shape"}, {status:400});
+  }, "v3");
+  assert.equal(status, "HTTP_400_PROTOCOL_REQUEST");
 });
