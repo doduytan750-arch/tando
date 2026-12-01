@@ -311,11 +311,11 @@ class TestDurableSignerRecovery(unittest.TestCase):
                 request.assert_not_called()
 
 
-class TestAdminAuthPilot(unittest.TestCase):
+class TestAdminIssueRelease(unittest.TestCase):
     def test_audience_comes_from_validated_issue_channel(self):
         for event, channel, audience in (("workflow_dispatch",None,release.AUDIENCE),
                                           ("issue_comment","customer",release.AUDIENCE),
-                                          ("issue_comment","admin",release.ADMIN_PILOT_AUDIENCE)):
+                                          ("issue_comment","admin",release.ADMIN_ISSUE_AUDIENCE)):
             with self.subTest(event=event,channel=channel), patch.dict(os.environ,{
                 "GITHUB_EVENT_NAME":event,"ACTIONS_ID_TOKEN_REQUEST_URL":"https://example.invalid/token?x=1",
                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN":"test-only"},clear=True), \
@@ -331,16 +331,26 @@ class TestAdminAuthPilot(unittest.TestCase):
                 else:
                     validate.assert_called_once()
 
-    def test_admin_issue_pilot_requires_exact_version_and_matching_command(self):
-        env={"CHANNEL":"admin","OPERATION":"publish","CONFIRM":"PUBLISH-admin",
-             "GITHUB_EVENT_NAME":"issue_comment","GITHUB_REPOSITORY":"doduytan750-arch/tando",
-             "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR_ID":"362975011","GITHUB_RUN_ATTEMPT":"1",
-             "PUBLISH_ENABLED":"true","BOOTSTRAP_ENABLED":"false","MIN_SUPPORTED_VERSION_CODE":"1"}
-        with patch.dict(os.environ,env,clear=True), patch.object(release,"verify_production") as verify:
-            with patch.object(release,"issue_channel",return_value="customer"):
-                with self.assertRaisesRegex(RuntimeError,"channel/operation mismatch"):
+    def test_admin_issue_publish_accepts_next_version_and_requires_matching_command(self):
+        with tempfile.TemporaryDirectory() as root:
+            env={"CHANNEL":"admin","OPERATION":"publish","CONFIRM":"PUBLISH-admin",
+                 "GITHUB_EVENT_NAME":"issue_comment","GITHUB_REPOSITORY":"doduytan750-arch/tando",
+                 "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR_ID":"362975011","GITHUB_RUN_ATTEMPT":"1",
+                 "PUBLISH_ENABLED":"true","BOOTSTRAP_ENABLED":"false","MIN_SUPPORTED_VERSION_CODE":"1",
+                 "RUNNER_TEMP":root}
+            status={"gatesValid":True,"bootstrapEnabled":False,"publishEnabled":True,
+                    "publishChannels":{"admin":True,"customer":False},
+                    "signingInitialized":{"admin":True,"customer":True}}
+            with patch.dict(os.environ,env,clear=True), patch.object(release,"origin"), \
+                 patch.object(release,"verify_production",return_value=status) as verify, \
+                 patch.object(release,"publish") as publish:
+                with patch.object(release,"issue_channel",return_value="customer"):
+                    with self.assertRaisesRegex(RuntimeError,"channel/operation mismatch"):
+                        release.main()
+                verify.assert_not_called()
+                publish.assert_not_called()
+                with patch.object(release,"issue_channel",return_value="admin"), \
+                     patch.object(release,"version",return_value=("0.1.1",2)):
                     release.main()
-            with patch.object(release,"issue_channel",return_value="admin"),patch.object(release,"version",return_value=("0.1.1",2)):
-                with self.assertRaisesRegex(RuntimeError,"only version"):
-                    release.main()
-            verify.assert_not_called()
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[0],"admin")
