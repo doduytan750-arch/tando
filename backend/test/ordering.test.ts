@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {test} from "node:test";
+import {createDb} from "../src/db";
+import {readConfig} from "../src/config";
+import {createApi} from "../src/server";
+import {createAuthRoutes} from "../src/auth-routes";
+import {NeonAuth} from "../src/neon-auth";
+
+test("customer cart, server pricing, checkout snapshots, retry and reorder are isolated",async()=>{
+  const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
+  const db=createDb(runtime);
+  const prefix="LOT05TEST";
+  const provider=new NeonAuth({baseUrl:"https://ep-example.neonauth.c-2.us-east-2.aws.neon.tech/neondb/auth",origin:"https://app.example.invalid"},async(_url,init)=>{
+    const key=new Headers(init?.headers).get("cookie")?.split("=")[1]?.split(".")[0];
+    if(!key||!["admin","a","b"].includes(key)) return Response.json(null);
+    return Response.json({user:{id:prefix+key,email:key+"@lot05.example.invalid",name:key,emailVerified:true},
+      session:{userId:prefix+key,expiresAt:new Date(Date.now()+60000).toISOString()}});
+  });
+  const server=createApi(async()=>{},createAuthRoutes(db,provider));
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const root="http://127.0.0.1:"+address.port+"/api/v1/me/";
+  async function call(path:string,key:string|undefined,method="GET",body?:object){
+    const response=await fetch(root+path,{method,headers:{"X-Tando-Client":"android",
+      ...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},
+      ...(body?{body:JSON.stringify(body)}:{})});
+    return {status:response.status,data:await response.json()};
+  }
+  try {
+    await db.user.create({data:{authSubject:prefix+"admin",email:"admin@lot05.example.invalid",role:"ADMIN"}});
+    assert.equal((await call("cart",undefined)).status,401);
+    assert.equal((await call("cart","admin")).status,403);
+    const a=await call("cart","a");const b=await call("cart","b");
+    assert.deepEqual(a.data.cart,{version:null,lines:[],totalVnd:0});
+    assert.deepEqual(b.data.cart,a.data.cart);
+    const group=await db.productGroup.create({data:{name:prefix}});
+    const plain=await db.product.create({data:{groupId:group.id,sku:prefix+"P",name:"Plain",unit:"Chai",priceVnd:100n}});
+    const parent=await db.product.create({data:{groupId:group.id,sku:prefix+"V",name:"Variant",unit:"Túi",priceVnd:200n,
+      variants:{create:[{sku:prefix+"1",value1:"A",priceVnd:null},{sku:prefix+"2",value1:"B",priceVnd:300n}]}},include:{variants:true}});
+    const v1=parent.variants[0]!,v2=parent.variants[1]!;
+    const refs=[{productId:plain.id,variantId:null,quantity:2},{productId:parent.id,variantId:v1.id,quantity:1},
+      {productId:parent.id,variantId:v2.id,quantity:3}];
+    assert.equal((await call("cart/checkout","a","POST",{version:null,addressId:"no",invoice:false})).status,400);
+    assert.equal((await call("cart","a","PUT",{version:null,items:[{productId:parent.id,variantId:null,quantity:1}]})).status,400);
+    assert.equal((await call("cart","a","PUT",{version:null,items:[{...refs[0],quantity:1.5}]})).status,400);
+    assert.equal((await call("cart","a","PUT",{version:null,items:[{...refs[0],unitPriceVnd:0}]})).status,400);
+    const added=await call("cart","a","PUT",{version:null,items:refs});
+    assert.equal(added.status,200);let cart=added.data.cart;
+    assert.equal(cart.totalVnd,1300);
+    assert.equal((await call("cart","b")).data.cart.totalVnd,0);
+    assert.equal((await call("cart","a","PUT",{version:null,items:[]})).data.error,"cart_changed");
+    const addr={label:"Shop",recipient:"Synthetic",phone:"000",address:"Synthetic street",latitude:9,longitude:105};
+    const addressA=await call("addresses","a","POST",addr);
+    const addressB=await call("addresses","b","POST",addr);
+    assert.equal(addressA.status,201);assert.equal(addressB.status,201);
+    let body={version:cart.version,addressId:addressA.data.address.id,invoice:true,notes:"Synthetic note"};
+    assert.equal((await call("cart/checkout","a","POST",{...body,addressId:addressB.data.address.id})).data.error,"address_required");
+    assert.equal((await call("cart/checkout","a","POST",body)).data.error,"invoice_required");
+    assert.equal((await call("invoice","a","PUT",{legalName:"Synthetic business",taxCode:"123",billingAddress:"Synthetic billing",invoiceEmail:"billing@example.invalid"})).status,200);
+    await db.product.update({where:{id:plain.id},data:{priceVnd:150n}});
+    assert.equal((await call("cart/checkout","a","POST",body)).data.error,"order_price_changed");
+    cart=(await call("cart","a","PUT",{version:cart.version,items:refs})).data.cart;
+    assert.equal(cart.totalVnd,1400);
+    body={...body,version:cart.version};
+    const sent=await call("cart/checkout","a","POST",body);
+    assert.equal(sent.status,200);const order=sent.data.order;
+    assert.equal(order.totalVnd,1400);assert.equal(order.status,"NEW");
+    assert.equal(order.items.length,3);assert.equal(order.invoice.taxCode,"123");
+    assert.equal(order.latitude,9);
+    assert.equal((await call("cart/checkout","a","POST",body)).data.order.id,order.id);
+    assert.equal((await call("cart/checkout","a","POST",{...body,notes:"Different"})).data.error,"order_conflict");
+    assert.equal((await call("cart","a")).data.cart.lines.length,0);
+    assert.equal((await call("orders/"+order.id,"b")).status,404);
+    assert.equal((await call("orders/"+order.id+"/reorder","b","POST",{version:null})).status,404);
+    assert.equal((await call("orders","b")).data.orders.length,0);
+    assert.equal((await call("orders","a")).data.orders.length,1);
+    await db.product.update({where:{id:plain.id},data:{priceVnd:250n,name:"Renamed"}});
+    await db.productVariant.update({where:{id:v2.id},data:{active:false}});
+    await call("invoice","a","PUT",{legalName:"Different",billingAddress:"Different"});
+    await call("addresses/"+addressA.data.address.id,"a","DELETE");
+    const historical=(await call("orders/"+order.id,"a")).data.order;
+    assert.equal(historical.totalVnd,1400);
+    assert.equal(historical.invoice.taxCode,"123");
+    assert.equal(historical.address,addr.address);
+    const current=(await call("cart","a")).data.cart;
+    const reorder=await call("orders/"+order.id+"/reorder","a","POST",{version:current.version});
+    assert.equal(reorder.status,200);
+    assert.equal(reorder.data.skipped.length,1);
+    assert.equal(reorder.data.cart.totalVnd,700);
+    assert.equal(reorder.data.cart.lines.length,2);
+    assert.equal((await call("orders","a")).data.orders.length,1);
+  } finally {
+    await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
+    await db.$disconnect();
+  }
+});

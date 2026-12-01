@@ -106,8 +106,9 @@ class _CatalogPanelState extends State<CatalogPanel> {
     if (widget.admin) {
       await _editProduct(product);
     } else if (widget.onAdd != null) {
+      final detail = product;
       await showDialog<void>(context: context, barrierDismissible: false,
-        builder: (_) => _ProductCartDialog(product: product, onAdd: widget.onAdd!,
+        builder: (_) => _ProductCartDialog(product: detail, onAdd: widget.onAdd!,
           sessionError: widget.sessionError));
     } else {
       final detail = product;

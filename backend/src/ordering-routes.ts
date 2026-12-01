@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
-import { json, keys, field, optionalField } from "./request-fields";
+import { json, keys, optionalField } from "./request-fields";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
