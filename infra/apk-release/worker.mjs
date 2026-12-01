@@ -14,6 +14,12 @@ const validCode = n => Number.isSafeInteger(n) && n > 0 && n <= 2100000000;
 const apkKey = (ch,v) => ch+'/releases/'+v+'/tando-'+ch+'.apk';
 const historyKey = (ch,v) => ch+'/releases/'+v+'/manifest.json';
 const signingKey = ch => '_private/signing/'+ch+'.json';
+// Customer first-release is approved. Admin remains independently disabled
+// until a separately reviewed LOT 09 authorization flips the Worker gate.
+// Missing/invalid gate values MUST deny Admin, even if global publish=true.
+const canPublish = (env,ch) => env.PUBLISH_ENABLED==='true' &&
+  env.SIGNING_BOOTSTRAP_ENABLED==='false' &&
+  (ch==='customer' || (ch==='admin' && env.ADMIN_PUBLISH_ENABLED==='true'));
 export function validateManifest(m,ch,v) {
   return m && exists(PACKAGES,ch) && m.schema === 1 && m.app === ch && m.channel === ch &&
     m.packageName === PACKAGES[ch] && validCode(v) && m.versionCode === v &&
@@ -178,7 +184,11 @@ export function handler(auth=authorize) {
         return json({ok:true,wrapKeysReady,oidcKeySource,
           bootstrapEnabled:env.SIGNING_BOOTSTRAP_ENABLED==='true',
           publishEnabled:env.PUBLISH_ENABLED==='true',
-          gatesValid:['true','false'].includes(env.SIGNING_BOOTSTRAP_ENABLED) && ['true','false'].includes(env.PUBLISH_ENABLED) && !(env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='true'),
+          publishChannels:{admin:canPublish(env,'admin'),customer:canPublish(env,'customer')},
+          gatesValid:['true','false'].includes(env.SIGNING_BOOTSTRAP_ENABLED) &&
+            ['true','false'].includes(env.PUBLISH_ENABLED) &&
+            ['true','false'].includes(env.ADMIN_PUBLISH_ENABLED) &&
+            !(env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='true'),
           signingInitialized:{admin:!!await bucket.head(signingKey('admin')),customer:!!await bucket.head(signingKey('customer'))}});
       }
       const path=/^\/internal\/v1\/(admin|customer)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
@@ -199,7 +209,7 @@ export function handler(auth=authorize) {
       }
       const v=Number(ver);
       if(!validCode(v)||String(v)!==ver) return error(400,'invalid_version');
-      if(env.PUBLISH_ENABLED!=='true' || env.SIGNING_BOOTSTRAP_ENABLED!=='false') return error(403,'publish_disabled');
+      if(!canPublish(env,ch)) return error(403,'publish_disabled');
       if(action==='apk' && req.method==='PUT') return await stage(req,bucket,ch,v);
       if(action==='apk' && req.method==='GET') {
         const key=apkKey(ch,v),head=await bucket.head(key);

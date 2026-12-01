@@ -48,7 +48,15 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,
     publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
   const jwk={...await crypto.subtle.exportKey('jwk',keys.publicKey),kid:'test-key',alg:'RS256',use:'sig'};
-  const jwks=async url=>{assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');return Response.json({keys:[jwk]});};
+  const jwks=async (url, init)=>{
+    assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');
+    assert.equal(init.method,'GET');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.headers.Accept,'application/json');
+    assert.equal(init.headers['User-Agent'],'tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)');
+    assert.equal(init.headers.Authorization,undefined);
+    return Response.json({keys:[jwk]});
+  };
   const h=b64url(JSON.stringify({alg:'RS256',kid:'test-key'}));
   const p=b64url(JSON.stringify(c));
   const sig=b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,enc.encode(h+'.'+p)));
@@ -90,6 +98,25 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   let loaded=false;
   assert.deepEqual(await authorize(req(jwt),jwks,report,{loadSnapshot:async()=>{loaded=true;return snapshot;},reportSource:s=>{source=s;}}),c);
   assert.equal(loaded,false);assert.equal(source,'live');
+  // Simulate an edge that rejects a missing User-Agent as HTTP 403. A fresh
+  // signed JWT must verify against the live HTTPS source without requiring
+  // any snapshot, rather than accepting an expired public-key cache.
+  let sourceCalls=0;
+  const edge=async (url, init)=>{
+    sourceCalls++;
+    if(init.headers['User-Agent']!=='tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)')
+      return new Response(null,{status:403});
+    return Response.json({keys:[jwk]});
+  };
+  source='unknown';
+  loaded=false;
+  assert.deepEqual(await authorize(req(jwt),edge,report,{
+    loadSnapshot:async()=>{loaded=true;return {...snapshot,fetchedAt:now-JWKS_MAX_AGE};},
+    reportSource:s=>{source=s;}
+  }),c);
+  assert.equal(loaded,false);
+  assert.equal(source,'live');
+  assert.equal(sourceCalls,1);
 });
 class Bucket {
   objects=new Map();
@@ -127,7 +154,7 @@ const manifest=async(ch='admin',v=1,overrides={})=>({
 });
 function setup(){
   const env={RELEASES:new Bucket(),ADMIN_WRAP_KEY:'1'.repeat(64),CUSTOMER_WRAP_KEY:'2'.repeat(64),
-    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false'};
+    SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false',ADMIN_PUBLISH_ENABLED:'true'};
   const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?claims():null);
   const call=(path,method='GET',body=null,headers={},auth=true)=>{
     if(body!==null&&!(body instanceof Uint8Array))body=enc.encode(JSON.stringify(body));
@@ -231,7 +258,7 @@ test('read-only verify reports safe readiness and never returns signing material
   assert.deepEqual(await denied.json(),{error:'unauthorized',stage:'unauthorized'});
   const result=await call('/internal/v1/verify');
   assert.equal(result.status,200);
-  assert.deepEqual(await result.json(),{ok:true,wrapKeysReady:true,oidcKeySource:'unknown',bootstrapEnabled:false,publishEnabled:false,gatesValid:true,signingInitialized:{admin:false,customer:false}});
+  assert.deepEqual(await result.json(),{ok:true,wrapKeysReady:true,oidcKeySource:'unknown',bootstrapEnabled:false,publishEnabled:false,publishChannels:{admin:false,customer:false},gatesValid:true,signingInitialized:{admin:false,customer:false}});
   assert.equal(env.RELEASES.objects.size,0);
   env.CUSTOMER_WRAP_KEY=env.ADMIN_WRAP_KEY;
   assert.equal((await (await call('/internal/v1/verify')).json()).wrapKeysReady,false);
@@ -266,4 +293,30 @@ test('snapshot object is not writable or readable through release API',async()=>
   assert.equal((await call('/'+JWKS_SNAPSHOT_KEY,'PUT',{})).status,404);
   assert.equal((await call('/internal/v1/oidc/github-jwks.json','PUT',{})).status,404);
   assert.deepEqual(await (await env.RELEASES.get(JWKS_SNAPSHOT_KEY)).json(),{schema:1});
+});
+
+
+test('Customer-only publish scope blocks Admin staging, readback, promotion and invalid gate',async()=>{
+  const {env,call,stage}=setup();
+  env.SIGNING_BOOTSTRAP_ENABLED='false';
+  env.PUBLISH_ENABLED='true';
+  env.ADMIN_PUBLISH_ENABLED='false';
+  assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
+    {admin:false,customer:true});
+  assert.equal((await stage(1,'admin')).status,403);
+  assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
+  const adminManifest=await manifest('admin',1);
+  assert.equal((await call('/internal/v1/admin/releases/1/promote','POST',adminManifest)).status,403);
+  assert.equal((await stage(1,'customer')).status,201);
+  assert.equal(env.RELEASES.objects.has('admin/releases/1/tando-admin.apk'),false);
+  assert.equal(env.RELEASES.objects.has('customer/releases/1/tando-customer.apk'),true);
+  for(const invalid of [undefined,'invalid','TRUE']) {
+    env.ADMIN_PUBLISH_ENABLED=invalid;
+    assert.equal((await stage(2,'admin')).status,403);
+    assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,false);
+  }
+  env.ADMIN_PUBLISH_ENABLED='true';
+  assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,true);
+  assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
+    {admin:true,customer:true});
 });

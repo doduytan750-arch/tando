@@ -74,7 +74,12 @@ async function fetchLiveJwks(fetcher) {
     let response;
     try {
       response = await fetcher(JWKS_URI, {
-        redirect: 'error', headers: {Accept:'application/json'},
+        // GitHub JWKS is published behind an HTTP edge. Workers fetch sends
+        // no User-Agent by default and some WAFs reject anonymous clients.
+        // Only headers on this fixed public HTTPS GET; never attach JWTs.
+        method: 'GET', redirect: 'error',
+        headers: {Accept:'application/json',
+          'User-Agent':'tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)'},
         signal: AbortSignal.timeout(5000)
       });
       if (response.ok) return response;
