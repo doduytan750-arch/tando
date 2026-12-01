@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/catalog_panel.dart';
 import 'package:tando/core/catalog_images.dart';
+import 'package:tando/core/ordering_panel.dart';
 
 class CatalogFixture implements AuthApi {
   static const group = {'id': 'g', 'name': 'Siro', 'active': true, 'sortOrder': 0};
@@ -55,4 +56,55 @@ void main() {
     expect(find.text('110.000đ'), findsOneWidget);
     expect(find.text('Đóng'), findsOneWidget);
   });
+  test('cart add merges same variant, preserves other lines and sends no price', () async {
+    final api = CartFixture();
+    await OrderingClient(api,'fixture.signed').add([
+      {'productId':'p','variantId':'a','quantity':2},
+      {'productId':'p','variantId':'b','quantity':1},
+    ]);
+    expect(api.written, {
+      'version':'rev','items':[
+        {'productId':'p','variantId':'a','quantity':3},
+        {'productId':'p','variantId':'b','quantity':1},
+      ],
+    });
+  });
+  testWidgets('customer can choose several variant quantities in one detail dialog', (tester) async {
+    List<Map<String,Object?>>? added;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CatalogPanel(
+      admin:false,api:CatalogFixture(),token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure'),
+      onAdd:(items) async {added=items;},
+    ))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Siro trái cây'));
+    await tester.pumpAndSettle();
+    final plus=find.byTooltip('Tăng số lượng');
+    expect(plus,findsNWidgets(2));
+    await tester.ensureVisible(plus.first);
+    await tester.tap(plus.first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(plus.last);
+    await tester.tap(plus.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thêm vào giỏ'));
+    await tester.pumpAndSettle();
+    expect(added,[
+      {'productId':'p','variantId':'a','quantity':1},
+      {'productId':'p','variantId':'b','quantity':1},
+    ]);
+  });
+
+}
+
+class CartFixture implements AuthApi {
+  Map<String,Object?>? written;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token}) async {
+    expect(path,'/api/v1/me/cart');
+    expect(token,'fixture.signed');
+    if(method=='PUT') written=body;
+    return const AuthReply({'cart':{'version':'rev','totalVnd':95000,'lines':[
+      {'productId':'p','variantId':'a','quantity':1,'unitPriceVnd':95000},
+    ]}});
+  }
 }

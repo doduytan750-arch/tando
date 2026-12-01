@@ -148,6 +148,11 @@ void main() {
     expect(api.calls, contains('POST /api/v1/catalog/products/search'));
     await tap(tester, find.text('Tài khoản'));
     expect(find.text('Hồ sơ khách hàng'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tap(tester, find.byTooltip('Sửa Hồ sơ khách hàng'));
+    expect(find.byType(TextField), findsNWidgets(3));
+    await tap(tester, find.text('Hủy'));
+    expect(find.byType(TextField), findsNothing);
     expect(api.calls, contains('GET /api/v1/me/addresses'));
     expect(api.calls, contains('GET /api/v1/me/invoice'));
     expect(api.calls, contains('GET /api/v1/me/address-locations'));

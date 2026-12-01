@@ -38,7 +38,7 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     const plain=await db.product.create({data:{groupId:group.id,sku:prefix+"P",name:"Plain",unit:"Chai",priceVnd:100n}});
     const parent=await db.product.create({data:{groupId:group.id,sku:prefix+"V",name:"Variant",unit:"Túi",priceVnd:200n,
       variants:{create:[{sku:prefix+"1",value1:"A",priceVnd:null},{sku:prefix+"2",value1:"B",priceVnd:300n}]}},include:{variants:true}});
-    const v1=parent.variants[0]!,v2=parent.variants[1]!;
+    const v1=parent.variants.find(v=>v.sku===prefix+"1")!,v2=parent.variants.find(v=>v.sku===prefix+"2")!;
     const refs=[{productId:plain.id,variantId:null,quantity:2},{productId:parent.id,variantId:v1.id,quantity:1},
       {productId:parent.id,variantId:v2.id,quantity:3}];
     assert.equal((await call("cart/checkout","a","POST",{version:null,addressId:"no",invoice:false})).status,400);
