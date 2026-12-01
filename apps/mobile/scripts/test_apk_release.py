@@ -203,3 +203,109 @@ class TestScopedFirstCustomerRelease(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"channel scope"):
                 release.main()
             publishing.assert_not_called()
+
+
+class TestDurableSignerRecovery(unittest.TestCase):
+    def test_resigner_uses_only_existing_key_and_no_password_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = root / "gradle-signed.apk"
+            original.write_bytes(b"gradle signed")
+            key = root / "restored.p12"
+            key.write_bytes(b"test only, not a real keystore")
+            password = "secret-restored-password"
+            with patch.dict(os.environ, {
+                "GH_TOKEN": "github-secret", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "oidc-secret",
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.invalid",
+                "TANDO_SIGNING_PASSWORD": "other-signing-secret"}, clear=True), \
+                patch.object(release, "build_tools", return_value=root), \
+                patch.object(release.subprocess, "run") as run:
+                def sign(argv, **kwargs):
+                    pathlib.Path(argv[argv.index("--out") + 1]).write_bytes(b"approved APK")
+                run.side_effect = sign
+                signed = release.sign_with_durable_key(original, key, password, root)
+                argv, kwargs = run.call_args.args[0], run.call_args.kwargs
+                self.assertEqual(argv[:2], [str(root / "apksigner"), "sign"])
+                self.assertEqual(argv[argv.index("--ks") + 1], str(key))
+                self.assertEqual(argv[argv.index("--ks-type") + 1], "PKCS12")
+                self.assertEqual(argv[argv.index("--ks-key-alias") + 1], "tando")
+                self.assertEqual(argv[argv.index("--ks-pass") + 1], "env:TANDO_APKSIGN_PASSWORD")
+                self.assertEqual(argv[argv.index("--key-pass") + 1], "env:TANDO_APKSIGN_PASSWORD")
+                self.assertEqual(argv[argv.index("--debuggable-apk-permitted") + 1], "false")
+                self.assertEqual(argv[-1], str(original))
+                self.assertNotIn(password, " ".join(argv))
+                self.assertEqual(kwargs["env"]["TANDO_APKSIGN_PASSWORD"], password)
+                for name in ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                             "ACTIONS_ID_TOKEN_REQUEST_URL", "TANDO_SIGNING_PASSWORD"):
+                    self.assertNotIn(name, kwargs["env"])
+                self.assertEqual(kwargs["stderr"], release.subprocess.DEVNULL)
+                self.assertEqual(kwargs["stdout"], release.subprocess.DEVNULL)
+                self.assertTrue(kwargs["check"])
+                self.assertNotEqual(signed, original)
+                self.assertEqual(signed.read_bytes(), b"approved APK")
+                self.assertEqual(original.read_bytes(), b"gradle signed")
+
+    def test_resigner_refuses_missing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = root / "gradle.apk"
+            original.write_bytes(b"apk")
+            with patch.object(release, "build_tools", return_value=root), \
+                 patch.object(release.subprocess, "run"):
+                with self.assertRaisesRegex(RuntimeError, "final-signed APK missing"):
+                    release.sign_with_durable_key(original, root / "key.p12", "secret", root)
+
+    def test_release_apk_must_not_be_debuggable(self):
+        with patch.object(release, "build_tools", return_value=pathlib.Path("/mock/sdk")), \
+             patch.object(release.subprocess, "check_output", return_value=(
+                 "package: name='vn.tando.order' versionCode='1' versionName='1.0.0'\n"
+                 "sdkVersion:'23'\napplication-debuggable\n")) as checker:
+            with self.assertRaisesRegex(RuntimeError, "not be debuggable"):
+                release.verify_apk(pathlib.Path("/tmp/app.apk"), "customer", "1.0.0", 1, "a"*64)
+            checker.assert_called_once()
+
+    def test_second_signer_mismatch_blocks_all_r2_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            apk = root / "build/app/outputs/flutter-apk/app-customer-release.apk"
+            apk.parent.mkdir(parents=True)
+            apk.write_bytes(b"gradle signed")
+            signed = root / "signed.apk"
+            signed.write_bytes(b"durable signed")
+            with patch.dict(os.environ, {"MIN_SUPPORTED_VERSION_CODE": "1",
+                                         "RELEASE_NOTES": "Customer OTP"}, clear=True), \
+                 patch.object(release, "ROOT", root), \
+                 patch.object(release, "api_origin", return_value="https://api.example.invalid"), \
+                 patch.object(release, "restore", return_value=(root/"key.p12", "password", "a"*64)), \
+                 patch.object(release, "version", return_value=("1.0.0", 1)), \
+                 patch.object(release.subprocess, "run"), \
+                 patch.object(release, "verify_apk", side_effect=[
+                     RuntimeError("APK signer mismatch"), RuntimeError("APK signer mismatch")]) as verify, \
+                 patch.object(release, "sign_with_durable_key", return_value=signed) as resign, \
+                 patch.object(release, "request") as request:
+                with self.assertRaisesRegex(RuntimeError, "^APK signer mismatch$"):
+                    release.publish("customer", root)
+                self.assertEqual(verify.call_count, 2)
+                resign.assert_called_once()
+                request.assert_not_called()
+
+    def test_package_mismatch_cannot_be_resigned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            apk = root / "build/app/outputs/flutter-apk/app-customer-release.apk"
+            apk.parent.mkdir(parents=True)
+            apk.write_bytes(b"wrong package")
+            with patch.dict(os.environ, {"MIN_SUPPORTED_VERSION_CODE": "1",
+                                         "RELEASE_NOTES": "Customer OTP"}, clear=True), \
+                 patch.object(release, "ROOT", root), \
+                 patch.object(release, "api_origin", return_value="https://api.example.invalid"), \
+                 patch.object(release, "restore", return_value=(root/"key.p12", "password", "a"*64)), \
+                 patch.object(release, "version", return_value=("1.0.0", 1)), \
+                 patch.object(release.subprocess, "run"), \
+                 patch.object(release, "verify_apk", side_effect=RuntimeError("APK package/version mismatch")), \
+                 patch.object(release, "sign_with_durable_key") as resign, \
+                 patch.object(release, "request") as request:
+                with self.assertRaisesRegex(RuntimeError, "APK package/version mismatch"):
+                    release.publish("customer", root)
+                resign.assert_not_called()
+                request.assert_not_called()

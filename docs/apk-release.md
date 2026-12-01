@@ -158,6 +158,22 @@ package checks; only then promotes. Worker matches stored digest/size and durabl
 rejects non-monotonic code/minimum, stores immutable history, and CAS-updates latest.
 Private staging is never exposed before promotion. Public smoke fetches manifest and APK.
 Limit single upload to 100 MiB and check account request-size limit before larger releases.
+The first Customer production attempt (run 46585616845, main 84c3355) built
+a 46.5 MB APK but stopped before the R2 upload: the Flutter Gradle APK signer
+did not match the restored durable Customer certificate. The runner now keeps
+its original, strict package/version/minSdk/signer checks. Only on the exact
+"APK signer mismatch" diagnostic, it uses Android SDK apksigner to strip the
+unexpected signature and final-sign a **separate** APK with the same existing
+R2-restored PKCS12 key and alias; passwords are passed via a subprocess-only
+environment variable, never as command arguments or log output. The APK must
+not be debuggable. It re-verifies the final APK's single certificate digest
+before any R2 write, repeats verification on the private R2 readback, and checks
+the public APK SHA-256 after promotion. All non-signer build failures and any
+second signer mismatch stop the release without an upload. No key regeneration,
+identity rotation, Admin release permission, Worker change, or new secret is
+part of this recovery. Successful publication remains unproven until a
+fresh owner-dispatched production run and public smoke actually pass.
+
 A failed smoke after promotion requires incident review and forward-fix with a higher
 versionCode. Never downgrade or overwrite; if a failed partial run staged different
 bytes or a history record exists, use a higher code after investigating.
