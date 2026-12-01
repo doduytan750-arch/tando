@@ -90,3 +90,35 @@ class OwnerIssueCommandTests(unittest.TestCase):
                         path.write_text(json.dumps({**event, **change}))
                         with self.assertRaises(RuntimeError):
                             approval.require_issue_command()
+
+
+    def test_admin_auth_pilot_is_separate_exact_owner_command(self):
+        sha = "a" * 40
+        owner = {"login": "doduytan750-arch", "id": 362975011, "type": "User"}
+        event = {"action": "created", "repository": {"id": 1477542537,
+                    "full_name": approval.REPO, "default_branch": "main"},
+                 "issue": {"number": 1, "state": "open"},
+                 "comment": {"body": approval.ADMIN_PILOT_COMMAND + " " + sha, "user": owner},
+                 "sender": owner}
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "event.json"
+            env = {"GITHUB_REPOSITORY": approval.REPO, "GITHUB_REPOSITORY_ID": "1477542537",
+                   "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "issue_comment",
+                   "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": sha,
+                   "GITHUB_ACTOR": owner["login"], "GITHUB_ACTOR_ID": str(owner["id"]),
+                   "GITHUB_EVENT_PATH": str(path)}
+            with patch.dict(os.environ, env, clear=True):
+                path.write_text(json.dumps(event))
+                self.assertEqual(approval.issue_channel(), "admin")
+                self.assertEqual(approval.require_issue_command(), (sha, owner["login"], str(owner["id"])))
+                for body in (approval.ADMIN_PILOT_COMMAND, approval.ADMIN_PILOT_COMMAND + " " + "b"*40,
+                             approval.ADMIN_PILOT_COMMAND + " " + sha + " extra", "/apk publish admin " + sha):
+                    path.write_text(json.dumps({**event,"comment":{"body":body,"user":owner}}))
+                    with self.assertRaises(RuntimeError):
+                        approval.issue_channel()
+                path.write_text(json.dumps({**event,"comment":{"body":approval.ISSUE_COMMAND+" "+sha,"user":owner}}))
+                self.assertEqual(approval.issue_channel(), "customer")
+                path.write_text(json.dumps(event))
+                with patch.dict(os.environ,{"GITHUB_ACTOR_ID":"42"}):
+                    with self.assertRaises(RuntimeError):
+                        approval.issue_channel()
