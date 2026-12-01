@@ -14,6 +14,17 @@ rm -rf dist
 mkdir -p dist/src dist/node_modules/.prisma
 cp -R ../../backend/dist/src/. dist/src/
 cp service.mjs runtime.mjs dist/
+# Bundle only the reviewed immutable baseline into production Compute.
+# This path matches the pinned migration's import.meta.url. No secrets stored.
+mkdir -p dist/scripts dist/prisma/migrations/20261130000000_initial
+cp ../../backend/scripts/turso-production.mjs dist/scripts/
+cp ../../backend/prisma/migrations/20261130000000_initial/migration.sql \
+  dist/prisma/migrations/20261130000000_initial/
+node --input-type=module -e 'import("./dist/scripts/turso-production.mjs").then(m => {
+  const p = m.reviewedPlan();
+  if (p.schema.filter(x => x.type === "table").length !== 11)
+    throw new Error("Unexpected bundled schema");
+})'
 # The Prisma client has dynamic imports of generated code. Ship it explicitly.
 cp -R ../../backend/node_modules/.prisma/client dist/node_modules/.prisma/
 # Resolve dynamic imports during external dependency assembly too.

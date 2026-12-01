@@ -21,3 +21,32 @@ Owner-authorized run 46564114816 passed exact main CI/Codex gates but failed bef
 ## 2026-12-01 credential correction after #15
 
 Run 46566261224 reached the owner-only database operation, but the GitHub secret failed the database JWT shape check before any SQL. The master Issue #1 was reopened after an accidental auto-closure from an earlier PR reference. This patch adds conservative support for copying a full environment assignment or JSON {jwt} output from the official Turso token API. If an explicit Turso Platform credential was accidentally supplied, GitHub Actions may use it ONLY to verify the fixed pre-approved organization `tando`, database `tan-do`, exact hostname via the Turso Platform API and mint a **2-hour full-access database JWT in memory only**. This is not database creation, token rotation, broad privilege elevation, or permission to inspect other resources. The SDK first tests a JWT-shaped secret via SELECT 1; only an HTTP 400/401/403 auth/refusal allows platform lookup. Unrecognized tokens fail closed; no token, HTTP body, or signed JWT is logged/artifacted. Turso API request URLs are fixed, HTTPS, with redirects forbidden. A successful credential exchange does not waive the zero-schema checks or allow any DDL outside exact baseline. The owner should revoke/expire an accidentally saved broad Platform credential after verified migration, and use a dedicated Turso database JWT for normal operations.
+
+
+## Production reusing existing Prisma Compute credential — LOT 03
+
+GitHub production init 46568357275 was correctly blocked because the
+separate `TURSO_MIGRATION_TOKEN` GitHub secret was not a database JWT. The
+actual Compute service already has the encrypted `TURSO_AUTH_TOKEN` (and
+`TURSO_DATABASE_URL`) provisioned by Prisma; **no secret is copied,
+recreated, logged or disclosed** for this initial bootstrap.
+
+A new owner-authorized production API deployment now uses that existing
+Compute credential in its own runtime. It validates the exact approved
+`libsql://tan-do-tando.aws-ap-southeast-1.turso.io` URL and supplies the
+same secret to a bundled, content-hashed immutable first migration.
+`runMaintenance` first executes a read-only SELECT 1 and exact schema
+inspection, then starts DDL **only on an entirely empty sqlite_master under
+the write transaction**, with checksum receipt and foreign-key verification.
+If a previously fully initialized matching schema exists, it is read-only
+and no-op. Any unexpected objects or connection failures fail closed and
+keep /readyz from becoming ready; /healthz stays online. No unauthenticated
+route can start DDL. No migration is triggered by CI or PR; deployment
+still requires the owner's exact main SHA command, clean Codex receipt and
+five passing CI jobs, then production smoke. After confirmation the
+temporary bootstrap may be removed in a subsequent audited PR.
+
+The separate GitHub Turso maintenance workflow stays available for future
+explicit migrations but its bad secret is irrelevant to this Compute
+startup path. Do not reset the database, rotate an existing working
+Compute secret, or create another database.
