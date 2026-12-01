@@ -20,7 +20,8 @@ class TursoGateTests(unittest.TestCase):
                          "initialize")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize-empty " + SHA))[0], "initialize-empty")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-catalog " + SHA + " backup-confirmed"))[0], "migrate-catalog")
-        for body in ["/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-ordering " + SHA + " backup-confirmed"))[0], "migrate-ordering")
+        for body in ["/turso migrate-ordering " + SHA, "/turso migrate-ordering " + HEAD + " backup-confirmed","/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
                      "/turso inspect", "/turso initialize " + SHA,
                      "/turso initialize-empty " + HEAD, "/turso initialize-empty " + SHA + " extra",
                      "/turso initialize " + HEAD + " backup-confirmed",

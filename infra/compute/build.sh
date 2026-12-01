@@ -22,9 +22,11 @@ cp ../../backend/prisma/migrations/20261130000000_initial/migration.sql \
   dist/prisma/migrations/20261130000000_initial/
 mkdir -p dist/prisma/migrations/20261201000000_catalog_account
 cp ../../backend/prisma/migrations/20261201000000_catalog_account/migration.sql dist/prisma/migrations/20261201000000_catalog_account/
+mkdir -p dist/prisma/migrations/20261201010000_ordering
+cp ../../backend/prisma/migrations/20261201010000_ordering/migration.sql dist/prisma/migrations/20261201010000_ordering/
 node --input-type=module -e 'import("./dist/scripts/turso-production.mjs").then(m => {
   const p = m.reviewedPlan();
-  if (p.schema.filter(x => x.type === "table").length !== 11 || m.catalogPlan().schema.length !== 7)
+  if (p.schema.filter(x => x.type === "table").length !== 11 || m.catalogPlan().schema.length !== 7 || m.orderingPlan().schema.length !== 2)
     throw new Error("Unexpected bundled schema");
 })'
 # The Prisma client has dynamic imports of generated code. Ship it explicitly.

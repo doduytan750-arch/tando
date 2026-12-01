@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient } from "@prisma/client";
+import { orderingRoutes } from "./ordering-routes";
 import { catalogRoutes } from "./catalog-routes";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, publicAccount, requireRole } from "./accounts";
@@ -41,10 +42,14 @@ function coordinates(body: Record<string, unknown>) {
 
 export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
   const catalog = catalogRoutes(db, neon);
+  const ordering = orderingRoutes(db, neon);
   return async (req: IncomingMessage, res: ServerResponse, send: Send): Promise<boolean> => {
     const route = req.url?.split("?")[0] ?? "";
     if (route.startsWith("/api/v1/catalog/") || route.startsWith("/api/v1/admin/catalog/"))
       return catalog(req,res,send);
+    if (route === "/api/v1/me/cart" || route.startsWith("/api/v1/me/cart/") ||
+        route === "/api/v1/me/orders" || route.startsWith("/api/v1/me/orders/"))
+      return ordering(req,res,send);
     const auth = route.startsWith("/api/v1/auth/") ? route.slice("/api/v1/auth/".length) : "";
     const addressId = /^\/api\/v1\/me\/addresses\/([A-Za-z0-9_-]{1,100})$/.exec(route)?.[1];
     const isMe = ["/api/v1/me", "/api/v1/me/profile", "/api/v1/me/addresses", "/api/v1/me/invoice", "/api/v1/me/address-locations"].includes(route) || !!addressId;

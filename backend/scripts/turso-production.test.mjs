@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { orderingPlan, migrateOrdering, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -359,4 +359,20 @@ test("catalog migration is additive, requires verified grant, preserves data and
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201000000_catalog_account'");
   assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
   await assert.rejects(migrateCatalog(db,plan),/exact initialized schema/);
+}));
+
+test("ordering migration requires catalog receipt, preserves existing data and rejects tampering", async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await assert.rejects(migrateOrdering(db,plan),/verified catalog/);
+  await migrateCatalog(db,plan);
+  assert.equal(orderingPlan().schema.length,2);
+  assert.equal((await migrateOrdering(db,plan)).ordering,true);
+  assert.equal((await migrateOrdering(db,plan)).ordering,true);
+  assert.equal((await inspect(db,plan)).catalog,true);
+  assert.equal(Number((await db.execute("SELECT count(*) AS n FROM users WHERE role='ADMIN'")).rows[0].n),1);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201010000_ordering'");
+  assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
+  await assert.rejects(migrateOrdering(db,plan));
 }));

@@ -10,7 +10,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin, *, catalog=False):
+def verify(origin, *, catalog=False, ordering=False):
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
@@ -29,6 +29,11 @@ def verify(origin, *, catalog=False):
             ("/api/v1/admin/catalog/groups", 401, {"error": "unauthorized"}),
             ("/api/v1/me/invoice", 401, {"error": "unauthorized"}),
             ("/api/v1/me/address-locations", 401, {"error": "unauthorized"}),
+        ])
+    if ordering:
+        checks.extend([
+            ("/api/v1/me/cart", 401, {"error": "unauthorized"}),
+            ("/api/v1/me/orders", 401, {"error": "unauthorized"}),
         ])
     for path, status, expected in checks:
         ok = False
@@ -52,5 +57,6 @@ def verify(origin, *, catalog=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--catalog", action="store_true")
+    parser.add_argument("--ordering", action="store_true")
     args = parser.parse_args()
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog)
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering)

@@ -28,6 +28,10 @@ def authorize(env, event):
         mode = "migrate-catalog"
         args = gate.event_authorization(env, event, command="/turso migrate-catalog",
                                         require_sha=True, suffix=" backup-confirmed")
+    elif body == "/turso migrate-ordering " + sha + " backup-confirmed":
+        mode = "migrate-ordering"
+        args = gate.event_authorization(env, event, command="/turso migrate-ordering",
+                                        require_sha=True, suffix=" backup-confirmed")
     else:
         raise RuntimeError("exact Turso command and current main SHA required")
     return mode, args
