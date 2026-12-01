@@ -8,7 +8,8 @@ export const TARGET = "https://tan-do-tando.aws-ap-southeast-1.turso.io";
 const MIGRATION = "20261130000000_initial";
 const BLOB = "cf28df4891f6d1b31ea0a404eadd49f0cc522d0f";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
-const SCHEMA = "SELECT type, name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
+const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
+const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
 const normalize = s => s.trim().replace(/\s+/g, " ").replace(/;$/, "");
 class Refusal extends Error {}
 
@@ -39,7 +40,12 @@ function exactSchema(rows, plan) {
 
 export async function inspect(client, plan = reviewedPlan()) {
   const { rows } = await client.execute(SCHEMA);
-  if (rows.length === 0) return { state: "EMPTY", objects: 0 };
+  if (rows.length === 0) {
+    const all = await client.execute(ALL_OBJECTS);
+    return all.rows.length === 1 && Number(all.rows[0].n) === 0
+      ? { state: "EMPTY", objects: 0 }
+      : { state: "NONEMPTY_OR_DIFFERENT", objects: Number(all.rows[0]?.n ?? 1) };
+  }
   if (!exactSchema(rows, plan)) return { state: "NONEMPTY_OR_DIFFERENT", objects: rows.length };
   const receipt = await client.execute({
     sql: 'SELECT migration, sha256 FROM "tando_schema_migrations"',
@@ -55,11 +61,12 @@ export async function initialize(client, plan = reviewedPlan()) {
   const tx = await client.transaction("write");
   let committed = false;
   try {
-    const before = await tx.execute(SCHEMA);
-    if (before.rows.length !== 0) throw new Refusal("Refused: production schema is not empty. Run inspect.");
-    // The owner must already have exported the exact database. The snapshot
-    // is empty; no customer data or backup bytes enter GitHub logs/artifacts.
-    console.log("Preflight PASS: zero non-internal schema objects under write lock.");
+    const before = await tx.execute(ALL_OBJECTS);
+    if (before.rows.length !== 1 || Number(before.rows[0].n) !== 0)
+      throw new Refusal("Refused: production schema is not empty. Run inspect.");
+    // An entirely empty sqlite_master proves there is no existing table or
+    // index data to export. This is not a claim of a physical provider backup.
+    console.log("Preflight PASS: zero schema objects (including internal tables) under write lock. Logical recovery baseline: empty database.");
     const results = await tx.batch([
       ...plan.steps, marker,
       {sql: 'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',
@@ -84,9 +91,77 @@ export async function initialize(client, plan = reviewedPlan()) {
   return result;
 }
 
+// Extract only fixed diagnostic labels/status numbers, never server message
+// text, authorization headers, URLs from errors, response bodies, or tokens.
+export function safeDiagnostic(error) {
+  const allowed = new Set(["AUTH_TOKEN_EXPIRED", "AUTHORIZATION_FAILED", "SQLITE_AUTH",
+    "SQLITE_BUSY", "SQLITE_ERROR", "SERVER_ERROR", "HTTP_ERROR", "TRANSACTION_CLOSED",
+    "FETCH_ERROR", "SQLITE_CONSTRAINT", "SQLITE_READONLY", "ENOTFOUND", "ECONNREFUSED",
+    "ETIMEDOUT", "ECONNRESET", "UND_ERR_CONNECT_TIMEOUT", "CERT_HAS_EXPIRED",
+    "ERR_TLS_CERT_ALTNAME_INVALID"]);
+  const labels = new Set();
+  const seen = new Set();
+  for (let e = error; e && typeof e === "object" && !seen.has(e) && seen.size < 8; e = e.cause) {
+    seen.add(e);
+    if (allowed.has(e.code)) labels.add(e.code);
+    const match = typeof e.message === "string" &&
+      /\b(?:Server returned HTTP status|HTTP status code|HTTP status)\s+([1-5]\d{2})\b/i.exec(e.message);
+    if (match) labels.add("HTTP_" + match[1]);
+    for (const n of [e.status, e.statusCode])
+      if (Number.isInteger(n) && n >= 100 && n <= 599) labels.add("HTTP_" + n);
+    if (e.name === "TimeoutError" || e.name === "AbortError") labels.add("TIMEOUT");
+  }
+  return [...labels].join(", ") || "UNCLASSIFIED";
+}
+
+export async function probeHttp(token, request = fetch) {
+  // Read-only protocol probe on the exact approved host. Redirects are
+  // refused, so the database bearer credential cannot leave this origin.
+  try {
+    const response = await request(TARGET + "/v2/pipeline", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ requests: [
+        { type: "execute", stmt: { sql: "SELECT 1 AS probe" } },
+        { type: "close" },
+      ] }),
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return "HTTP_" + response.status;
+    }
+    const value = await response.json();
+    const result = value?.results?.[0];
+    const cell = result?.response?.result?.rows?.[0]?.[0];
+    if (result?.type === "ok" && result.response?.type === "execute" &&
+        cell?.type === "integer" && cell.value === "1") return "HTTP_SELECT_1_OK";
+    const code = result?.error?.code;
+    const allowed = new Set(["SQLITE_AUTH", "SQLITE_ERROR", "SQLITE_READONLY", "SQLITE_BUSY",
+      "AUTHORIZATION_FAILED", "SERVER_ERROR", "DATABASE_NOT_FOUND", "AUTH_TOKEN_EXPIRED"]);
+    return allowed.has(code) ? "HTTP_SQL_" + code : "HTTP_UNEXPECTED_PROTOCOL_RESULT";
+  } catch (error) { return safeDiagnostic(error); }
+}
+
+export async function runMaintenance(client, mode, plan = reviewedPlan()) {
+  // A single owner command can finish first-time initialization or stop
+  // cleanly on an already-initialized database; no repeated DDL on retry.
+  const connectivity = await client.execute("SELECT 1 AS probe");
+  if (connectivity.rows.length !== 1 || Number(connectivity.rows[0].probe) !== 1)
+    throw new Refusal("Unexpected connection probe result.");
+  console.log("Turso SELECT 1 PASS");
+  const before = await inspect(client, plan);
+  console.log("Turso preflight state: " + before.state + "; schema objects: " + before.objects);
+  if (!["EMPTY", "INITIALIZED"].includes(before.state))
+    throw new Refusal("Unexpected schema. No automatic repair.");
+  if (mode === "inspect" || before.state === "INITIALIZED") return before;
+  return initialize(client, plan);
+}
+
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const token = process.env.TURSO_MIGRATION_TOKEN?.trim();
   if (!token) throw new Refusal("TURSO_MIGRATION_TOKEN secret is missing.");
@@ -94,21 +169,22 @@ async function main() {
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
   const client = createClient({ url: TARGET, authToken: token });
   try {
-    const result = mode === "inspect" ? await inspect(client, plan) : await initialize(client, plan);
+    const result = await runMaintenance(client, mode, plan);
     console.log("Turso state: " + result.state + "; schema objects: " + result.objects);
-    if (!["EMPTY", "INITIALIZED"].includes(result.state)) throw new Refusal("Unexpected schema. No automatic repair.");
+  } catch (error) {
+    if (!(error instanceof Refusal)) {
+      console.error("Turso SDK diagnostic: " + safeDiagnostic(error));
+      console.error("Turso read-only HTTP diagnostic: " + await probeHttp(token));
+    }
+    throw error;
   } finally { client.close(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
     // Never print upstream messages, request headers, credentials, or row values.
-    const known = new Set(["AUTH_TOKEN_EXPIRED", "AUTHORIZATION_FAILED", "SQLITE_AUTH",
-      "SQLITE_BUSY", "SQLITE_ERROR", "SERVER_ERROR", "HTTP_ERROR", "TRANSACTION_CLOSED",
-      "FETCH_ERROR", "SQLITE_CONSTRAINT", "SQLITE_READONLY"]);
-    const safeCode = known.has(error?.code) ? " (" + error.code + ")" : "";
     console.error(error instanceof Refusal ? error.message :
-      "Turso operation failed" + safeCode + ". Inspect database state before any retry.");
+      "Turso operation failed (" + safeDiagnostic(error) + "). Inspect database state before any retry.");
     process.exitCode = 1;
   });
 }

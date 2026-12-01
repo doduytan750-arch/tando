@@ -17,12 +17,15 @@ def authorize(env, event):
     if body == "/turso inspect " + sha:
         mode = "inspect"
         args = gate.event_authorization(env, event, command="/turso inspect", require_sha=True)
+    elif body == "/turso initialize-empty " + sha:
+        mode = "initialize-empty"
+        args = gate.event_authorization(env, event, command="/turso initialize-empty", require_sha=True)
     elif body == "/turso initialize " + sha + " backup-confirmed":
         mode = "initialize"
         args = gate.event_authorization(env, event, command="/turso initialize",
                                         require_sha=True, suffix=" backup-confirmed")
     else:
-        raise RuntimeError("exact Turso command, main SHA and backup attestation required")
+        raise RuntimeError("exact Turso command and current main SHA required")
     return mode, args
 
 if __name__ == "__main__":

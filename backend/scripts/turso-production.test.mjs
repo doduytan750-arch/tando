@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { initialize, inspect, reviewedPlan, TARGET } from "./turso-production.mjs";
+import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -50,3 +50,40 @@ test("inspect refuses a changed schema or receipt", async () => local(async db =
   await db.execute("ALTER TABLE users ADD COLUMN extra TEXT");
   assert.equal((await inspect(db)).state, "NONEMPTY_OR_DIFFERENT");
 }));
+
+test("an internal sqlite_sequence alone is not a fresh empty database", async () => local(async db => {
+  await db.execute("CREATE TABLE previous (id INTEGER PRIMARY KEY AUTOINCREMENT)");
+  await db.execute("INSERT INTO previous DEFAULT VALUES");
+  await db.execute("DROP TABLE previous");
+  assert.equal((await inspect(db)).state, "NONEMPTY_OR_DIFFERENT");
+  await assert.rejects(initialize(db), /schema is not empty/);
+}));
+
+test("one-shot owner initialization is safe to repeat after a confirmed commit", async () => local(async db => {
+  assert.equal((await runMaintenance(db, "initialize-empty")).state, "INITIALIZED");
+  assert.equal((await runMaintenance(db, "initialize-empty")).state, "INITIALIZED");
+}));
+
+test("diagnostics reveal only approved status labels, not arbitrary upstream strings", () => {
+  const secret = "do-not-log-this-secret";
+  const err = Object.assign(new Error("SERVER_ERROR: Server returned HTTP status 401: " + secret), {
+    code: "SERVER_ERROR", cause: {code:"ENOTFOUND", message: secret}
+  });
+  assert.equal(safeDiagnostic(err), "SERVER_ERROR, HTTP_401, ENOTFOUND");
+  assert.equal(safeDiagnostic({code:secret,message:secret}), "UNCLASSIFIED");
+});
+
+test("HTTP probe is read-only, fixed-origin and suppresses credentials and response bodies", async () => {
+  const token = "synthetic-token";
+  const status = await probeHttp(token, async (url, options) => {
+    assert.equal(url, TARGET + "/v2/pipeline");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+    assert.equal(JSON.parse(options.body).requests[0].stmt.sql, "SELECT 1 AS probe");
+    return new Response("never print this body", {status:401});
+  });
+  assert.equal(status, "HTTP_401");
+  assert.equal(await probeHttp(token, async () => Response.json({results:[{
+    type:"ok",response:{type:"execute",result:{rows:[[{type:"integer",value:"1"}]]}}
+  }]})), "HTTP_SELECT_1_OK");
+});
