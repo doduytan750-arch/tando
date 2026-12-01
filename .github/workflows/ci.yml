@@ -149,7 +149,15 @@ jobs:
           node-version: '22'
       - name: Worker release guards and OIDC tests (no production access)
         run: node --test infra/apk-release/*.test.mjs
-      - name: Release runner syntax and unit tests
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Android SDK for real signing regression
+        run: sdkmanager 'build-tools;36.0.0' 'platforms;android-36'
+      - name: Release runner syntax, unit tests and real APK signing
+        env:
+          TANDO_TEST_ANDROID_SIGNING: '1'
         run: |
           python3 -m py_compile apps/mobile/scripts/apk_release.py
           python3 -m unittest discover -s apps/mobile/scripts -p 'test_*.py'
