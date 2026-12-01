@@ -12,6 +12,7 @@ export default compute({
     tursoToken: secretString(),
     neonAuthUrl: field(type("string")),
     authOrigin: field(type("string")),
+    initialAdminGrant: secretString(),
   }),
   build: node({
     module: import.meta.url,
