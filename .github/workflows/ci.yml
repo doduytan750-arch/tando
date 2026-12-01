@@ -126,6 +126,18 @@ jobs:
           minimum_sdk="$(sed -n "s/^sdkVersion:'\([0-9][0-9]*\)'$/\1/p" <<< "$badging")"
           [[ "$minimum_sdk" =~ ^[0-9]+$ ]]
           test "$minimum_sdk" -ge 23
+      - name: Build isolated offline QA APK (no production signing or network)
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: bash scripts/build_offline_qa.sh "$FLAVOR"
+      - name: Save installable offline QA APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tando-${{ matrix.flavor }}-offline-qa
+          path: apps/mobile/build/offline-qa/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   release-infra:
     runs-on: ubuntu-latest
     timeout-minutes: 10

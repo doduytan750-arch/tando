@@ -8,11 +8,12 @@ enum AppChannel { admin, customer }
 
 class TandoApp extends StatelessWidget {
   const TandoApp({super.key, required this.channel, this.authApi, this.sessionStore,
-    this.updatesEnabled});
+    this.updatesEnabled, this.appBuilder});
   final AppChannel channel;
   final AuthApi? authApi;
   final SessionStore? sessionStore;
   final bool? updatesEnabled;
+  final TransitionBuilder? appBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -20,6 +21,7 @@ class TandoApp extends StatelessWidget {
     return MaterialApp(
       title: admin ? 'Tân Đô Sales' : 'Tân Đô Order',
       debugShowCheckedModeBanner: false,
+      builder: appBuilder,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: admin ? const Color(0xFF17549C) : const Color(0xFF18764C),
