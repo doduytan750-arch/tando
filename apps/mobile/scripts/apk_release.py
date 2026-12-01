@@ -246,6 +246,10 @@ def verify_production():
     require(type(result.get("bootstrapEnabled")) is bool and type(result.get("publishEnabled")) is bool
             and type(result.get("gatesValid")) is bool,
             "invalid Worker gate response")
+    publish_channels = result.get("publishChannels")
+    require(isinstance(publish_channels,dict) and set(publish_channels) == set(PACKAGES)
+            and all(type(v) is bool for v in publish_channels.values()),
+            "invalid Worker channel publish scope")
     source = result.get("oidcKeySource")
     require(source in ("live","snapshot"), "invalid OIDC key source response")
     print("OIDC verified; wrap keys valid and distinct; key source=" + source)
@@ -254,6 +258,8 @@ def verify_production():
           + " gates_valid=" + str(result["gatesValid"]).lower())
     print("Signing initialized: admin=" + str(initialized["admin"]).lower()
           + " customer=" + str(initialized["customer"]).lower())
+    print("Publish scope: admin=" + str(publish_channels["admin"]).lower()
+          + " customer=" + str(publish_channels["customer"]).lower())
     return result
 
 def main():
@@ -278,7 +284,9 @@ def main():
         require(status["bootstrapEnabled"] and not status["publishEnabled"], "Worker bootstrap gate disabled or publish enabled")
         require(not status["signingInitialized"][ch], "signing already initialized; do not regenerate")
     else:
-        require(status["publishEnabled"] and not status["bootstrapEnabled"] and status["signingInitialized"][ch], "Worker publish gate or signing not ready")
+        require(status["publishEnabled"] and not status["bootstrapEnabled"] and
+                status["publishChannels"][ch] and status["signingInitialized"][ch],
+                "Worker publish gate, channel scope or signing not ready")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
         directory=pathlib.Path(tmp)

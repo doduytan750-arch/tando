@@ -186,3 +186,20 @@ class ReleaseTests(unittest.TestCase):
                     release.main()
                 bootstrap.assert_not_called()
                 publish.assert_not_called()
+
+
+class TestScopedFirstCustomerRelease(unittest.TestCase):
+    def test_admin_publish_blocked_before_build_when_customer_scope_only(self):
+        env = {"CHANNEL":"admin","OPERATION":"publish","GITHUB_REF":"refs/heads/main",
+               "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REPOSITORY":"doduytan750-arch/tando",
+               "GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1","CONFIRM":"PUBLISH-admin",
+               "PUBLISH_ENABLED":"true","BOOTSTRAP_ENABLED":"false"}
+        result = {"gatesValid": True, "bootstrapEnabled": False, "publishEnabled": True,
+                  "publishChannels":{"admin":False,"customer":True},
+                  "signingInitialized":{"admin":True,"customer":True}}
+        with patch.dict(os.environ,env,clear=True), patch.object(release,"origin"), \
+                patch.object(release,"verify_production",return_value=result), \
+                patch.object(release,"publish") as publishing:
+            with self.assertRaisesRegex(RuntimeError,"channel scope"):
+                release.main()
+            publishing.assert_not_called()

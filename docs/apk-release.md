@@ -29,10 +29,17 @@ Production configuration:
   cryptographically random 32-byte lowercase hex. Keep separate secure offline
   backups, never write values in repo, CI output, chat or deployment manifests.
   Do not rotate without a tested re-encryption and recovery procedure.
-- Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=true`
-  for the explicitly owner-authorized initial Customer release. The actual live
-  binding must be checked after deploying the reviewed Worker; GitHub-only
-  variables do not change Cloudflare Worker bindings.
+- Worker text bindings `SIGNING_BOOTSTRAP_ENABLED=false`, `PUBLISH_ENABLED=true`,
+  **`ADMIN_PUBLISH_ENABLED=false`** for the explicitly owner-authorized
+  initial Customer release. The Worker requires the separate Admin gate to be
+  exactly `true` before *any* Admin APK readback, staging or promotion;
+  absent/invalid values deny Admin. Customer publishing remains permitted
+  through the approved global gate. The authenticated preflight exposes
+  `publishChannels: {admin:false, customer:true}`, and the GitHub runner
+  refuses an Admin publish before compiling an APK. Enabling Admin in LOT 09
+  requires a separate reviewed Cloudflare configuration change; **do not**
+  set `ADMIN_PUBLISH_ENABLED=true` in this Customer-only release.
+  GitHub-only variables do not change Cloudflare Worker bindings.
 - GitHub environment `apk-production`: REQUIRED, exact single custom deployment
   branch policy `main` (branch, not tag). Per owner decision, independent deployment
   reviewer is optional; trusted repository collaborators with write/admin access may
@@ -50,12 +57,14 @@ Production configuration:
   Removing required deployment reviewers removes a separate human approval layer:
   grant write access only to trusted release operators. The owner has explicitly
   authorized an initial signed Customer APK for email-OTP testing. Keep both
-  bootstrap gates false. Further Admin/product rollout remains gated by LOT 09.
+  bootstrap gates false and the independent `ADMIN_PUBLISH_ENABLED=false` Worker
+  gate. Further Admin/product rollout remains gated by LOT 09.
 - Environment variables (not secrets): `TANDO_APK_RELEASE_URL` =
   https://tando-apk-release.<account-subdomain>.workers.dev; 
   `TANDO_APK_BOOTSTRAP_ENABLED=false`, `TANDO_APK_PUBLISH_ENABLED=true`.
   These were verified in the GitHub production environment; the Worker still
-  needs the matching reviewed `PUBLISH_ENABLED=true` deployment.
+  needs the matching reviewed `PUBLISH_ENABLED=true` and
+  `ADMIN_PUBLISH_ENABLED=false` deployment.
   The runner currently accepts only the production Worker hostname; custom domains
   require an explicit reviewed change.
 
@@ -136,8 +145,9 @@ creating keys or building APKs. A valid existing key must never be regenerated.
 For each channel, raise pubspec versionCode when publishing a subsequent version;
 verify notes/min supported code and native updater readiness. The owner specifically
 approved the initial Customer signed APK for OTP/device validation, not the complete
-Admin/product rollout. Both publish gates must be true for this authorized release,
-with both bootstrap gates explicitly false. Runner and Worker reject either mutation
+Admin/product rollout. Both global publish gates must be true for this authorized
+Customer release; the separate Worker Admin publish gate stays **false**.
+Both bootstrap gates must remain explicitly false. Runner and Worker reject either mutation
 mode if the other gate is not exactly false (including absent/invalid values).
 Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Workflow verifies
 main SHA and exact CI success, restores channel key, builds release flavor, verifies
@@ -191,8 +201,9 @@ History is private (including possible orphan manifests from failed CAS); public
 - After merge: verify exact main CI; provision bucket, Worker, env and secrets;
   smoke /health, both latest 404, anonymous internal 401, no direct bucket access.
 - Verify independent signing certs, backup and restore; never regenerate signed
-  keys. Bootstrap gates stay false, Worker/GitHub publish gates true only for the
-  owner-authorized first Customer release.
+  keys. Bootstrap gates stay false, Worker/GitHub global publish gates true
+  only for the owner-authorized first Customer release, and the extra Worker
+  `ADMIN_PUBLISH_ENABLED` gate remains **false** until a separate LOT 09 review.
 - First Customer signed APK publication is explicitly permitted to test OTP on a
   real Android device. Do not report that OTP delivery or LOT 08/09 signed
   upgrade/device QA for both channels is complete without actual evidence.
