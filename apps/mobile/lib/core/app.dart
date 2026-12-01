@@ -3,6 +3,7 @@ import 'account_panel.dart';
 import 'auth_api.dart';
 import 'auth_gate.dart';
 import 'brand_logo.dart';
+import 'catalog_panel.dart';
 import 'update_gate.dart';
 
 enum AppChannel { admin, customer }
@@ -81,10 +82,14 @@ class _FoundationShellState extends State<_FoundationShell> {
         : const [
             ('Trang chủ', Icons.home_outlined),
             ('Sản phẩm', Icons.storefront_outlined),
-            ('Đặt nhanh', Icons.shopping_cart_outlined),
             ('Đơn hàng', Icons.receipt_long_outlined),
             ('Tài khoản', Icons.person_outline),
           ];
+    final accountIndex = admin ? 4 : 3;
+    final productsIndex = admin ? 3 : 1;
+    void comingSoon(String message) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    }
     return Scaffold(
       appBar: AppBar(
         leading: Padding(
@@ -93,13 +98,17 @@ class _FoundationShellState extends State<_FoundationShell> {
         ),
         title: Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
         actions: [
-          if (widget.checkUpdate != null)
-            IconButton(
-              tooltip: 'Kiểm tra cập nhật',
-              icon: const Icon(Icons.system_update_outlined),
-              onPressed: widget.checkUpdate,
-            ),
-          IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
+          if (admin) ...[
+            if (widget.checkUpdate != null)
+              IconButton(tooltip: 'Kiểm tra cập nhật', icon: const Icon(Icons.system_update_outlined),
+                onPressed: widget.checkUpdate),
+            IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
+          ] else ...[
+            IconButton(tooltip: 'Thông báo', icon: const Icon(Icons.notifications_none),
+              onPressed: () => comingSoon('Thông báo sẽ có ở phần tiếp nhận và xử lý đơn.')),
+            IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
+              onPressed: () => comingSoon('Giỏ hàng và gửi đơn sẽ được triển khai ở LOT 05.')),
+          ],
         ],
       ),
       body: Column(
@@ -107,7 +116,7 @@ class _FoundationShellState extends State<_FoundationShell> {
           if (widget.updatePanel != null)
             Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
           Expanded(
-            child: selected == 4
+            child: selected == accountIndex
                 ? (admin
                     ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                         Text(widget.account.email),
@@ -115,7 +124,11 @@ class _FoundationShellState extends State<_FoundationShell> {
                         OutlinedButton(onPressed: widget.logout, child: const Text('Đăng xuất')),
                       ]))
                     : AccountPanel(account: widget.account, token: widget.token,
-                        api: widget.api, logout: widget.logout, sessionError: widget.sessionError))
+                        api: widget.api, logout: widget.logout, sessionError: widget.sessionError,
+                        checkUpdate: widget.checkUpdate))
+                : selected == productsIndex
+                ? CatalogPanel(admin: admin, api: widget.api, token: widget.token,
+                    sessionError: widget.sessionError)
                 : Center(child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Column(
@@ -128,6 +141,10 @@ class _FoundationShellState extends State<_FoundationShell> {
                         const Text(
                           'Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
                           textAlign: TextAlign.center,
+                        ),
+                        if (!admin && selected == 0) FilledButton(
+                          onPressed: () => setState(() => selected = productsIndex),
+                          child: const Text('Xem sản phẩm'),
                         ),
                       ],
                     ),

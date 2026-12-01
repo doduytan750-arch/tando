@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -339,4 +339,24 @@ test("startup refuses an empty database without creating a schema or starting AP
   assert.equal(started,false);
   assert.equal(closed,true);
   assert.deepEqual(await inspect(db,grantPlan()),{state:"EMPTY",objects:0});
+}));
+
+
+test("catalog migration is additive, requires verified grant, preserves data and is repeatable", async()=>local(async db=>{
+  const plan=grantPlan();
+  assert.equal(catalogPlan().schema.filter(x=>x.type==="table").length,4);
+  await initialize(db,plan);
+  await assert.rejects(migrateCatalog(db,plan),/administrator receipt/);
+  await grantInitialAdmin(db,grantRaw,plan);
+  await db.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g','Synthetic group',CURRENT_TIMESTAMP)");
+  await db.execute("INSERT INTO products (id,groupId,sku,name,unit,priceVnd,updatedAt) VALUES ('p','g','SKU','Synthetic product','Chai',100,CURRENT_TIMESTAMP)");
+  const before=await db.execute("SELECT * FROM products");
+  assert.equal((await migrateCatalog(db,plan)).catalog,true);
+  assert.equal((await migrateCatalog(db,plan)).catalog,true);
+  assert.deepEqual((await db.execute("SELECT * FROM products")).rows,before.rows);
+  await assert.rejects(db.execute("INSERT INTO product_variants (id,productId,sku,value1,priceVnd) VALUES ('v','p','VAR','A',1.5)"));
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"ALREADY_GRANTED");
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201000000_catalog_account'");
+  assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
+  await assert.rejects(migrateCatalog(db,plan),/exact initialized schema/);
 }));

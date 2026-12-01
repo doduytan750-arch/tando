@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
+import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
 
 class FakeStore implements SessionStore {
@@ -49,6 +50,18 @@ class FakeApi implements AuthApi {
       expect(token, 'test.signed');
       return const AuthReply({'profile': {'name': 'Khách thử', 'storeName': 'Cửa hàng thử', 'phone': '000'}});
     }
+    if (path.endsWith('/invoice')) {
+      return const AuthReply({'invoice': null});
+    }
+    if (path.endsWith('/address-locations')) {
+      return const AuthReply({'locations': []});
+    }
+    if (path.endsWith('/catalog/groups')) {
+      return const AuthReply({'groups': []});
+    }
+    if (path.endsWith('/catalog/products/search')) {
+      return const AuthReply({'products': [], 'nextOffset': null});
+    }
     if (path.endsWith('/addresses')) {
       expect(token, 'test.signed');
       return const AuthReply({'addresses': []});
@@ -66,6 +79,22 @@ Future<void> open(WidgetTester tester, AppChannel channel, FakeApi api, FakeStor
 Future<void> tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> logoutCustomer(WidgetTester tester) async {
+  await tap(tester, find.text('Tài khoản'));
+  final account = find.byType(AccountPanel);
+  final scrollable = find.descendant(of: account, matching: find.byType(Scrollable)).first;
+  final logout = find.descendant(of: account, matching: find.widgetWithText(ListTile, 'Đăng xuất'));
+  await tester.scrollUntilVisible(logout, 200, scrollable: scrollable);
+  // scrollUntilVisible can leave a newly laid-out tile at the viewport edge.
+  // Settle the scroll before hit-testing, then center it as far as possible.
+  await tester.pumpAndSettle();
+  await Scrollable.ensureVisible(tester.element(logout), alignment: 0.5);
+  await tester.pumpAndSettle();
+  expect(logout.hitTestable(), findsOneWidget);
+  await tester.tap(logout.hitTestable());
   await tester.pumpAndSettle();
 }
 
@@ -110,13 +139,19 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     await login(tester);
     expect(store.token, 'test.signed');
-    expect(find.text('Đặt nhanh'), findsOneWidget);
+    expect(find.text('Đặt nhanh'), findsNothing);
     expect(find.text('Khách hàng'), findsNothing);
-    await tap(tester, find.text('Đặt nhanh'));
-    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
+    expect(find.byTooltip('Thông báo'), findsOneWidget);
+    expect(find.byTooltip('Giỏ hàng'), findsOneWidget);
+    await tap(tester, find.text('Sản phẩm'));
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+    expect(api.calls, contains('POST /api/v1/catalog/products/search'));
     await tap(tester, find.text('Tài khoản'));
     expect(find.text('Hồ sơ khách hàng'), findsOneWidget);
     expect(api.calls, contains('GET /api/v1/me/addresses'));
+    expect(api.calls, contains('GET /api/v1/me/invoice'));
+    expect(api.calls, contains('GET /api/v1/me/address-locations'));
+    expect(find.byTooltip('Đăng xuất'), findsNothing);
   });
 
   testWidgets('admin requires server admin role, restores valid session', (tester) async {
@@ -182,7 +217,8 @@ void main() {
     final api = FakeApi('CUSTOMER')..logoutFails = true;
     final store = FakeStore('test.signed');
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.byTooltip('Đăng xuất'));
+    await logoutCustomer(tester);
+    expect(api.calls, contains('POST /api/v1/auth/logout'));
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
@@ -192,7 +228,8 @@ void main() {
     final api = FakeApi('CUSTOMER');
     final store = FakeStore('test.signed')..clearFails = true;
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.byTooltip('Đăng xuất'));
+    await logoutCustomer(tester);
+    expect(api.calls, contains('POST /api/v1/auth/logout'));
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.text('Kiểm tra phiên đăng nhập'), findsOneWidget);
     store.clearFails = false;

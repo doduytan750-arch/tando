@@ -35,7 +35,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(NavigationBar), findsOneWidget);
       expect(find.textContaining('KIỂM THỬ OFFLINE'), findsOneWidget);
-      expect(find.text(channel == AppChannel.admin ? 'Khách hàng' : 'Đặt nhanh'), findsOneWidget);
+      expect(find.text(channel == AppChannel.admin ? 'Khách hàng' : 'Sản phẩm'), findsOneWidget);
     });
   }
 }

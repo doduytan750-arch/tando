@@ -1,37 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient } from "@prisma/client";
+import { catalogRoutes } from "./catalog-routes";
+import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, publicAccount, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, sessionToken, setClientSession } from "./neon-auth";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
-async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
-  if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    throw new ApiError(415, "json_required");
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const raw of req) {
-    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-    size += chunk.length;
-    if (size > 16384) throw new ApiError(413, "body_too_large");
-    chunks.push(chunk);
-  }
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    return value as Record<string, unknown>;
-  } catch { throw new ApiError(400, "invalid_json"); }
-}
-function keys(body: Record<string, unknown>, allowed: string[]) {
-  if (Object.keys(body).some(k => !allowed.includes(k))) throw new ApiError(400, "unknown_field");
-}
-function field(body: Record<string, unknown>, key: string, max: number, min = 1, trim = true): string {
-  const raw = body[key];
-  if (typeof raw !== "string") throw new ApiError(400, "invalid_field");
-  const value = trim ? raw.trim() : raw;
-  if (value.length < min || value.length > max) throw new ApiError(400, "invalid_field");
-  return value;
-}
 function email(body: Record<string, unknown>) {
   const value = field(body, "email", 254).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new ApiError(400, "invalid_email");
@@ -45,32 +19,42 @@ function otp(body: Record<string, unknown>) {
 function password(body: Record<string, unknown>, min = 8) {
   return field(body, "password", 128, min, false);
 }
-function optionalField(body: Record<string, unknown>, key: string, max: number) {
-  if (body[key] === undefined) return undefined;
-  if (body[key] === null) return null;
-  return field(body, key, max, 0) || null;
-}
 const authPaths = new Set(["signup", "login", "verify-email", "resend-verification", "forgot-password", "reset-password", "logout"]);
 const addressSelect = {id: true, label: true, recipient: true, phone: true, address: true, isDefault: true} as const;
 const profileSelect = {id: true, code: true, name: true, storeName: true, phone: true} as const;
 function addressFields(body: Record<string, unknown>) {
-  keys(body, ["label", "recipient", "phone", "address"]);
+  keys(body, ["label", "recipient", "phone", "address", "latitude", "longitude"]);
   return {label: field(body, "label", 80), recipient: field(body, "recipient", 120),
     phone: field(body, "phone", 32), address: field(body, "address", 500)};
 }
 
+function coordinates(body: Record<string, unknown>) {
+  const {latitude, longitude} = body;
+  if (latitude === undefined && longitude === undefined) return undefined;
+  if (latitude === null && longitude === null) return null;
+  if (typeof latitude !== "number" || typeof longitude !== "number" ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)
+    throw new ApiError(400, "invalid_coordinates");
+  return {latitude, longitude};
+}
+
 export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
+  const catalog = catalogRoutes(db, neon);
   return async (req: IncomingMessage, res: ServerResponse, send: Send): Promise<boolean> => {
     const route = req.url?.split("?")[0] ?? "";
+    if (route.startsWith("/api/v1/catalog/") || route.startsWith("/api/v1/admin/catalog/"))
+      return catalog(req,res,send);
     const auth = route.startsWith("/api/v1/auth/") ? route.slice("/api/v1/auth/".length) : "";
     const addressId = /^\/api\/v1\/me\/addresses\/([A-Za-z0-9_-]{1,100})$/.exec(route)?.[1];
-    const isMe = ["/api/v1/me", "/api/v1/me/profile", "/api/v1/me/addresses"].includes(route) || !!addressId;
+    const isMe = ["/api/v1/me", "/api/v1/me/profile", "/api/v1/me/addresses", "/api/v1/me/invoice", "/api/v1/me/address-locations"].includes(route) || !!addressId;
     const isAdmin = route === "/api/v1/admin/session";
     if (!authPaths.has(auth) && !isMe && !isAdmin) return false;
     checkOrigin(req, neon.config.origin);
     const method = req.method ?? "";
     const allowed = authPaths.has(auth) ? ["POST"] : addressId ? ["PUT", "DELETE"] :
       route === "/api/v1/me/profile" ? ["GET", "PATCH"] :
+      route === "/api/v1/me/invoice" ? ["GET", "PUT"] :
       route === "/api/v1/me/addresses" ? ["GET", "POST"] : ["GET"];
     if (!allowed.includes(method)) {
       res.setHeader("Allow", allowed.join(", "));
@@ -154,19 +138,72 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
         }, select: profileSelect});
         send(res, 200, {profile});
       }
+    } else if (route === "/api/v1/me/invoice") {
+      if (method === "GET") {
+        send(res, 200, {invoice: await db.customerInvoice.findUnique({where:{customerId:customer.id},
+          select:{legalName:true,taxCode:true,billingAddress:true,invoiceEmail:true}})});
+      } else {
+        const body = await json(req);
+        keys(body, ["legalName","taxCode","billingAddress","invoiceEmail"]);
+        const data = {legalName:optionalField(body,"legalName",200) ?? null,
+          taxCode:optionalField(body,"taxCode",32) ?? null,
+          billingAddress:optionalField(body,"billingAddress",500) ?? null,
+          invoiceEmail:optionalField(body,"invoiceEmail",254) ?? null};
+        if (data.invoiceEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.invoiceEmail))
+          throw new ApiError(400,"invalid_email");
+        await db.customerInvoice.upsert({where:{customerId:customer.id},create:{customerId:customer.id,...data},update:data});
+        send(res,200,{ok:true});
+      }
+    } else if (route === "/api/v1/me/address-locations") {
+      const locations = await db.addressLocation.findMany({where:{address:{customerId:customer.id}},
+        select:{addressId:true,latitude:true,longitude:true},take:100});
+      send(res,200,{locations});
     } else if (addressId) {
       const where = {id: addressId, customerId: customer.id};
-      const result = method === "DELETE" ? await db.customerAddress.deleteMany({where}) :
-        await db.customerAddress.updateMany({where, data: addressFields(await json(req))});
-      if (result.count !== 1) throw new ApiError(404, "not_found");
+      if (method === "DELETE") {
+        const result = await db.customerAddress.deleteMany({where});
+        if (result.count !== 1) throw new ApiError(404, "not_found");
+      } else {
+        const body = await json(req);
+        const data = addressFields(body);
+        const position = coordinates(body);
+        if (position === undefined) {
+          // Old installed clients remain compatible before migration.
+          // Never silently retain a stale pin after changing a textual address.
+          await db.$transaction(async tx=>{
+            const old = await tx.customerAddress.findFirst({where,select:{address:true}});
+            if (!old) throw new ApiError(404,"not_found");
+            const result = await tx.customerAddress.updateMany({where,data});
+            if (result.count !== 1) throw new ApiError(404,"not_found");
+            if (old.address !== data.address) {
+              const tables = await tx.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name='address_locations'`;
+              if (tables.length === 1) await tx.addressLocation.deleteMany({where:{addressId}});
+            }
+          });
+        } else {
+          await db.$transaction(async tx=>{
+            const result = await tx.customerAddress.updateMany({where,data});
+            if (result.count !== 1) throw new ApiError(404,"not_found");
+            if (position === null) await tx.addressLocation.deleteMany({where:{addressId}});
+            else await tx.addressLocation.upsert({where:{addressId},create:{addressId,...position},update:position});
+          });
+        }
+      }
       send(res, 200, {ok: true});
     } else if (method === "GET") {
       const addresses = await db.customerAddress.findMany({where: {customerId: customer.id}, select: addressSelect,
         orderBy: [{createdAt: "asc"}, {id: "asc"}], take: 100});
       send(res, 200, {addresses});
     } else {
-      const data = addressFields(await json(req));
-      const address = await db.customerAddress.create({data: {...data, customerId: customer.id}, select: addressSelect});
+      const body = await json(req);
+      const data = addressFields(body);
+      const position = coordinates(body);
+      const address = await db.$transaction(async tx=>{
+        if(await tx.customerAddress.count({where:{customerId:customer.id}})>=100)
+          throw new ApiError(400,"address_limit");
+        return tx.customerAddress.create({data: {...data, customerId: customer.id,
+          ...(position ? {location:{create:position}} : {})}, select: addressSelect});
+      });
       send(res, 201, {address});
     }
     return true;

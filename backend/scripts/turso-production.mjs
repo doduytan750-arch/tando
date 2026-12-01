@@ -11,6 +11,8 @@ const MIGRATION = "20261130000000_initial";
 const ADMIN_GRANT = "20261201_initial_admin_grant";
 const ADMIN_GRANT_FINGERPRINT = "a30be7637099f9005cfdd4c1b2697a46668016ed3c6793a05e5fa8ff1b05161d";
 const BLOB = "cf28df4891f6d1b31ea0a404eadd49f0cc522d0f";
+const CATALOG_MIGRATION = "20261201000000_catalog_account";
+const CATALOG_BLOB = "a253a6d9b315f20b3b196faf446c94f329e24789";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -36,6 +38,23 @@ export function reviewedPlan() {
   return { steps, schema, sha256: createHash("sha256").update(raw).digest("hex"), adminGrantFingerprint: ADMIN_GRANT_FINGERPRINT };
 }
 
+// The original migration remains byte-for-byte pinned. The only additional
+// allowed schema is the independently reviewed additive LOT 04A migration.
+export function catalogPlan() {
+  const raw = readFileSync(new URL("../prisma/migrations/20261201000000_catalog_account/migration.sql", import.meta.url));
+  const blob = createHash("sha1").update("blob " + raw.length + "\0").update(raw).digest("hex");
+  if (blob !== CATALOG_BLOB) throw new Refusal("Catalog migration does not match reviewed Git blob.");
+  const steps = raw.toString("utf8").replace(/^--[^\r\n]*$/gm, "").split(";").map(s=>s.trim()).filter(Boolean);
+  const schema = steps.map(sql => {
+    const match = /^CREATE (TABLE|(?:UNIQUE )?INDEX) "([A-Za-z0-9_]+)"\s/i.exec(sql);
+    if (!match) throw new Refusal("Unexpected catalog migration statement.");
+    return {type:match[1]==="TABLE"?"table":"index",name:match[2],sql:normalize(sql)};
+  });
+  if (schema.filter(x=>x.type==="table").length!==4 || schema.length!==7 ||
+      new Set(schema.map(x=>x.name)).size!==schema.length) throw new Refusal("Unexpected catalog object set.");
+  return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -50,17 +69,22 @@ export async function inspect(client, plan = reviewedPlan()) {
       ? { state: "EMPTY", objects: 0 }
       : { state: "NONEMPTY_OR_DIFFERENT", objects: Number(all.rows[0]?.n ?? 1) };
   }
-  if (!exactSchema(rows, plan)) return { state: "NONEMPTY_OR_DIFFERENT", objects: rows.length };
+  const extension = catalogPlan();
+  const hasCatalog = exactSchema(rows, {schema:[...plan.schema,...extension.schema]});
+  if (!hasCatalog && !exactSchema(rows, plan)) return { state: "NONEMPTY_OR_DIFFERENT", objects: rows.length };
   const receipt = await client.execute({
     sql: 'SELECT migration, sha256 FROM "tando_schema_migrations"',
     args: [],
   });
   const baseline = receipt.rows.find(row => row.migration === MIGRATION);
   const admin = receipt.rows.find(row => row.migration === ADMIN_GRANT);
+  const catalog = receipt.rows.find(row => row.migration === CATALOG_MIGRATION);
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === (admin ? 2 : 1) &&
-    (!admin || admin.sha256 === plan.adminGrantFingerprint);
-  return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length };
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) &&
+    (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
+    (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog);
+  return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
+    ...(hasCatalog && applied ? {catalog:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The
@@ -213,6 +237,39 @@ export async function initialize(client, plan = reviewedPlan()) {
   const result = await inspect(client, plan);
   if (result.state !== "INITIALIZED") throw new Refusal("Post-commit receipt not confirmed. Inspect before retrying.");
   return result;
+}
+
+// Explicit owner maintenance only; never execute on API startup. The new API
+// runtime accepts baseline and migrated schemas, so deploy it before applying.
+export async function migrateCatalog(client, plan = reviewedPlan()) {
+  const extension = catalogPlan();
+  const tx = await client.transaction("write");
+  let committed = false;
+  try {
+    const before = await inspect(tx, plan);
+    if (before.state !== "INITIALIZED") throw new Refusal("Catalog migration requires exact initialized schema.");
+    const receipt = await tx.execute({sql:'SELECT sha256 FROM "tando_schema_migrations" WHERE migration=?',args:[ADMIN_GRANT]});
+    if (receipt.rows.length!==1 || receipt.rows[0].sha256!==plan.adminGrantFingerprint)
+      throw new Refusal("Verified administrator receipt required before catalog migration.");
+    if (!before.catalog) {
+      await tx.batch([...extension.steps,
+        {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[CATALOG_MIGRATION,extension.sha256]}]);
+    }
+    const after = await inspect(tx, plan);
+    const fk = await tx.execute("PRAGMA foreign_key_check");
+    if (after.state!=="INITIALIZED" || after.catalog!==true || fk.rows.length!==0)
+      throw new Refusal("Catalog migration readback failed; no commit.");
+    await tx.commit();
+    committed = true;
+  } finally {
+    if (!committed) { try { await tx.rollback(); } catch {} }
+    tx.close();
+  }
+  const after = await inspect(client,plan);
+  if (after.state!=="INITIALIZED" || after.catalog!==true)
+    throw new Refusal("Catalog post-commit receipt not confirmed; inspect before retry.");
+  console.log("LOT 04A additive schema verified");
+  return after;
 }
 
 // The owner may have pasted a Turso CLI environment assignment or the JSON
@@ -398,13 +455,14 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   console.log("Turso preflight state: " + before.state + "; schema objects: " + before.objects);
   if (!["EMPTY", "INITIALIZED"].includes(before.state))
     throw new Refusal("Unexpected schema. No automatic repair.");
+  if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "inspect" || before.state === "INITIALIZED") return before;
   return initialize(client, plan);
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);

@@ -41,7 +41,8 @@ for path in Path("android/app/src").rglob("AndroidManifest.xml"):
     root = tree.getroot()
     for elem in list(root):
         if elem.tag.startswith("uses-permission") and elem.get(f"{{{ns}}}name") in {
-            "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES"
+            "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"
         }:
             root.remove(elem)
     tree.write(path, encoding="unicode")
@@ -69,7 +70,7 @@ badging="$("$aapt" dump badging "$apk")"
 grep -F "package: name='$package'" <<< "$badging"
 grep -F "application-label:'$label'" <<< "$badging"
 permissions="$("$aapt" dump permissions "$apk")"
-if grep -Eq 'android\.permission\.(INTERNET|REQUEST_INSTALL_PACKAGES)' <<< "$permissions"; then
+if grep -Eq 'android\.permission\.(INTERNET|REQUEST_INSTALL_PACKAGES|ACCESS_COARSE_LOCATION|ACCESS_FINE_LOCATION)' <<< "$permissions"; then
   echo "QA APK contains a forbidden permission" >&2
   exit 1
 fi
