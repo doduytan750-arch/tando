@@ -49,6 +49,18 @@ class FakeApi implements AuthApi {
       expect(token, 'test.signed');
       return const AuthReply({'profile': {'name': 'Khách thử', 'storeName': 'Cửa hàng thử', 'phone': '000'}});
     }
+    if (path.endsWith('/invoice')) {
+      return const AuthReply({'invoice': null});
+    }
+    if (path.endsWith('/address-locations')) {
+      return const AuthReply({'locations': []});
+    }
+    if (path.endsWith('/catalog/groups')) {
+      return const AuthReply({'groups': []});
+    }
+    if (path.endsWith('/catalog/products/search')) {
+      return const AuthReply({'products': [], 'nextOffset': null});
+    }
     if (path.endsWith('/addresses')) {
       expect(token, 'test.signed');
       return const AuthReply({'addresses': []});
@@ -110,13 +122,19 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     await login(tester);
     expect(store.token, 'test.signed');
-    expect(find.text('Đặt nhanh'), findsOneWidget);
+    expect(find.text('Đặt nhanh'), findsNothing);
     expect(find.text('Khách hàng'), findsNothing);
-    await tap(tester, find.text('Đặt nhanh'));
-    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
+    expect(find.byTooltip('Thông báo'), findsOneWidget);
+    expect(find.byTooltip('Giỏ hàng'), findsOneWidget);
+    await tap(tester, find.text('Sản phẩm'));
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+    expect(api.calls, contains('POST /api/v1/catalog/products/search'));
     await tap(tester, find.text('Tài khoản'));
     expect(find.text('Hồ sơ khách hàng'), findsOneWidget);
     expect(api.calls, contains('GET /api/v1/me/addresses'));
+    expect(api.calls, contains('GET /api/v1/me/invoice'));
+    expect(api.calls, contains('GET /api/v1/me/address-locations'));
+    expect(find.byTooltip('Đăng xuất'), findsNothing);
   });
 
   testWidgets('admin requires server admin role, restores valid session', (tester) async {
@@ -182,7 +200,9 @@ void main() {
     final api = FakeApi('CUSTOMER')..logoutFails = true;
     final store = FakeStore('test.signed');
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.byTooltip('Đăng xuất'));
+    await tap(tester, find.text('Tài khoản'));
+    await tester.scrollUntilVisible(find.text('Đăng xuất'), 300, scrollable: find.byType(Scrollable).first);
+    await tap(tester, find.text('Đăng xuất'));
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
@@ -192,7 +212,9 @@ void main() {
     final api = FakeApi('CUSTOMER');
     final store = FakeStore('test.signed')..clearFails = true;
     await open(tester, AppChannel.customer, api, store);
-    await tap(tester, find.byTooltip('Đăng xuất'));
+    await tap(tester, find.text('Tài khoản'));
+    await tester.scrollUntilVisible(find.text('Đăng xuất'), 300, scrollable: find.byType(Scrollable).first);
+    await tap(tester, find.text('Đăng xuất'));
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.text('Kiểm tra phiên đăng nhập'), findsOneWidget);
     store.clearFails = false;

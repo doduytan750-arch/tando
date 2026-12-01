@@ -15,7 +15,12 @@ class AuthFailure implements Exception {
     'wrong_role' || 'forbidden' => 'Tài khoản không có quyền sử dụng ứng dụng này.',
     'account_unavailable' || 'account_conflict' => 'Tài khoản không khả dụng. Liên hệ quản trị.',
     'try_later' => 'Thao tác quá nhiều. Hãy thử lại sau.',
-    'invalid_field' || 'invalid_email' || 'invalid_otp' => 'Kiểm tra lại thông tin nhập.',
+    'invalid_field' || 'invalid_email' || 'invalid_otp' || 'invalid_coordinates' ||
+      'invalid_sku' || 'invalid_group' || 'invalid_variants' => 'Kiểm tra lại thông tin nhập.',
+    'duplicate_sku' || 'duplicate_variant' => 'Mã SKU hoặc phân loại bị trùng.',
+    'sku_immutable' || 'variant_identity_immutable' || 'disable_variant_instead' =>
+      'Không đổi mã hoặc tên phân loại đã lưu. Hãy ngừng bán và tạo phân loại mới.',
+    'not_found' => 'Không tìm thấy dữ liệu hoặc sản phẩm đã ngừng bán.',
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
     _ => 'Không thể kết nối hoặc xử lý yêu cầu. Hãy thử lại.',
   };

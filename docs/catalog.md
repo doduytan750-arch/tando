@@ -29,6 +29,10 @@ schema and foreign keys, and verifies again after commit. No reset, no arbitrary
 Do not roll back to an old runtime that rejects the extension; recover with forward fixes.
 Do not deploy customer APK using new endpoints until migration and live smoke succeed.
 
-Remaining LOT 04: Admin and Customer catalog UI, image upload and serving through a separate
-private R2 image bucket with authenticated Admin write, product details popups; no cart checkout
-until LOT 05. No real customer data or live writes in CI. This PR does not publish APKs.
+Android: Admin catalog editor and Customer list/detail popup; account invoice fields, multiple
+addresses and explicit one-shot foreground GPS stored only when saving an address. Customer top
+actions reserve notification/cart, update and logout are in Account, no separate quick-order tab.
+No actual cart, order or notification behavior is claimed. APK version is unchanged until the
+complete LOT 04 image integration and production database rollout pass. Remaining: private R2
+product/variant image upload and display, actual device GPS permission and denied-permission UAT.
+No real customer data or live writes in CI. This PR does not publish APKs.

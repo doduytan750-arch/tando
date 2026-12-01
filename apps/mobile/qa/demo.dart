@@ -32,6 +32,7 @@ class OfflineApi implements AuthApi {
     'storeName': 'Cửa hàng mẫu Tân Đô',
     'phone': '0000000000',
   };
+  Map<String, dynamic>? _invoice;
   final List<Map<String, dynamic>> _addresses = [
     {'id': 'demo-0', 'label': 'Địa chỉ mẫu', 'recipient': 'Người nhận mẫu',
       'phone': '0000000000', 'address': 'Địa chỉ minh họa — không giao hàng thật'},
@@ -100,7 +101,28 @@ class OfflineApi implements AuthApi {
       _require(_admin, 'forbidden', 403);
       return _user();
     }
+    final catalogPrefix = _admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
+    if (path == '$catalogPrefix/groups' && method == 'GET') {
+      return const AuthReply({'groups': []});
+    }
+    if (path == '$catalogPrefix/products/search' && method == 'POST') {
+      return const AuthReply({'products': [], 'nextOffset': null});
+    }
     _require(!_admin, 'forbidden', 403);
+    if (path == '/api/v1/me/invoice') {
+      if (method == 'PUT') {
+        _invoice = Map<String, dynamic>.of(body ?? {});
+        return _ok;
+      }
+      if (method == 'GET') return AuthReply({'invoice': _invoice});
+    }
+    if (path == '/api/v1/me/address-locations' && method == 'GET') {
+      return AuthReply({'locations': [
+        for (final address in _addresses)
+          if (address['latitude'] != null && address['longitude'] != null)
+            {'addressId': address['id'], 'latitude': address['latitude'], 'longitude': address['longitude']},
+      ]});
+    }
     if (path == '/api/v1/me/profile') {
       if (method == 'PATCH') {
         for (final key in ['name', 'storeName', 'phone']) {
@@ -144,6 +166,9 @@ class OfflineApi implements AuthApi {
       final value = body?[key];
       _require(value is String && value.isNotEmpty);
       result[key] = value;
+    }
+    for (final key in ['latitude', 'longitude']) {
+      if (body?.containsKey(key) == true) result[key] = body?[key];
     }
     return result;
   }

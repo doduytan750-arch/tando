@@ -1,0 +1,390 @@
+import 'package:flutter/material.dart';
+import 'auth_api.dart';
+
+typedef CatalogCall = Future<AuthReply> Function(String path, {String method, Map<String, Object?>? body});
+
+String money(Object? value) {
+  final digits = value is int ? value.toString() : '0';
+  final parts = <String>[];
+  for (var end = digits.length; end > 0; end -= 3) {
+    parts.insert(0, digits.substring(end < 3 ? 0 : end - 3, end));
+  }
+  return '${parts.join('.')}đ';
+}
+
+List<Map<String, dynamic>> rows(Object? value) {
+  if (value is! List || value.any((item) => item is! Map<String, dynamic>)) {
+    throw const AuthFailure('invalid_response');
+  }
+  return value.cast<Map<String, dynamic>>();
+}
+Map<String, dynamic> row(Object? value) {
+  if (value is! Map<String, dynamic>) throw const AuthFailure('invalid_response');
+  return value;
+}
+String itemId(Map<String, dynamic> value) {
+  final id = value['id'];
+  if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)) {
+    throw const AuthFailure('invalid_response');
+  }
+  return id;
+}
+String asText(Object? value) => value?.toString() ?? '';
+String priceRange(Map<String, dynamic> product) =>
+  product['minPriceVnd'] == product['maxPriceVnd']
+    ? money(product['minPriceVnd'])
+    : '${money(product['minPriceVnd'])} – ${money(product['maxPriceVnd'])}';
+
+class CatalogPanel extends StatefulWidget {
+  const CatalogPanel({super.key, required this.admin, required this.api, required this.token,
+    required this.sessionError});
+  final bool admin;
+  final AuthApi api;
+  final String token;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<CatalogPanel> createState() => _CatalogPanelState();
+}
+
+class _CatalogPanelState extends State<CatalogPanel> {
+  final _query = TextEditingController();
+  List<Map<String, dynamic>> _groups = [];
+  List<Map<String, dynamic>> _products = [];
+  String? _group;
+  int? _next;
+  bool _busy = false;
+  String? _error;
+  String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
+
+  @override
+  void initState() { super.initState(); _load(); }
+  @override
+  void dispose() { _query.dispose(); super.dispose(); }
+  Future<AuthReply> _call(String path, {String method = 'GET', Map<String, Object?>? body}) =>
+    widget.api.call('$_prefix/$path', method: method, body: body, token: widget.token);
+
+  void _fail(Object error) {
+    if (!mounted) return;
+    _error = authMessage(error);
+    if (error is AuthFailure && error.invalidSession) widget.sessionError(error);
+  }
+  Future<void> _load({bool more = false}) async {
+    if (_busy || (more && _next == null)) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final groups = more ? _groups : rows((await _call('groups')).data['groups']);
+      final group = groups.any((g) => itemId(g) == _group) ? _group : null;
+      final reply = await _call('products/search', method: 'POST', body: {
+        'groupId': group, 'query': _query.text.trim(), 'offset': more ? _next : 0,
+      });
+      final products = rows(reply.data['products']);
+      for (final p in products) { itemId(p); }
+      if (!mounted) return;
+      _groups = groups;
+      _group = group;
+      _products = more ? [..._products, ...products] : products;
+      final next = reply.data['nextOffset'];
+      _next = next is int ? next : null;
+    } catch (error) { _fail(error); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _open(Map<String, dynamic> summary) async {
+    if (_busy) return;
+    setState(() { _busy = true; _error = null; });
+    Map<String, dynamic>? product;
+    try { product = row((await _call('products/${itemId(summary)}')).data['product']); }
+    catch (error) { _fail(error); }
+    finally { if (mounted) setState(() => _busy = false); }
+    if (!mounted || product == null) return;
+    if (widget.admin) {
+      await _editProduct(product);
+    } else {
+      final detail = product;
+      await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+        title: Text(asText(detail['name'])),
+        content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            const Center(child: Icon(Icons.inventory_2_outlined, size: 80)),
+            Text(priceRange(detail), style: Theme.of(ctx).textTheme.titleLarge),
+            Text('Đơn vị: ${asText(detail['unit'])}'),
+            const SizedBox(height: 12),
+            if (asText(detail['description']).isNotEmpty) Text(asText(detail['description'])),
+            if (detail['hasVariants'] == true) ...[
+              const Divider(),
+              Text([detail['optionName1'], detail['optionName2']].whereType<String>().join(' / ')),
+              for (final variant in rows(detail['variants'])) ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text([asText(variant['value1']), asText(variant['value2'])]
+                  .where((v) => v.isNotEmpty).join(' · ')),
+                subtitle: Text(asText(variant['sku'])),
+                trailing: Text(money(variant['priceVnd'])),
+              ),
+            ] else Text('Mã SKU: ${asText(detail['sku'])}'),
+            const SizedBox(height: 12),
+            const Text('Thêm vào giỏ và gửi đơn sẽ có trong phần đặt hàng.'),
+          ],
+        ))),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Đóng'))],
+      ));
+    }
+  }
+
+  Future<void> _editGroup(Map<String, dynamic>? group) async {
+    final changed = await showDialog<bool>(context: context, builder: (_) =>
+      _GroupEditor(group: group, call: _call, sessionError: widget.sessionError));
+    if (mounted && changed == true) await _load();
+  }
+  Future<void> _editProduct(Map<String, dynamic>? product) async {
+    if (_groups.isEmpty) { await _editGroup(null); return; }
+    final changed = await showDialog<bool>(context: context, builder: (_) =>
+      _ProductEditor(product: product, groups: _groups, call: _call, sessionError: widget.sessionError));
+    if (mounted && changed == true) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+    Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
+      TextField(controller: _query, enabled: !_busy, maxLength: 100,
+        decoration: InputDecoration(labelText: 'Tìm tên, mã SKU, phân loại',
+          counterText: '', border: const OutlineInputBorder(),
+          suffixIcon: IconButton(tooltip: 'Tìm kiếm', onPressed: _busy ? null : () => _load(),
+            icon: const Icon(Icons.search))),
+        onSubmitted: (_) => _load()),
+      const SizedBox(height: 8),
+      DropdownButtonFormField<String>(
+        value: _group ?? '',
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Danh mục', border: OutlineInputBorder()),
+        items: [
+          const DropdownMenuItem(value: '', child: Text('Tất cả danh mục')),
+          for (final g in _groups) DropdownMenuItem(value: itemId(g), child: Text(
+            '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
+            overflow: TextOverflow.ellipsis)),
+        ],
+        onChanged: _busy ? null : (value) { setState(() => _group = value == '' ? null : value); _load(); },
+      ),
+      if (widget.admin) Wrap(spacing: 6, children: [
+        TextButton.icon(onPressed: _busy ? null : () => _editGroup(null),
+          icon: const Icon(Icons.create_new_folder_outlined), label: const Text('Thêm danh mục')),
+        if (_group != null) TextButton(onPressed: _busy ? null : () =>
+          _editGroup(_groups.firstWhere((g) => itemId(g) == _group)), child: const Text('Sửa danh mục')),
+        FilledButton.icon(onPressed: _busy ? null : () => _editProduct(null),
+          icon: const Icon(Icons.add), label: const Text('Thêm sản phẩm')),
+      ]),
+    ])),
+    if (_busy) const LinearProgressIndicator(),
+    if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
+    Expanded(child: RefreshIndicator(onRefresh: () => _load(), child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12),
+      children: [
+        if (!_busy && _products.isEmpty) const Padding(padding: EdgeInsets.all(24),
+          child: Center(child: Text('Chưa có sản phẩm phù hợp.'))),
+        for (final p in _products) Card(child: ListTile(
+          leading: const Icon(Icons.inventory_2_outlined, size: 36),
+          title: Text(asText(p['name'])),
+          subtitle: Text('${priceRange(p)} / ${asText(p['unit'])}\n'
+            '${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
+            '${p['active'] == false ? ' · Ngừng bán' : ''}'),
+          trailing: Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
+          onTap: _busy ? null : () => _open(p),
+        )),
+        if (_next != null) TextButton(onPressed: _busy ? null : () => _load(more: true),
+          child: const Text('Xem thêm')),
+      ],
+    ))),
+  ]);
+}
+
+class _GroupEditor extends StatefulWidget {
+  const _GroupEditor({required this.group, required this.call, required this.sessionError});
+  final Map<String, dynamic>? group;
+  final CatalogCall call;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_GroupEditor> createState() => _GroupEditorState();
+}
+class _GroupEditorState extends State<_GroupEditor> {
+  late final _name = TextEditingController(text: asText(widget.group?['name']));
+  late final _sort = TextEditingController(text: asText(widget.group?['sortOrder'] ?? 0));
+  late bool _active = widget.group?['active'] != false;
+  bool _busy = false;
+  String? _message;
+  @override
+  void dispose() { _name.dispose(); _sort.dispose(); super.dispose(); }
+  Future<void> _save() async {
+    final sort = int.tryParse(_sort.text);
+    if (_name.text.trim().isEmpty || sort == null || sort < 0) {
+      setState(() => _message = 'Kiểm tra tên và thứ tự danh mục.'); return;
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      final existing = widget.group;
+      await widget.call(existing == null ? 'groups' : 'groups/${itemId(existing)}',
+        method: existing == null ? 'POST' : 'PUT', body: {
+          'name': _name.text.trim(), 'active': _active, 'sortOrder': sort,
+        });
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) setState(() { _busy = false; _message = authMessage(error); });
+      if (error is AuthFailure && error.invalidSession) widget.sessionError(error);
+    }
+  }
+  @override
+  Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: Text(widget.group == null ? 'Thêm danh mục' : 'Sửa danh mục'),
+    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      TextField(controller: _name, enabled: !_busy, maxLength: 120, decoration: const InputDecoration(labelText: 'Tên danh mục')),
+      TextField(controller: _sort, enabled: !_busy, keyboardType: TextInputType.number,
+        decoration: const InputDecoration(labelText: 'Thứ tự hiển thị')),
+      SwitchListTile(title: const Text('Đang kinh doanh'), value: _active,
+        onChanged: _busy ? null : (v) => setState(() => _active = v)),
+      if (_message != null) Text(_message!),
+      if (_busy) const LinearProgressIndicator(),
+    ])),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Hủy')),
+      FilledButton(onPressed: _busy ? null : _save, child: const Text('Lưu'))],
+  ));
+}
+
+class _VariantDraft {
+  _VariantDraft([Map<String, dynamic>? source]) :
+    id = source?['id'] as String?,
+    sku = TextEditingController(text: asText(source?['sku'])),
+    first = TextEditingController(text: asText(source?['value1'])),
+    second = TextEditingController(text: asText(source?['value2'])),
+    price = TextEditingController(text: asText(source?['priceOverrideVnd'])),
+    active = source?['active'] != false;
+  final String? id;
+  final TextEditingController sku, first, second, price;
+  bool active;
+  void dispose() { sku.dispose(); first.dispose(); second.dispose(); price.dispose(); }
+  Map<String, Object?> data(bool two) {
+    final override = price.text.trim().isEmpty ? null : int.tryParse(price.text.trim());
+    if (sku.text.trim().isEmpty || first.text.trim().isEmpty ||
+        (two && second.text.trim().isEmpty) ||
+        (price.text.trim().isNotEmpty && (override == null || override < 0))) {
+      throw const FormatException('variant');
+    }
+    return {if (id != null) 'id': id, 'sku': sku.text.trim(), 'value1': first.text.trim(),
+      'value2': two ? second.text.trim() : '', 'priceOverrideVnd': override, 'active': active};
+  }
+}
+
+class _ProductEditor extends StatefulWidget {
+  const _ProductEditor({required this.product, required this.groups, required this.call, required this.sessionError});
+  final Map<String, dynamic>? product;
+  final List<Map<String, dynamic>> groups;
+  final CatalogCall call;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_ProductEditor> createState() => _ProductEditorState();
+}
+class _ProductEditorState extends State<_ProductEditor> {
+  late final _sku = TextEditingController(text: asText(widget.product?['sku']));
+  late final _name = TextEditingController(text: asText(widget.product?['name']));
+  late final _unit = TextEditingController(text: asText(widget.product?['unit']));
+  late final _price = TextEditingController(text: asText(widget.product?['priceVnd']));
+  late final _desc = TextEditingController(text: asText(widget.product?['description']));
+  late final _first = TextEditingController(text: asText(widget.product?['optionName1']));
+  late final _second = TextEditingController(text: asText(widget.product?['optionName2']));
+  late String _group = asText(widget.product?['groupId'] ?? widget.groups.first['id']);
+  late bool _active = widget.product?['active'] != false;
+  late final List<_VariantDraft> _variants = [
+    for (final v in rows(widget.product?['variants'] ?? [])) _VariantDraft(v),
+  ];
+  bool _busy = false;
+  String? _message;
+  bool get _fixedOptions => _variants.any((v) => v.id != null);
+  bool get _two => _second.text.trim().isNotEmpty;
+  @override
+  void dispose() {
+    for (final c in [_sku, _name, _unit, _price, _desc, _first, _second]) { c.dispose(); }
+    for (final v in _variants) { v.dispose(); }
+    super.dispose();
+  }
+  Widget _input(TextEditingController c, String label, int max,
+    {bool numeric = false, bool fixed = false, ValueChanged<String>? change}) => Padding(
+    padding: const EdgeInsets.only(bottom: 6), child: TextField(controller: c, enabled: !_busy && !fixed,
+      maxLength: max, keyboardType: numeric ? TextInputType.number : TextInputType.text,
+      onChanged: change, decoration: InputDecoration(labelText: label,
+        border: const OutlineInputBorder(), counterText: '')),
+  );
+  Future<void> _save() async {
+    if (_busy) return;
+    final price = int.tryParse(_price.text.trim());
+    if (price == null || price < 0 || [_sku, _name, _unit].any((c) => c.text.trim().isEmpty) ||
+        (_variants.isNotEmpty && _first.text.trim().isEmpty)) {
+      setState(() => _message = 'Vui lòng nhập đủ tên, mã SKU, đơn vị, giá và tên phân loại.'); return;
+    }
+    List<Map<String, Object?>> variants;
+    try { variants = _variants.map((v) => v.data(_two)).toList(); }
+    catch (_) { setState(() => _message = 'Kiểm tra mã, tên và giá từng phân loại.'); return; }
+    setState(() { _busy = true; _message = null; });
+    try {
+      final existing = widget.product;
+      await widget.call(existing == null ? 'products' : 'products/${itemId(existing)}',
+        method: existing == null ? 'POST' : 'PUT', body: {
+          'groupId': _group, 'sku': _sku.text.trim(), 'name': _name.text.trim(), 'unit': _unit.text.trim(),
+          'priceVnd': price, 'description': _desc.text.trim(), 'active': _active,
+          'optionName1': variants.isEmpty ? null : _first.text.trim(),
+          'optionName2': variants.isEmpty || !_two ? null : _second.text.trim(),
+          'variants': variants,
+        });
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) setState(() { _busy = false; _message = authMessage(error); });
+      if (error is AuthFailure && error.invalidSession) widget.sessionError(error);
+    }
+  }
+  @override
+  Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: Text(widget.product == null ? 'Thêm sản phẩm' : 'Sửa sản phẩm'),
+    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        DropdownButtonFormField<String>(value: _group, isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Danh mục'),
+          items: [for (final g in widget.groups) DropdownMenuItem(value: itemId(g),
+            child: Text(asText(g['name']), overflow: TextOverflow.ellipsis))],
+          onChanged: _busy ? null : (v) { if (v != null) setState(() => _group = v); }),
+        const SizedBox(height: 8),
+        _input(_sku, 'Mã SKU sản phẩm', 64, fixed: widget.product != null),
+        _input(_name, 'Tên sản phẩm', 160),
+        _input(_unit, 'Đơn vị tính', 40),
+        _input(_price, 'Giá mặc định (đ)', 13, numeric: true),
+        _input(_desc, 'Mô tả', 1000),
+        SwitchListTile(title: const Text('Đang kinh doanh'), value: _active,
+          onChanged: _busy ? null : (v) => setState(() => _active = v)),
+        const Divider(),
+        const Text('Phân loại (không bắt buộc). Giá để trống sẽ dùng giá mặc định.'),
+        if (_variants.isNotEmpty) ...[
+          _input(_first, 'Tên nhóm 1 (ví dụ Hương vị)', 40, fixed: _fixedOptions),
+          _input(_second, 'Tên nhóm 2 (tùy chọn)', 40, fixed: _fixedOptions,
+            change: (_) => setState(() {})),
+        ],
+        for (final v in _variants) Card(key: ObjectKey(v), child: Padding(padding: const EdgeInsets.all(8),
+          child: Column(children: [
+            _input(v.sku, 'SKU phân loại', 64, fixed: v.id != null),
+            _input(v.first, 'Giá trị nhóm 1', 60, fixed: v.id != null),
+            if (_two) _input(v.second, 'Giá trị nhóm 2', 60, fixed: v.id != null),
+            _input(v.price, 'Giá riêng (đ) – để trống dùng giá chung', 13, numeric: true),
+            SwitchListTile(title: const Text('Đang bán'), value: v.active,
+              onChanged: _busy ? null : (value) => setState(() => v.active = value)),
+            if (v.id == null) TextButton(onPressed: _busy ? null : () {
+              setState(() => _variants.remove(v));
+              // Controllers are disposed after the removed field leaves the tree.
+              WidgetsBinding.instance.addPostFrameCallback((_) => v.dispose());
+            }, child: const Text('Bỏ phân loại mới')),
+          ]),
+        )),
+        TextButton.icon(onPressed: _busy || _variants.length >= 40 ? null : () =>
+          setState(() => _variants.add(_VariantDraft())), icon: const Icon(Icons.add),
+          label: const Text('Thêm phân loại')),
+        if (_message != null) Text(_message!),
+        if (_busy) const LinearProgressIndicator(),
+      ],
+    ))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Hủy')),
+      FilledButton(onPressed: _busy ? null : _save, child: const Text('Lưu sản phẩm'))],
+  ));
+}

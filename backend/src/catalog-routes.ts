@@ -2,13 +2,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
-import { json, keys, field, optionalField } from "./auth-routes";
+import { json, keys, field, optionalField } from "./request-fields";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
 const skuPattern = /^[A-Z0-9][A-Z0-9._-]{0,63}$/;
 const groupSelect = {id:true,name:true,active:true,sortOrder:true} as const;
-const includes = {details:true,variants:{orderBy:[{sortOrder:"asc" as const},{id:"asc" as const}]},group:{select:groupSelect}} as const;
+const includes = {details:true,variants:{orderBy:[{sortOrder:"asc"},{id:"asc"}]},group:{select:groupSelect}} satisfies Prisma.ProductInclude;
 type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
 function integer(value: unknown, min:number,max:number) {
   if (typeof value!=="number" || !Number.isSafeInteger(value) || value<min || value>max)
@@ -154,7 +154,7 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
       if(!product) throw new ApiError(404,"not_found");
       send(res,200,{product:present(product,admin,true)});
     } else {
-      const saved=await saveProduct(db,productId,await json(req));
+      const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});
     }
     return true;

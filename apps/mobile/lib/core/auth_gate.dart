@@ -37,6 +37,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _busy = true;
   bool _locked = false;
   bool _mustClear = false;
+  bool _revalidating = false;
+  bool _resumeRejected = false;
 
   String get _role => widget.admin ? 'ADMIN' : 'CUSTOMER';
   String get _title => widget.admin ? 'Tân Đô Sales' : 'Tân Đô Order';
@@ -62,7 +64,33 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !_busy && _account != null) {
-      _restore();
+      _revalidateResume();
+    }
+  }
+
+  // Revalidate exactly as on startup, but keep in-memory form state mounted
+  // behind a blank blocking screen (e.g. Android's location permission dialog).
+  Future<void> _revalidateResume() async {
+    final account = _account;
+    final token = _token;
+    if (!mounted || _busy || account == null || token == null) return;
+    setState(() { _busy = true; _revalidating = true; _resumeRejected = false; });
+    try {
+      if (await widget.store.read() != token) throw const AuthFailure('unauthorized', 401);
+      final confirmed = await _validate(token);
+      if (confirmed.id != account.id || _resumeRejected) {
+        throw const AuthFailure('unauthorized', 401);
+      }
+      if (mounted) _account = confirmed;
+    } catch (error) {
+      _account = null;
+      _locked = true;
+      _message = authMessage(error);
+      if (error is AuthFailure && error.invalidSession) {
+        try { await _wipe(); } catch (_) { _message = const AuthFailure('storage').message; }
+      }
+    } finally {
+      if (mounted) setState(() { _busy = false; _revalidating = false; });
     }
   }
 
@@ -239,10 +267,19 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final account = _account;
     final token = _token;
-    if (!_busy && !_locked && account != null && token != null) {
-      return widget.builder(account, token, widget.api, () => _logout(), (error) {
-        if (error.invalidSession) _logout(message: error.message);
-      });
+    if ((!_busy || _revalidating) && !_locked && account != null && token != null) {
+      return Stack(fit: StackFit.expand, children: [
+        Offstage(offstage: _revalidating, child: widget.builder(account, token, widget.api, () => _logout(), (error) {
+          if (error.invalidSession) {
+            if (_revalidating) {
+              _resumeRejected = true;
+            } else {
+              _logout(message: error.message);
+            }
+          }
+        })),
+        if (_revalidating) const Scaffold(body: Center(child: CircularProgressIndicator())),
+      ]);
     }
     final mode = _mode;
     final title = switch (mode) {
