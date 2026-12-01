@@ -154,7 +154,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install pinned Android SDK for real signing regression
-        run: sdkmanager 'build-tools;36.0.0' 'platforms;android-36'
+        run: bash apps/mobile/scripts/ensure_release_sdk.sh
       - name: Release runner syntax, unit tests and real APK signing
         env:
           TANDO_TEST_ANDROID_SIGNING: '1'
