@@ -55,7 +55,7 @@ jobs:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog
       - name: Verify deployed API supports ordering before migration
-        if: needs.gate.outputs.mode == 'migrate-ordering' || needs.gate.outputs.mode == 'migrate-ordering-empty-recovery'
+        if: needs.gate.outputs.mode == 'migrate-ordering' || needs.gate.outputs.mode == 'migrate-ordering-empty-recovery' || needs.gate.outputs.mode == 'migrate-ordering-provider-recovery'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering
@@ -71,7 +71,7 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify deployed API after initialization
         if: steps.recheck.outputs.mode == 'initialize' || steps.recheck.outputs.mode == 'initialize-empty'
@@ -84,7 +84,7 @@ jobs:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog
       - name: Verify deployed ordering API after migration
-        if: steps.recheck.outputs.mode == 'migrate-ordering' || steps.recheck.outputs.mode == 'migrate-ordering-empty-recovery'
+        if: steps.recheck.outputs.mode == 'migrate-ordering' || steps.recheck.outputs.mode == 'migrate-ordering-empty-recovery' || steps.recheck.outputs.mode == 'migrate-ordering-provider-recovery'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering
