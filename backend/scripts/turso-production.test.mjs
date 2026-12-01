@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -198,3 +198,91 @@ test("network errors do not cause Turso platform credential exchange", async () 
   })), /temporary timeout/);
   assert.equal(called,0);
 });
+
+
+// Disposable synthetic subjects; never read or embed the production input.
+const ownerFixture = {subject:"00000000-0000-4000-8000-000000000001",email:"owner@example.invalid"};
+const otherFixture = {subject:"00000000-0000-4000-8000-000000000002",email:"customer@example.invalid"};
+const grantPlan = () => ({...reviewedPlan(),adminGrantFingerprint:adminGrantFingerprint(ownerFixture.subject,ownerFixture.email)});
+const grantRaw = JSON.stringify(ownerFixture);
+const insertUser = (db, identity, role="CUSTOMER", active=1) => db.execute({
+  sql:'INSERT INTO users (id,"authSubject",email,role,active,"createdAt","updatedAt") VALUES (?,?,?,?,?,?,?)',
+  args:[identity.subject,identity.subject,identity.email,role,active,"2026-12-01T00:00:00.000Z","2026-12-01T00:00:00.000Z"],
+});
+const roleFor = async (db, identity) => (await db.execute({
+  sql:'SELECT role,active FROM users WHERE "authSubject"=?',args:[identity.subject],
+})).rows[0]?.role;
+
+test("initial grant creates only the reviewed verified identity's business admin; receipt is durable",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await insertUser(db,otherFixture);
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"GRANTED");
+  assert.equal(await roleFor(db,ownerFixture),"ADMIN");
+  assert.equal(await roleFor(db,otherFixture),"CUSTOMER");
+  assert.equal((await inspect(db,plan)).state,"INITIALIZED");
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"ALREADY_GRANTED");
+  assert.equal((await db.execute('SELECT count(*) AS n FROM tando_schema_migrations')).rows[0].n,2);
+}));
+
+test("existing matching customer is promoted without deleting associated business profile",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await insertUser(db,ownerFixture);
+  await db.execute({sql:'INSERT INTO customers (id,"userId",code,name,"updatedAt") VALUES (?,?,?,?,?)',
+    args:["profile",ownerFixture.subject,"KH-test","Synthetic owner","2026-12-01T00:00:00.000Z"]});
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"GRANTED");
+  assert.equal((await db.execute('SELECT name FROM customers WHERE id=\'profile\'')).rows[0].name,"Synthetic owner");
+  await db.execute({sql:'UPDATE users SET role=\'CUSTOMER\' WHERE "authSubject"=?',args:[ownerFixture.subject]});
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"CONSUMED");
+  assert.equal(await roleFor(db,ownerFixture),"CUSTOMER");
+}));
+
+test("consumed grant never reactivates, restores deleted accounts, or repeats a grant",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await grantInitialAdmin(db,grantRaw,plan);
+  await db.execute('UPDATE users SET active=0');
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"CONSUMED");
+  assert.equal((await db.execute('SELECT active FROM users')).rows[0].active,0);
+  await db.execute('DELETE FROM users');
+  assert.equal(await grantInitialAdmin(db,grantRaw,plan),"CONSUMED");
+  assert.equal((await db.execute('SELECT count(*) AS n FROM users')).rows[0].n,0);
+}));
+
+test("grant refuses wrong fingerprint, extra input, empty schema, conflicts, disabled account and preexisting admin",async()=>{
+  const plan=grantPlan();
+  await local(async db=>{
+    await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/initialized schema/);
+    assert.deepEqual(await inspect(db,plan),{state:"EMPTY",objects:0});
+    await initialize(db,plan);
+    for(const raw of [JSON.stringify(otherFixture),JSON.stringify({...ownerFixture,role:"ADMIN"}),"{",JSON.stringify({...ownerFixture,email:ownerFixture.email.toUpperCase()})]){
+      await assert.rejects(grantInitialAdmin(db,raw,plan),/initial admin grant input|Initial admin identity/);
+    }
+    await insertUser(db,{...otherFixture,email:ownerFixture.email});
+    await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/identity conflict/);
+    assert.equal(await roleFor(db,otherFixture),"CUSTOMER");
+    assert.equal((await db.execute('SELECT count(*) AS n FROM tando_schema_migrations')).rows[0].n,1);
+  });
+  await local(async db=>{
+    await initialize(db,plan);
+    await insertUser(db,ownerFixture,"CUSTOMER",0);
+    await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/not an active customer/);
+    assert.equal(await roleFor(db,ownerFixture),"CUSTOMER");
+  });
+  await local(async db=>{
+    await initialize(db,plan);
+    await insertUser(db,otherFixture,"ADMIN");
+    await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/admin already exists/);
+    assert.equal(await roleFor(db,ownerFixture),undefined);
+  });
+});
+
+test("unknown or tampered grant receipt makes baseline inspection fail closed",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  await grantInitialAdmin(db,grantRaw,plan);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201_initial_admin_grant'");
+  assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
+  await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/initialized schema/);
+}));
