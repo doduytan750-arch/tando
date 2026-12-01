@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""First-schema operation, separately authorized by the repository owner."""
+import json
+import os
+import sys
+
+import gate
+
+OWNER = "doduytan750-arch"
+OWNER_ID = "362975011"
+
+def authorize(env, event):
+    gate.require(env.get("GITHUB_ACTOR") == OWNER and env.get("GITHUB_ACTOR_ID") == OWNER_ID,
+                 "only the repository owner may authorize Turso maintenance")
+    sha = env.get("GITHUB_SHA", "")
+    body = (event.get("comment") or {}).get("body")
+    if body == "/turso inspect " + sha:
+        mode = "inspect"
+        args = gate.event_authorization(env, event, command="/turso inspect", require_sha=True)
+    elif body == "/turso initialize " + sha + " backup-confirmed":
+        mode = "initialize"
+        args = gate.event_authorization(env, event, command="/turso initialize",
+                                        require_sha=True, suffix=" backup-confirmed")
+    else:
+        raise RuntimeError("exact Turso command, main SHA and backup attestation required")
+    return mode, args
+
+if __name__ == "__main__":
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+            event = json.load(f)
+        mode, args = authorize(os.environ, event)
+        gate.verify_release(*args)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write("mode=" + mode + "\n")
+        print("Owner, exact main CI and Codex verified for Turso " + mode)
+    except Exception as exc:
+        print("Turso maintenance blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
+        sys.exit(1)

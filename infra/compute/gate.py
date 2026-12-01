@@ -18,7 +18,7 @@ def require(ok, message):
     if not ok:
         raise RuntimeError(message)
 
-def event_authorization(env, event):
+def event_authorization(env, event, *, command="/deploy production", require_sha=False, suffix=""):
     sha = env.get("GITHUB_SHA", "")
     actor = env.get("GITHUB_ACTOR", "")
     actor_id = env.get("GITHUB_ACTOR_ID", "")
@@ -40,8 +40,8 @@ def event_authorization(env, event):
             and issue.get("number") == 1 and "pull_request" not in issue
             and issue.get("state") == "open",
             "only a new comment on open Master Plan issue #1 is allowed")
-    require(comment.get("body") in ("/deploy production", "/deploy production " + sha),
-            "exact production command and SHA required")
+    commands = (command + " " + sha + suffix,) if require_sha else (command, command + " " + sha + suffix)
+    require(comment.get("body") in commands, "exact production command and SHA required")
     for user in (comment.get("user") or {}, event.get("sender") or {}):
         require(user.get("login") == actor and str(user.get("id")) == actor_id
                 and user.get("type") == "User", "human comment author required")
