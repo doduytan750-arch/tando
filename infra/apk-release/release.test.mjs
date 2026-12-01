@@ -38,6 +38,9 @@ test('OIDC trust boundaries and real RS256 signature verification',async()=>{
   assert.equal(claimsFailure({...c,aud:'wrong'}),'aud');
   assert.equal(claimsFailure({...c,workflow_sha:'b'.repeat(40)}),'workflow_sha');
   assert.ok(claimsAllowed({...c,actor_id:'42'}));
+  assert.ok(claimsAllowed({...c,event_name:'issue_comment'}));
+  assert.equal(claimsAllowed({...c,event_name:'issue_comment',actor_id:'42'}),false);
+  assert.equal(claimsAllowed({...c,event_name:'issue_comment',run_attempt:'2'}),false);
   assert.ok(claimsAllowed({...c,sub:'repo:doduytan750-arch/tando:environment:apk-production'}));
   for(const [name,value] of Object.entries({iss:'evil',aud:'other',sub:'other',repository_id:'2',
     repository_owner_id:'3',repository:'fork/tando',actor_id:'0',run_attempt:'2',runner_environment:'self-hosted',ref_type:'tag',workflow_sha:'b'.repeat(40),ref:'refs/heads/pr',
@@ -152,10 +155,10 @@ const manifest=async(ch='admin',v=1,overrides={})=>({
   sha256:await digest(APK),signerSha256:signer,objectKey:ch+'/releases/'+v+'/tando-'+ch+'.apk',
   notes:'test',releasedAt:'2026-11-30T00:00:00.000Z',...overrides
 });
-function setup(){
+function setup(eventName='workflow_dispatch'){
   const env={RELEASES:new Bucket(),ADMIN_WRAP_KEY:'1'.repeat(64),CUSTOMER_WRAP_KEY:'2'.repeat(64),
     SIGNING_BOOTSTRAP_ENABLED:'true',PUBLISH_ENABLED:'false',ADMIN_PUBLISH_ENABLED:'true'};
-  const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?claims():null);
+  const app=handler(async req=>req.headers.get('authorization')==='Bearer test'?{...claims(),event_name:eventName}:null);
   const call=(path,method='GET',body=null,headers={},auth=true)=>{
     if(body!==null&&!(body instanceof Uint8Array))body=enc.encode(JSON.stringify(body));
     if(body!==null)headers={...headers,'content-length':String(body.length)};
@@ -319,4 +322,19 @@ test('Customer-only publish scope blocks Admin staging, readback, promotion and 
   assert.equal((await (await call('/internal/v1/verify')).json()).gatesValid,true);
   assert.deepEqual((await (await call('/internal/v1/verify')).json()).publishChannels,
     {admin:true,customer:true});
+});
+
+test('owner issue command never grants Admin or key bootstrap access',async()=>{
+  const {env,call}=setup('issue_comment');
+  for(const ch of ['admin','customer']) {
+    assert.equal((await call('/internal/v1/'+ch+'/signing','PUT',fakeSigning)).status,403);
+  }
+  assert.equal((await call('/internal/v1/admin/signing')).status,403);
+  env.SIGNING_BOOTSTRAP_ENABLED='false';env.PUBLISH_ENABLED='true';
+  env.ADMIN_PUBLISH_ENABLED='true';
+  assert.equal((await call('/internal/v1/admin/releases/1/apk')).status,403);
+  assert.equal((await call('/internal/v1/admin/releases/1/apk','PUT',APK,{'x-apk-sha256':await digest(APK)})).status,403);
+  assert.equal((await call('/internal/v1/admin/releases/1/promote','POST',await manifest('admin'))).status,403);
+  assert.equal((await call('/internal/v1/customer/signing')).status,404);
+  assert.equal((await call('/internal/v1/customer/releases/1/apk','PUT',APK,{'x-apk-sha256':await digest(APK)})).status,201);
 });

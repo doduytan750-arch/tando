@@ -32,7 +32,8 @@ export function claimsFailure(c, now = Math.floor(Date.now()/1000)) {
     ref_type: c.ref_type === 'branch',
     workflow_sha: c.workflow_sha === c.sha,
     ref: c.ref === 'refs/heads/main',
-    event_name: c.event_name === 'workflow_dispatch',
+    event_name: c.event_name === 'workflow_dispatch' ||
+      (c.event_name === 'issue_comment' && c.actor_id === ownerId),
     workflow_ref: c.workflow_ref === workflow,
     job_workflow_ref: !c.job_workflow_ref || c.job_workflow_ref === workflow,
     environment: c.environment === 'apk-production',

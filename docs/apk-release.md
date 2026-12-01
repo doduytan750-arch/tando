@@ -6,8 +6,8 @@ Code/CI review precedes production mutations. LOT 02 native updater is implement
 LOT 08/09 device upgrade QA and full Admin rollout remain separate acceptance gates.
 On 2026-12-01 the owner explicitly authorized a first signed Customer V1 APK release
 to test production signup/email OTP on Android. Initial Customer publishing is now
-enabled on both the Worker and GitHub, **but only an authorized manual dispatch from
-exact CI-green main may sign or promote**. No APK is published by this configuration
+enabled on both the Worker and GitHub, **but only an authorized manual dispatch or exact owner-only Customer
+issue command from CI-green main may sign or promote**. No APK is published by this configuration
 change alone, and no preview is deployed. Both durable signing keys already exist in
 private R2. Never regenerate them, expose the wrapping secrets, or imply that
 receiving OTP on a real device has been verified before testing.
@@ -43,7 +43,8 @@ Production configuration:
 - GitHub environment `apk-production`: REQUIRED, exact single custom deployment
   branch policy `main` (branch, not tag). Per owner decision, independent deployment
   reviewer is optional; trusted repository collaborators with write/admin access may
-  manually dispatch. Public/read-only users and bots cannot release. Disable admin
+  manually dispatch. Only the immutable repository owner may use the Customer issue command.
+  Public/read-only users and bots cannot release. Disable admin
   bypass if using additional protection rules. Never set No restriction.
   Workflow checks the actual GitHub collaborator permission and immutable user ID
   before scheduling production and again in the production job, using the read-only
@@ -70,7 +71,8 @@ Production configuration:
 
 OIDC issuer token.actions.githubusercontent.com; audience tando-apk-release-v1;
 repository ID 1477542537, owner ID 362975011, exact workflow path on refs/heads/main,
-workflow_dispatch, apk-production environment, authorized fresh manual dispatch, both legacy and immutable
+workflow_dispatch (or issue_comment only with the immutable owner actor ID),
+apk-production environment, authorized fresh dispatch, both legacy and immutable
 GitHub environment subjects, signature/expiry/issuer/audience validation. The Worker
 also checks first run attempt, GitHub-hosted runner, branch ref type and workflow SHA
 matching the source SHA; it trusts GitHub dispatch authorization and the exact reviewed
@@ -149,7 +151,14 @@ Admin/product rollout. Both global publish gates must be true for this authorize
 Customer release; the separate Worker Admin publish gate stays **false**.
 Both bootstrap gates must remain explicitly false. Runner and Worker reject either mutation
 mode if the other gate is not exactly false (including absent/invalid values).
-Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Workflow verifies
+Dispatch operation publish with PUBLISH-admin or PUBLISH-customer. Alternatively,
+for the initial Customer release only, the repository owner may add a new comment
+on open Master Plan Issue #1 with the exact command `/apk publish customer <full-main-SHA>`.
+The issue path additionally checks the exact merged PR's clean Codex receipt, event author,
+issue and main SHA, and rechecks current access before every sensitive request. It fixes
+Customer, operation publish, confirmation, min version 1 and initial OTP release notes;
+no Admin release or key initialization is accepted from this event, including by the Worker.
+The standard manual dispatch remains available. Workflow verifies
 main SHA and exact CI success, restores channel key, builds release flavor, verifies
 aapt package/version and apksigner single signer certificate, SHA-256 and byte size.
 It streams APK to R2 with create-only condition and R2 SHA-256 validation, independently
@@ -172,7 +181,18 @@ the public APK SHA-256 after promotion. All non-signer build failures and any
 second signer mismatch stop the release without an upload. No key regeneration,
 identity rotation, Admin release permission, Worker change, or new secret is
 part of this recovery. Successful publication remains unproven until a
-fresh owner-dispatched production run and public smoke actually pass.
+fresh authorized production run and public smoke actually pass.
+
+The second attempt (run 46588513804) also failed after the final-sign step at certificate
+verification. The former verifier selected the highest installed Android SDK version and
+assumed one exact text format. Build Tools 37 changed the CLI's signer certificate display;
+this is a plausible explanation for a false mismatch, not proof of the runner's SDK version.
+Release verification, signing and real SDK regression now explicitly use Build Tools
+36.0.0. CI creates a manifest-only APK and two disposable PKCS12 certificates, verifies the
+correct signer, rejects the wrong signer, re-signs and verifies the resulting APK. No live
+keys or release artifacts are involved. Unknown signer output and multiple signers are
+separate hard failures, never an excuse to re-sign or skip verification. Public certificate
+fingerprints and the pinned SDK version are printed for actionable diagnostics.
 
 A failed smoke after promotion requires incident review and forward-fix with a higher
 versionCode. Never downgrade or overwrite; if a failed partial run staged different
@@ -212,7 +232,8 @@ History is private (including possible orphan manifests from failed CAS); public
 
 ## Verification checklist
 
-- PR CI: backend, Flutter, Android debug packages (both), release-infra test job.
+- PR CI: backend, Flutter, Android debug packages (both), release-infra test job
+  including real APK signing and verification against the pinned SDK.
 - Review exact head; no merge until CI and Codex review clean.
 - After merge: verify exact main CI; provision bucket, Worker, env and secrets;
   smoke /health, both latest 404, anonymous internal 401, no direct bucket access.

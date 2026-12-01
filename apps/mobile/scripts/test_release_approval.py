@@ -1,5 +1,11 @@
 import copy
+import json
+import os
+import pathlib
+import tempfile
 import unittest
+from unittest.mock import patch
+import check_release_approval as approval
 from check_release_approval import protection, verify_actor
 
 ENV = {"id":123,"name":"apk-production",
@@ -42,3 +48,45 @@ class ApprovalTests(unittest.TestCase):
                 verify_actor("42", {"permission":"write","user":user})
         with self.assertRaises(RuntimeError):
             verify_actor("", {"permission":"admin","user":{"id":42,"type":"User"}})
+
+
+class OwnerIssueCommandTests(unittest.TestCase):
+    def test_exact_owner_issue_command_and_reject_wrong_context(self):
+        sha = "a" * 40
+        owner = {"login": "doduytan750-arch", "id": 362975011, "type": "User"}
+        event = {"action": "created", "repository": {"id": 1477542537,
+                    "full_name": approval.REPO, "default_branch": "main"},
+                 "issue": {"number": 1, "state": "open"},
+                 "comment": {"body": "/apk publish customer " + sha, "user": owner},
+                 "sender": owner}
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "event.json"
+            env = {"GITHUB_REPOSITORY": approval.REPO,
+                   "GITHUB_REPOSITORY_ID": "1477542537",
+                   "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "issue_comment",
+                   "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": sha,
+                   "GITHUB_ACTOR": owner["login"], "GITHUB_ACTOR_ID": str(owner["id"]),
+                   "GITHUB_EVENT_PATH": str(path)}
+            path.write_text(json.dumps(event))
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(approval.require_issue_command(), (sha, owner["login"], str(owner["id"])))
+                with patch.object(approval, "api", return_value={
+                    "permission": "admin", "user": owner}):
+                    approval.require_current_actor()
+                for key, value in (("GITHUB_ACTOR_ID", "42"), ("GITHUB_RUN_ATTEMPT", "2"),
+                                   ("GITHUB_SHA", "b"*40), ("GITHUB_REF", "refs/heads/other")):
+                    with self.subTest(key=key), patch.dict(os.environ, {key:value}):
+                        with self.assertRaises(RuntimeError):
+                            approval.require_issue_command()
+                for change in (
+                    {"action":"edited"},
+                    {"issue":{"number":2,"state":"open"}},
+                    {"issue":{"number":1,"state":"open","pull_request":{}}},
+                    {"comment":{"body":"/apk publish admin "+sha,"user":owner}},
+                    {"comment":{"body":"/apk publish customer","user":owner}},
+                    {"comment":{"body":"/apk publish customer "+sha+"\nextra","user":owner}},
+                    {"sender":{"login":"other","id":42,"type":"User"}}):
+                    with self.subTest(change=change):
+                        path.write_text(json.dumps({**event, **change}))
+                        with self.assertRaises(RuntimeError):
+                            approval.require_issue_command()

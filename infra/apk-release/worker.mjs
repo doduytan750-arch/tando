@@ -196,6 +196,11 @@ export function handler(auth=authorize) {
       const claims=await auth(req,undefined,undefined,{loadSnapshot:()=>readJwksSnapshot(bucket)});
       if(!claims) return error(401,'unauthorized');
       const [,ch,op,ver,action]=path;
+      // Owner issue commands can only publish Customer. They cannot read Admin
+      // signing material or initialize either signing key, even if gates change.
+      if(claims.event_name==='issue_comment' &&
+        (ch!=='customer' || (op==='signing' && req.method!=='GET')))
+        return error(403,'issue_command_customer_publish_only');
       if(op==='signing') {
         if(req.method==='PUT') {
           if(env.SIGNING_BOOTSTRAP_ENABLED!=='true' || env.PUBLISH_ENABLED!=='false') return error(403,'bootstrap_disabled');

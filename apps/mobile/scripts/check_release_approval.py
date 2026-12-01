@@ -2,12 +2,18 @@
 """Require a main-only production environment and an authorized fresh dispatch."""
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
 
 REPO = "doduytan750-arch/tando"
 ENVIRONMENT = "apk-production"
+OWNER_ID = "362975011"
+ISSUE_COMMAND = "/apk publish customer"
+# Reuse the existing production command authorization, exact CI and Codex checks.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "infra" / "compute"))
+from gate import event_authorization, verify_release
 
 def require(ok, message):
     if not ok:
@@ -48,13 +54,23 @@ def api(path):
     result = subprocess.run(["gh", "api", path], capture_output=True, check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
+def require_issue_command():
+    """Only the repository owner's exact, SHA-bound new Issue #1 comment."""
+    require(os.environ.get("GITHUB_ACTOR_ID") == OWNER_ID,
+            "APK issue command requires the repository owner")
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+        event = json.load(f)
+    return event_authorization(os.environ, event, command=ISSUE_COMMAND, require_sha=True)
+
 def require_current_actor():
     """Query current access, never reuse the dispatch-time permission result."""
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
-            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
-            "production requires fresh manual dispatch on main")
+            "production requires fresh authorized dispatch or issue command on main")
+    if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+        require_issue_command()
     actor = os.environ.get("GITHUB_ACTOR", "")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", actor) is not None,
             "invalid dispatch actor")
@@ -65,13 +81,15 @@ def main(mode):
     require(mode in ("preflight", "authorized"), "invalid production check")
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
-            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
-            "production requires fresh manual dispatch on main")
+            "production requires fresh authorized dispatch or issue command on main")
     require_current_actor()
+    if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+        verify_release(*require_issue_command(), get=api)
     prefix = f"repos/{REPO}/environments/{ENVIRONMENT}"
     protection(api(prefix), api(prefix + "/deployment-branch-policies?per_page=100"))
-    print("Production main-only policy and authorized manual dispatch verified")
+    print("Production main-only policy and authorized release verified")
 
 if __name__ == "__main__":
     try:
