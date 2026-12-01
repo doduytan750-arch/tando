@@ -98,7 +98,7 @@ jobs:
           cache: false
       - name: Install exact APK verification SDK
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
-        run: sdkmanager 'build-tools;36.0.0'
+        run: bash apps/mobile/scripts/ensure_release_sdk.sh
       - name: Prepare Android scaffold
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
         working-directory: apps/mobile
