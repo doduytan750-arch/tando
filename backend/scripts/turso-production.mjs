@@ -13,6 +13,8 @@ const ADMIN_GRANT_FINGERPRINT = "a30be7637099f9005cfdd4c1b2697a46668016ed3c6793a
 const BLOB = "cf28df4891f6d1b31ea0a404eadd49f0cc522d0f";
 const CATALOG_MIGRATION = "20261201000000_catalog_account";
 const CATALOG_BLOB = "a253a6d9b315f20b3b196faf446c94f329e24789";
+const ORDERING_MIGRATION = "20261201010000_ordering";
+const ORDERING_BLOB = "aaf2bbd8231b3f2c84720c127d3f366d33fd013b";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -55,6 +57,21 @@ export function catalogPlan() {
   return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
 }
 
+export function orderingPlan() {
+  const raw = readFileSync(new URL("../prisma/migrations/20261201010000_ordering/migration.sql", import.meta.url));
+  const blob = createHash("sha1").update("blob " + raw.length + "\0").update(raw).digest("hex");
+  if (blob !== ORDERING_BLOB) throw new Refusal("Ordering migration does not match reviewed Git blob.");
+  const steps = raw.toString("utf8").replace(/^--[^\r\n]*$/gm, "").split(";").map(s=>s.trim()).filter(Boolean);
+  const schema = steps.map(sql => {
+    const match = /^CREATE (TABLE|(?:UNIQUE )?INDEX) "([A-Za-z0-9_]+)"\s/i.exec(sql);
+    if (!match) throw new Refusal("Unexpected ordering migration statement.");
+    return {type:match[1]==="TABLE"?"table":"index",name:match[2],sql:normalize(sql)};
+  });
+  if (schema.filter(x=>x.type==="table").length!==2 || schema.length!==2 ||
+      new Set(schema.map(x=>x.name)).size!==schema.length) throw new Refusal("Unexpected ordering object set.");
+  return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -70,7 +87,9 @@ export async function inspect(client, plan = reviewedPlan()) {
       : { state: "NONEMPTY_OR_DIFFERENT", objects: Number(all.rows[0]?.n ?? 1) };
   }
   const extension = catalogPlan();
-  const hasCatalog = exactSchema(rows, {schema:[...plan.schema,...extension.schema]});
+  const ordering = orderingPlan();
+  const hasOrdering = exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema]});
+  const hasCatalog = hasOrdering || exactSchema(rows, {schema:[...plan.schema,...extension.schema]});
   if (!hasCatalog && !exactSchema(rows, plan)) return { state: "NONEMPTY_OR_DIFFERENT", objects: rows.length };
   const receipt = await client.execute({
     sql: 'SELECT migration, sha256 FROM "tando_schema_migrations"',
@@ -79,12 +98,15 @@ export async function inspect(client, plan = reviewedPlan()) {
   const baseline = receipt.rows.find(row => row.migration === MIGRATION);
   const admin = receipt.rows.find(row => row.migration === ADMIN_GRANT);
   const catalog = receipt.rows.find(row => row.migration === CATALOG_MIGRATION);
+  const orderReceipt = receipt.rows.find(row => row.migration === ORDERING_MIGRATION);
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
-    (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog);
+    (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
+    (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt);
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
-    ...(hasCatalog && applied ? {catalog:true} : {}) };
+    ...(hasCatalog && applied ? {catalog:true} : {}),
+    ...(hasOrdering && applied ? {ordering:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The
@@ -272,6 +294,38 @@ export async function migrateCatalog(client, plan = reviewedPlan()) {
   return after;
 }
 
+
+// Separately authorized additive migration. Existing catalog and admin receipts
+// must match before writing; all DDL and receipts share one write transaction.
+export async function migrateOrdering(client, plan = reviewedPlan()) {
+  const extension = orderingPlan();
+  const tx = await client.transaction("write");
+  let committed = false;
+  try {
+    const before = await inspect(tx, plan);
+    if (before.state !== "INITIALIZED" || before.catalog !== true)
+      throw new Refusal("Ordering migration requires verified catalog and administrator receipts.");
+    if (!before.ordering) {
+      await tx.batch([...extension.steps,
+        {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[ORDERING_MIGRATION,extension.sha256]}]);
+    }
+    const after = await inspect(tx,plan);
+    const fk = await tx.execute("PRAGMA foreign_key_check");
+    if(after.state!=="INITIALIZED" || after.ordering!==true || fk.rows.length!==0)
+      throw new Refusal("Ordering migration readback failed; no commit.");
+    await tx.commit();
+    committed = true;
+  } finally {
+    if(!committed) {try {await tx.rollback();} catch {}}
+    tx.close();
+  }
+  const after = await inspect(client,plan);
+  if(after.state!=="INITIALIZED" || after.ordering!==true)
+    throw new Refusal("Ordering post-commit receipt not confirmed; inspect before retry.");
+  console.log("LOT 05 additive schema verified");
+  return after;
+}
+
 // The owner may have pasted a Turso CLI environment assignment or the JSON
 // response of the official database-token API rather than the bare JWT.
 // Never print the secret or its decoded content.
@@ -456,13 +510,14 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   if (!["EMPTY", "INITIALIZED"].includes(before.state))
     throw new Refusal("Unexpected schema. No automatic repair.");
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
+  if (mode === "migrate-ordering") return migrateOrdering(client, plan);
   if (mode === "inspect" || before.state === "INITIALIZED") return before;
   return initialize(client, plan);
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
