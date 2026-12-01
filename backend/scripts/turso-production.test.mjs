@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -285,4 +285,58 @@ test("unknown or tampered grant receipt makes baseline inspection fail closed",a
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201_initial_admin_grant'");
   assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
   await assert.rejects(grantInitialAdmin(db,grantRaw,plan),/initialized schema/);
+}));
+
+
+test("production startup waits for grant readback and closes maintenance before starting API",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  let closed=false, started=0;
+  const maintenance={
+    execute:(...args)=>db.execute(...args),
+    transaction:(...args)=>db.transaction(...args),
+    close:()=>{closed=true;},
+  };
+  const start=async()=>{
+    assert.equal(closed,true);
+    assert.equal(await roleFor(db,ownerFixture),"ADMIN");
+    assert.equal((await db.execute("SELECT count(*) AS n FROM tando_schema_migrations")).rows[0].n,2);
+    started++;
+  };
+  assert.equal(await startAfterAdminGrant(maintenance,()=>grantRaw,start,plan),"GRANTED");
+  assert.equal(started,1);
+  await db.execute('UPDATE users SET role=\'CUSTOMER\'');
+  const restart=async()=>{assert.equal(await roleFor(db,ownerFixture),"CUSTOMER"); started++;};
+  assert.equal(await startAfterAdminGrant(maintenance,()=>grantRaw,restart,plan),"CONSUMED");
+  assert.equal(started,2);
+}));
+
+test("production startup never exposes HTTP after missing, invalid, conflicting or rejected grant",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);
+  let started=0,closed=0;
+  const start=()=>{started++;};
+  const maintenance={
+    execute:(...args)=>db.execute(...args),
+    transaction:(...args)=>db.transaction(...args),
+    close:()=>{closed++;},
+  };
+  await assert.rejects(startAfterAdminGrant(maintenance,()=>{throw Error("missing input");},start,plan),/missing input/);
+  await assert.rejects(startAfterAdminGrant(maintenance,()=>"{",start,plan),/Invalid initial admin grant/);
+  await insertUser(db,{...otherFixture,email:ownerFixture.email});
+  await assert.rejects(startAfterAdminGrant(maintenance,()=>grantRaw,start,plan),/identity conflict/);
+  await assert.rejects(startAfterAdminGrant({...maintenance,transaction:async()=>{throw Error("transaction refused");}},()=>grantRaw,start,plan),/transaction refused/);
+  assert.equal(started,0);
+  assert.equal(closed,4);
+  assert.equal((await db.execute('SELECT count(*) AS n FROM users WHERE role=\'ADMIN\'')).rows[0].n,0);
+  assert.equal((await db.execute('SELECT count(*) AS n FROM tando_schema_migrations')).rows[0].n,1);
+}));
+
+test("startup refuses an empty database without creating a schema or starting API",async()=>local(async db=>{
+  let started=false,closed=false;
+  const maintenance={execute:(...args)=>db.execute(...args),close:()=>{closed=true;}};
+  await assert.rejects(startAfterAdminGrant(maintenance,()=>grantRaw,()=>{started=true;},grantPlan()),/First schema not confirmed/);
+  assert.equal(started,false);
+  assert.equal(closed,true);
+  assert.deepEqual(await inspect(db,grantPlan()),{state:"EMPTY",objects:0});
 }));
