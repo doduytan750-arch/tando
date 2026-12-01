@@ -168,9 +168,18 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
         const data = addressFields(body);
         const position = coordinates(body);
         if (position === undefined) {
-          // Older installed app can still edit addresses during migration rollout.
-          const result = await db.customerAddress.updateMany({where,data});
-          if (result.count !== 1) throw new ApiError(404,"not_found");
+          // Old installed clients remain compatible before migration.
+          // Never silently retain a stale pin after changing a textual address.
+          await db.$transaction(async tx=>{
+            const old = await tx.customerAddress.findFirst({where,select:{address:true}});
+            if (!old) throw new ApiError(404,"not_found");
+            const result = await tx.customerAddress.updateMany({where,data});
+            if (result.count !== 1) throw new ApiError(404,"not_found");
+            if (old.address !== data.address) {
+              const tables = await tx.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name='address_locations'`;
+              if (tables.length === 1) await tx.addressLocation.deleteMany({where:{addressId}});
+            }
+          });
         } else {
           await db.$transaction(async tx=>{
             const result = await tx.customerAddress.updateMany({where,data});

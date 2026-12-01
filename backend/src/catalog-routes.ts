@@ -7,6 +7,28 @@ import { json, keys, field, optionalField } from "./request-fields";
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
 const skuPattern = /^[A-Z0-9][A-Z0-9._-]{0,63}$/;
+const imagePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/;
+const imageOrigin = "https://tando-catalog-images.tando-release-vn.workers.dev";
+function imageKey(body:Record<string,unknown>) {
+  if(body.imageKey===undefined || body.imageKey===null) return body.imageKey as undefined|null;
+  if(typeof body.imageKey!=="string" || !imagePattern.test(body.imageKey)) throw new ApiError(400,"invalid_image");
+  return body.imageKey;
+}
+function publicImage(key:string|null) { return key && imagePattern.test(key) ? key : null; }
+async function verifyImages(keys: (string|null|undefined)[]) {
+  const unique=[...new Set(keys.filter((v):v is string=>typeof v==="string"))];
+  // No arbitrary hosts, redirects or credentials. Existing images are immutable.
+  const signal=AbortSignal.timeout(8000);
+  for(let i=0;i<unique.length;i+=8){
+    const found=await Promise.all(unique.slice(i,i+8).map(async key=>{
+      try {
+        const r=await fetch(imageOrigin+"/v1/images/"+key,{method:"HEAD",redirect:"manual",signal});
+        return r.status===200 && r.headers.get("content-type")==="image/jpeg";
+      } catch { throw new ApiError(503,"image_unavailable"); }
+    }));
+    if(found.some(v=>!v)) throw new ApiError(400,"invalid_image");
+  }
+}
 const groupSelect = {id:true,name:true,active:true,sortOrder:true} as const;
 const includes = {details:true,variants:{orderBy:[{sortOrder:"asc"},{id:"asc"}]},group:{select:groupSelect}} satisfies Prisma.ProductInclude;
 type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
@@ -40,19 +62,19 @@ function present(product:Item, admin:boolean, detail:boolean) {
   const min=prices.length?prices.reduce((a,b)=>a<b?a:b):product.priceVnd;
   const max=prices.length?prices.reduce((a,b)=>a>b?a:b):product.priceVnd;
   return {id:product.id,groupId:product.groupId,groupName:product.group.name,
-    sku:product.sku,name:product.name,unit:product.unit,active:product.active,
+    sku:product.sku,name:product.name,unit:product.unit,active:product.active,imageKey:publicImage(product.imageKey),
     priceVnd:Number(product.priceVnd),minPriceVnd:Number(min),maxPriceVnd:Number(max),
     hasVariants:product.variants.length>0,
     ...(detail?{description:product.details?.description??"",optionName1:product.details?.optionName1??null,
       optionName2:product.details?.optionName2??null,variants:variants.map(v=>({
-        id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,
+        id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,imageKey:publicImage(v.imageKey),
         priceOverrideVnd:v.priceVnd===null?null:Number(v.priceVnd),priceVnd:Number(v.priceVnd??product.priceVnd),
       }))}:{})};
 }
 const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
 
 function parseProduct(body:Record<string,unknown>) {
-  keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants"]);
+  keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants","imageKey"]);
   const optionName1=optionalField(body,"optionName1",40)??null;
   const optionName2=optionalField(body,"optionName2",40)??null;
   if(optionName2 && (!optionName1 || optionName1===optionName2)) throw new ApiError(400,"invalid_field");
@@ -60,15 +82,15 @@ function parseProduct(body:Record<string,unknown>) {
       (!!optionName1)!==(body.variants.length>0)) throw new ApiError(400,"invalid_variants");
   const variants=body.variants.map((raw,index)=>{
     const v=record(raw);
-    keys(v,["id","sku","value1","value2","priceOverrideVnd","active"]);
+    keys(v,["id","sku","value1","value2","priceOverrideVnd","active","imageKey"]);
     const value1=field(v,"value1",60);
     const value2=optionName2?field(v,"value2",60):field(v,"value2",60,0);
     if(!optionName2 && value2) throw new ApiError(400,"invalid_variants");
     return {id:v.id===undefined?undefined:id(v,"id"),sku:sku(v),value1,value2,active:active(v),
-      sortOrder:index,priceVnd:v.priceOverrideVnd===null?null:price(v.priceOverrideVnd)};
+      sortOrder:index,imageKey:imageKey(v),priceVnd:v.priceOverrideVnd===null?null:price(v.priceOverrideVnd)};
   });
   const product={groupId:id(body,"groupId"),sku:sku(body),name:field(body,"name",160),
-    unit:field(body,"unit",40),priceVnd:price(body.priceVnd),active:active(body)};
+    unit:field(body,"unit",40),priceVnd:price(body.priceVnd),active:active(body),imageKey:imageKey(body)};
   const all=[product.sku,...variants.map(v=>v.sku)];
   if(new Set(all).size!==all.length ||
     new Set(variants.map(v=>JSON.stringify([v.value1.toLowerCase(),v.value2.toLowerCase()]))).size!==variants.length ||
@@ -79,6 +101,7 @@ function parseProduct(body:Record<string,unknown>) {
 
 async function saveProduct(db:PrismaClient, productId:string|undefined, body:Record<string,unknown>) {
   const data=parseProduct(body);
+  await verifyImages([data.product.imageKey,...data.variants.map(v=>v.imageKey)]);
   return db.$transaction(async tx=>{
     if(!await tx.productGroup.findUnique({where:{id:data.product.groupId}})) throw new ApiError(400,"invalid_group");
     const existing=productId?await tx.product.findUnique({where:{id:productId},include:includes}):null;

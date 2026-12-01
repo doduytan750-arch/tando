@@ -37,6 +37,7 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     ]};
     assert.equal((await call("/admin/catalog/products","customer","POST",input)).status,403);
     assert.equal((await call("/admin/catalog/products","admin","POST",{...input,priceVnd:1.5})).status,400);
+    assert.equal((await call("/admin/catalog/products","admin","POST",{...input,imageKey:"https://example.invalid/a.jpg"})).status,400);
     const created=await call("/admin/catalog/products","admin","POST",input);
     assert.equal(created.status,201);const saved=(await created.json()).product;
     const search=await call("/catalog/products/search","customer","POST",{query:"",groupId:gid,offset:0});
