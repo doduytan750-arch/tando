@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'account_panel.dart';
 import 'auth_api.dart';
 import 'auth_gate.dart';
+import 'brand_logo.dart';
 import 'update_gate.dart';
 
 enum AppChannel { admin, customer }
@@ -86,6 +87,10 @@ class _FoundationShellState extends State<_FoundationShell> {
           ];
     return Scaffold(
       appBar: AppBar(
+        leading: Padding(
+          padding: const EdgeInsets.all(8),
+          child: TandoBrandLogo(admin: admin, size: 40),
+        ),
         title: Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
         actions: [
           if (widget.checkUpdate != null)

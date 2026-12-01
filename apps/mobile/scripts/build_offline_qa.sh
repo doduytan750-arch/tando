@@ -13,7 +13,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 test -z "${TANDO_SIGNING_STORE:-}" && test -z "${TANDO_SIGNING_PASSWORD:-}"
 mkdir -p "$out" "$tmp/mobile/scripts"
-cp -R lib qa android_source pubspec.yaml pubspec.lock "$tmp/mobile/"
+cp -R lib qa assets android_source pubspec.yaml pubspec.lock "$tmp/mobile/"
 cp scripts/bootstrap_android.sh "$tmp/mobile/scripts/"
 cd "$tmp/mobile"
 bash scripts/bootstrap_android.sh

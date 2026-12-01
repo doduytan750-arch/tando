@@ -1,7 +1,7 @@
 name: tando
 description: Tân Đô Sales and Order foundation
 publish_to: none
-version: 0.1.0+1
+version: 0.1.1+2
 environment:
   sdk: '>=3.9.0 <4.0.0'
 dependencies:
@@ -13,3 +13,6 @@ dev_dependencies:
   flutter_lints: 6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/customer.webp
+    - assets/branding/admin.webp

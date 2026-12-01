@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'brand_logo.dart';
 
 typedef AuthenticatedBuilder = Widget Function(
   AuthAccount account, String token, AuthApi api, VoidCallback logout,
@@ -262,7 +263,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             ?widget.updatePanel,
-            const Icon(Icons.lock_outline, size: 48),
+            Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
             const SizedBox(height: 12),
             Text(_locked ? 'Kiểm tra phiên đăng nhập' : title,
                 style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),

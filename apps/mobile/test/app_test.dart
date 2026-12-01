@@ -76,6 +76,22 @@ Future<void> login(WidgetTester tester) async {
 }
 
 void main() {
+  for (final channel in AppChannel.values) {
+    testWidgets('channel logo is consistent before and after login: $channel', (tester) async {
+      final admin = channel == AppChannel.admin;
+      final expected = admin ? 'assets/branding/admin.webp' : 'assets/branding/customer.webp';
+      final api = FakeApi(admin ? 'ADMIN' : 'CUSTOMER');
+      await open(tester, channel, api, FakeStore());
+      final logo = find.byKey(const ValueKey('tando-brand-logo'));
+      expect(logo, findsOneWidget);
+      expect((tester.widget<Image>(logo).image as AssetImage).assetName, expected);
+      await login(tester);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(logo, findsOneWidget);
+      expect((tester.widget<Image>(logo).image as AssetImage).assetName, expected);
+    });
+  }
+
   test('production origin requires HTTPS and no extra URL components', () {
     for (final value in ['', 'http://api.example.invalid', 'https://api.example.invalid/path',
       'https://user@api.example.invalid', 'https://api.example.invalid?token=x',
