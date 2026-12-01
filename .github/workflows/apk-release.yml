@@ -52,15 +52,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          runs="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success&per_page=100")"
-          run="$(jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and .status=="completed" and .conclusion=="success" and (.event=="push" or .event=="workflow_dispatch"))][0].id' <<< "$runs")"
-          gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" | jq -e '
-            .jobs as $j | ($j|length)==5 and all($j[]; .status=="completed" and .conclusion=="success")
-            and any($j[]; .name=="backend") and any($j[]; .name=="flutter")
-            and any($j[]; .name=="release-infra")
-            and any($j[]; .name|startswith("android (admin,"))
-            and any($j[]; .name|startswith("android (customer,"))'
+          PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
   production:
     needs: gate
     runs-on: ubuntu-latest

@@ -53,9 +53,16 @@ class ProductionGateTests(unittest.TestCase):
                 return {"permission": "read" if failure == "actor" else "write", "user": USER}
             if "/git/ref/" in path:
                 return {"object": {"sha": HEAD if failure == "main" else SHA}}
-            if "/workflows/ci.yml/runs?" in path:
-                return {"workflow_runs": [{"id": 1, "head_sha": SHA, "head_branch": "main", "event": "push",
-                                           "status": "completed", "conclusion": "success"}]}
+            if "/actions/runs?branch=main&per_page=100" in path:
+                run = {"id": 1, "path": ".github/workflows/ci.yml", "head_sha": SHA,
+                       "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}
+                changes = {"wrong-workflow": {"path": ".github/workflows/apk-release.yml"},
+                           "wrong-sha": {"head_sha": HEAD}, "wrong-branch": {"head_branch": "feature"},
+                           "wrong-event": {"event": "pull_request"}, "unfinished": {"status": "in_progress"},
+                           "failed-run": {"conclusion": "failure"}}
+                run.update(changes.get(failure, {}))
+                # A successful unrelated workflow must not substitute for CI.
+                return {"workflow_runs": [{**run, "id": 2, "path": ".github/workflows/api-production.yml"}, run]}
             if "/actions/runs/" in path:
                 return {"jobs": [{"name": n, "status": "completed", "conclusion": "failure" if failure == "ci" else "success"}
                                  for n in gate.CHECKS]}
@@ -71,7 +78,8 @@ class ProductionGateTests(unittest.TestCase):
                          "body": "<!-- codex-review-state:v1 " + json.dumps(receipt) + " -->"}]
             raise AssertionError(path)
         gate.verify_release(SHA, "maintainer", "42", fake_get)
-        for failure in ("actor", "main", "ci", "stale", "codex"):
+        for failure in ("actor", "main", "ci", "stale", "codex", "wrong-workflow", "wrong-sha",
+                        "wrong-branch", "wrong-event", "unfinished", "failed-run"):
             with self.subTest(failure=failure), self.assertRaises(RuntimeError):
                 gate.verify_release(SHA, "maintainer", "42", lambda p: fake_get(p, failure))
 
