@@ -309,3 +309,38 @@ class TestDurableSignerRecovery(unittest.TestCase):
                     release.publish("customer", root)
                 resign.assert_not_called()
                 request.assert_not_called()
+
+
+class TestAdminAuthPilot(unittest.TestCase):
+    def test_audience_comes_from_validated_issue_channel(self):
+        for event, channel, audience in (("workflow_dispatch",None,release.AUDIENCE),
+                                          ("issue_comment","customer",release.AUDIENCE),
+                                          ("issue_comment","admin",release.ADMIN_PILOT_AUDIENCE)):
+            with self.subTest(event=event,channel=channel), patch.dict(os.environ,{
+                "GITHUB_EVENT_NAME":event,"ACTIONS_ID_TOKEN_REQUEST_URL":"https://example.invalid/token?x=1",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN":"test-only"},clear=True), \
+                patch.object(release,"issue_channel",return_value=channel) as validate, \
+                patch.object(release.urllib.request,"urlopen") as urlopen:
+                response=urlopen.return_value.__enter__.return_value
+                response.read.return_value=b'{"value":"test-token"}'
+                self.assertEqual(release.token(),"test-token")
+                url=urlopen.call_args.args[0].full_url
+                self.assertEqual(release.urllib.parse.parse_qs(release.urllib.parse.urlsplit(url).query)["audience"],[audience])
+                if event=="workflow_dispatch":
+                    validate.assert_not_called()
+                else:
+                    validate.assert_called_once()
+
+    def test_admin_issue_pilot_requires_exact_version_and_matching_command(self):
+        env={"CHANNEL":"admin","OPERATION":"publish","CONFIRM":"PUBLISH-admin",
+             "GITHUB_EVENT_NAME":"issue_comment","GITHUB_REPOSITORY":"doduytan750-arch/tando",
+             "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR_ID":"362975011","GITHUB_RUN_ATTEMPT":"1",
+             "PUBLISH_ENABLED":"true","BOOTSTRAP_ENABLED":"false","MIN_SUPPORTED_VERSION_CODE":"1"}
+        with patch.dict(os.environ,env,clear=True), patch.object(release,"verify_production") as verify:
+            with patch.object(release,"issue_channel",return_value="customer"):
+                with self.assertRaisesRegex(RuntimeError,"channel/operation mismatch"):
+                    release.main()
+            with patch.object(release,"issue_channel",return_value="admin"),patch.object(release,"version",return_value=("0.1.1",2)):
+                with self.assertRaisesRegex(RuntimeError,"only version"):
+                    release.main()
+            verify.assert_not_called()
