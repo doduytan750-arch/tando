@@ -78,12 +78,16 @@ async function fetchLiveJwks(fetcher) {
         // GitHub JWKS is published behind an HTTP edge. Workers fetch sends
         // no User-Agent by default and some WAFs reject anonymous clients.
         // Only headers on this fixed public HTTPS GET; never attach JWTs.
-        method: 'GET', redirect: 'error',
+        // Workers before compatibility date 2026-12-22 require an opt-in flag
+        // for redirect:'error'; without it fetch throws before network I/O.
+        // Manual mode never follows a redirect. Reject all non-success responses
+        // (and any unexpectedly followed response) rather than trusting another URL.
+        method: 'GET', redirect: 'manual',
         headers: {Accept:'application/json',
           'User-Agent':'tando-apk-release/1 (+https://github.com/doduytan750-arch/tando)'},
         signal: AbortSignal.timeout(5000)
       });
-      if (response.ok) return response;
+      if (response.ok && !response.redirected) return response;
       try { await response.body?.cancel(); } catch {}
       if (response.status !== 429 && response.status < 500) break;
     } catch {}
