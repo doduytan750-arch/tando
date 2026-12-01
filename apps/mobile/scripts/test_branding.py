@@ -26,6 +26,10 @@ class BrandingTest(unittest.TestCase):
                 self.assertEqual(asset, (resources / "mipmap-nodpi/tando_launcher.webp").read_bytes())
                 self.assertIn(f"assets/branding/{channel}.webp", (MOBILE / "pubspec.yaml").read_text())
 
+    def test_isolated_qa_copies_brand_assets(self):
+        script = (MOBILE / "scripts/build_offline_qa.sh").read_text()
+        self.assertIn('cp -R lib qa assets android_source pubspec.yaml pubspec.lock', script)
+
     def test_launcher_and_splash_use_flavor_resource(self):
         main = SOURCE / "main"
         manifest = ET.parse(main / "AndroidManifest.xml").getroot().find("application")
