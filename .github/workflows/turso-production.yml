@@ -54,14 +54,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 infra/compute/turso_gate.py
-      - name: Inspect or initialize only the fixed Turso database
+      - name: Inspect or apply a pinned migration to the fixed Turso database
         working-directory: backend
         env:
           MODE: ${{ steps.recheck.outputs.mode }}
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize|initialize-empty) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify deployed API after initialization
         if: steps.recheck.outputs.mode == 'initialize' || steps.recheck.outputs.mode == 'initialize-empty'

@@ -1,0 +1,162 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { accountFor, requireRole } from "./accounts";
+import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
+import { json, keys, field, optionalField } from "./auth-routes";
+
+type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
+const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
+const skuPattern = /^[A-Z0-9][A-Z0-9._-]{0,63}$/;
+const groupSelect = {id:true,name:true,active:true,sortOrder:true} as const;
+const includes = {details:true,variants:{orderBy:[{sortOrder:"asc" as const},{id:"asc" as const}]},group:{select:groupSelect}} as const;
+type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
+function integer(value: unknown, min:number,max:number) {
+  if (typeof value!=="number" || !Number.isSafeInteger(value) || value<min || value>max)
+    throw new ApiError(400,"invalid_field");
+  return value;
+}
+function sku(body:Record<string,unknown>) {
+  const value=field(body,"sku",64).toUpperCase();
+  if(!skuPattern.test(value)) throw new ApiError(400,"invalid_sku");
+  return value;
+}
+function id(body:Record<string,unknown>,key:string) {
+  const value=field(body,key,100);
+  if(!idPattern.test(value)) throw new ApiError(400,"invalid_field");
+  return value;
+}
+function active(body:Record<string,unknown>) {
+  if(typeof body.active!=="boolean") throw new ApiError(400,"invalid_field");
+  return body.active;
+}
+function record(value:unknown):Record<string,unknown> {
+  if(!value || typeof value!=="object" || Array.isArray(value)) throw new ApiError(400,"invalid_field");
+  return value as Record<string,unknown>;
+}
+function price(value:unknown) { return BigInt(integer(value,0,1_000_000_000_000)); }
+function present(product:Item, admin:boolean, detail:boolean) {
+  const variants=admin?product.variants:product.variants.filter(v=>v.active);
+  const prices=product.variants.length?variants.map(v=>v.priceVnd??product.priceVnd):[product.priceVnd];
+  const min=prices.length?prices.reduce((a,b)=>a<b?a:b):product.priceVnd;
+  const max=prices.length?prices.reduce((a,b)=>a>b?a:b):product.priceVnd;
+  return {id:product.id,groupId:product.groupId,groupName:product.group.name,
+    sku:product.sku,name:product.name,unit:product.unit,active:product.active,
+    priceVnd:Number(product.priceVnd),minPriceVnd:Number(min),maxPriceVnd:Number(max),
+    hasVariants:product.variants.length>0,
+    ...(detail?{description:product.details?.description??"",optionName1:product.details?.optionName1??null,
+      optionName2:product.details?.optionName2??null,variants:variants.map(v=>({
+        id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,
+        priceOverrideVnd:v.priceVnd===null?null:Number(v.priceVnd),priceVnd:Number(v.priceVnd??product.priceVnd),
+      }))}:{})};
+}
+const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
+
+function parseProduct(body:Record<string,unknown>) {
+  keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants"]);
+  const optionName1=optionalField(body,"optionName1",40)??null;
+  const optionName2=optionalField(body,"optionName2",40)??null;
+  if(optionName2 && (!optionName1 || optionName1===optionName2)) throw new ApiError(400,"invalid_field");
+  if(!Array.isArray(body.variants)||body.variants.length>40 ||
+      (!!optionName1)!==(body.variants.length>0)) throw new ApiError(400,"invalid_variants");
+  const variants=body.variants.map((raw,index)=>{
+    const v=record(raw);
+    keys(v,["id","sku","value1","value2","priceOverrideVnd","active"]);
+    const value1=field(v,"value1",60);
+    const value2=optionName2?field(v,"value2",60):field(v,"value2",60,0);
+    if(!optionName2 && value2) throw new ApiError(400,"invalid_variants");
+    return {id:v.id===undefined?undefined:id(v,"id"),sku:sku(v),value1,value2,active:active(v),
+      sortOrder:index,priceVnd:v.priceOverrideVnd===null?null:price(v.priceOverrideVnd)};
+  });
+  const product={groupId:id(body,"groupId"),sku:sku(body),name:field(body,"name",160),
+    unit:field(body,"unit",40),priceVnd:price(body.priceVnd),active:active(body)};
+  const all=[product.sku,...variants.map(v=>v.sku)];
+  if(new Set(all).size!==all.length ||
+    new Set(variants.map(v=>JSON.stringify([v.value1.toLowerCase(),v.value2.toLowerCase()]))).size!==variants.length ||
+    new Set(variants.filter(v=>v.id).map(v=>v.id)).size!==variants.filter(v=>v.id).length)
+    throw new ApiError(400,"duplicate_variant");
+  return {product,details:{description:field(body,"description",1000,0),optionName1,optionName2},variants,all};
+}
+
+async function saveProduct(db:PrismaClient, productId:string|undefined, body:Record<string,unknown>) {
+  const data=parseProduct(body);
+  return db.$transaction(async tx=>{
+    if(!await tx.productGroup.findUnique({where:{id:data.product.groupId}})) throw new ApiError(400,"invalid_group");
+    const existing=productId?await tx.product.findUnique({where:{id:productId},include:includes}):null;
+    if(productId&&!existing) throw new ApiError(404,"not_found");
+    if(existing&&existing.sku!==data.product.sku) throw new ApiError(400,"sku_immutable");
+    const old=existing?.variants??[];
+    for(const v of data.variants) {
+      if(v.id) {
+        const prior=old.find(o=>o.id===v.id);
+        if(!prior||prior.sku!==v.sku||prior.value1!==v.value1||prior.value2!==v.value2)
+          throw new ApiError(400,"variant_identity_immutable");
+      }
+    }
+    if(old.some(o=>!data.variants.some(v=>v.id===o.id))) throw new ApiError(400,"disable_variant_instead");
+    if(old.length && (existing?.details?.optionName1!==data.details.optionName1 ||
+      existing?.details?.optionName2!==data.details.optionName2)) throw new ApiError(400,"variant_identity_immutable");
+    const productConflict=await tx.product.findFirst({where:{sku:{in:data.all},...(productId?{id:{not:productId}}:{})}});
+    const variantConflict=await tx.productVariant.findFirst({where:{sku:{in:data.all},...(productId?{productId:{not:productId}}:{})}});
+    if(productConflict||variantConflict) throw new ApiError(400,"duplicate_sku");
+    const saved=existing?await tx.product.update({where:{id:existing.id},data:data.product}):await tx.product.create({data:data.product});
+    await tx.productDetails.upsert({where:{productId:saved.id},create:{productId:saved.id,...data.details},update:data.details});
+    for(const variant of data.variants) {
+      const {id:variantId,...v}=variant;
+      if(variantId) await tx.productVariant.update({where:{id:variantId},data:v});
+      else await tx.productVariant.create({data:{productId:saved.id,...v}});
+    }
+    return tx.product.findUniqueOrThrow({where:{id:saved.id},include:includes});
+  });
+}
+export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
+  return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
+    const route=req.url?.split("?")[0]??"";
+    const admin=route.startsWith("/api/v1/admin/catalog/");
+    const path=route.slice(admin?"/api/v1/admin/catalog/".length:"/api/v1/catalog/".length);
+    const method=req.method??"";
+    const groupId=/^groups\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
+    const productId=/^products\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
+    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId) return false;
+    checkOrigin(req,neon.config.origin);
+    const token=sessionToken(req);
+    if(!token) throw new ApiError(401,"unauthorized");
+    requireRole(await accountFor(db,await neon.identity(token)),admin?"ADMIN":"CUSTOMER");
+    const allowed=path==="groups"?(admin?["GET","POST"]:["GET"]):
+      path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
+      groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
+    if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
+    if(path==="groups" && method==="GET") {
+      const groups=await db.productGroup.findMany({where:admin?{}:{active:true},select:groupSelect,
+        orderBy:[{sortOrder:"asc"},{name:"asc"}],take:300});
+      send(res,200,{groups});
+    } else if(path==="groups" || groupId) {
+      const body=await json(req);
+      keys(body,["name","active","sortOrder"]);
+      const data={name:field(body,"name",120),active:active(body),sortOrder:integer(body.sortOrder,0,100000)};
+      if(groupId&&!await db.productGroup.findUnique({where:{id:groupId}})) throw new ApiError(404,"not_found");
+      const group=groupId?await db.productGroup.update({where:{id:groupId},data,select:groupSelect}):
+        await db.productGroup.create({data,select:groupSelect});
+      send(res,groupId?200:201,{group});
+    } else if(path==="products/search") {
+      const body=await json(req);keys(body,["query","groupId","offset"]);
+      const query=field(body,"query",100,0);
+      const filter=body.groupId===null?undefined:id(body,"groupId");
+      const offset=integer(body.offset,0,100000);
+      const search:Prisma.ProductWhereInput=query?{OR:[
+        {name:{contains:query}},{sku:{contains:query.toUpperCase()}},
+        {variants:{some:{...(admin?{}:{active:true}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
+      ]}:{};
+      const products=await db.product.findMany({where:{AND:[admin?{}:visible,search,...(filter?[{groupId:filter}]:[])]},
+        include:includes,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
+      send(res,200,{products:products.slice(0,30).map(p=>present(p,admin,false)),nextOffset:products.length>30?offset+30:null});
+    } else if(productId&&method==="GET") {
+      const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
+      if(!product) throw new ApiError(404,"not_found");
+      send(res,200,{product:present(product,admin,true)});
+    } else {
+      const saved=await saveProduct(db,productId,await json(req));
+      send(res,productId?200:201,{product:present(saved,true,true)});
+    }
+    return true;
+  };
+}
