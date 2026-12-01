@@ -30,14 +30,15 @@ class TursoGateTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(RuntimeError):
                 turso_gate.authorize(*self.owner(body))
 
-    def test_explicit_ordering_backup_waiver_only(self):
-        cmd = "/turso migrate-ordering " + SHA + " no-backup-accepted"
+    def test_ordering_empty_recovery_requires_separate_mode(self):
+        cmd = "/turso migrate-ordering " + SHA + " verify-empty-recovery"
         env, event = self.owner(cmd)
-        self.assertEqual(turso_gate.authorize(env, event)[0], "migrate-ordering")
-        for body in ["/turso migrate-ordering " + HEAD + " no-backup-accepted",
+        self.assertEqual(turso_gate.authorize(env, event)[0], "migrate-ordering-empty-recovery")
+        for body in ["/turso migrate-ordering " + HEAD + " verify-empty-recovery",
                      cmd + "\n", cmd + " backup-confirmed",
-                     "/turso initialize " + SHA + " no-backup-accepted",
-                     "/turso migrate-catalog " + SHA + " no-backup-accepted"]:
+                     "/turso migrate-ordering " + SHA + " no-backup-accepted",
+                     "/turso initialize " + SHA + " verify-empty-recovery",
+                     "/turso migrate-catalog " + SHA + " verify-empty-recovery"]:
             with self.subTest(body=body), self.assertRaises(RuntimeError):
                 turso_gate.authorize(*self.owner(body))
         for modified in [{**env, "GITHUB_ACTOR_ID": "1"},

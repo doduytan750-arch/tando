@@ -47,6 +47,23 @@ class ProductionGateTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(RuntimeError):
                 gate.event_authorization(ENV, event)
 
+    def test_main_ci_on_second_page(self):
+        run = {"id": 42, "path": ".github/workflows/ci.yml", "head_sha": SHA,
+               "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}
+        pages = []
+        def get(path):
+            if "/git/ref/" in path:
+                return {"object": {"sha": SHA}}
+            if "/actions/runs?" in path:
+                page = int(path.rsplit("=", 1)[1])
+                pages.append(page)
+                return {"workflow_runs": [{**run, "path": ".github/workflows/api-production.yml"}] * 100 if page == 1 else [run]}
+            if "/actions/runs/42/jobs?" in path:
+                return {"jobs": [{"name": n, "status": "completed", "conclusion": "success"} for n in gate.CHECKS]}
+            raise AssertionError(path)
+        gate.verify_main_ci(SHA, get)
+        self.assertEqual(pages, [1, 2])
+
     def test_release_gates(self):
         def fake_get(path, failure=None):
             if "/permission" in path:

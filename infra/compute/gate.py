@@ -59,12 +59,18 @@ def verify_main_ci(sha, get=api):
             "main advanced; send a new command")
     # The workflow-specific combined head_sha/status filter can omit a completed
     # run. Use the repository's main run list and verify every field locally.
-    runs = get(prefix + "/actions/runs?branch=main&per_page=100")
-    valid = [r for r in runs.get("workflow_runs", [])
-             if r.get("path") == ".github/workflows/ci.yml"
-             and r.get("head_sha") == sha and r.get("head_branch") == "main"
-             and r.get("event") in ("push", "workflow_dispatch")
-             and r.get("status") == "completed" and r.get("conclusion") == "success"]
+    page = 1
+    while True:
+        runs = get(prefix + "/actions/runs?branch=main&per_page=100&page=" + str(page))
+        entries = runs.get("workflow_runs", [])
+        valid = [r for r in entries
+                 if r.get("path") == ".github/workflows/ci.yml"
+                 and r.get("head_sha") == sha and r.get("head_branch") == "main"
+                 and r.get("event") in ("push", "workflow_dispatch")
+                 and r.get("status") == "completed" and r.get("conclusion") == "success"]
+        if valid or len(entries) < 100:
+            break
+        page += 1
     require(bool(valid), "exact main CI has not passed")
     jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
     require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
