@@ -14,12 +14,13 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-from check_release_approval import require_current_actor
+from check_release_approval import require_current_actor, require_issue_command
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGES = {"admin": "vn.tando.sales", "customer": "vn.tando.order"}
 AUDIENCE = "tando-apk-release-v1"
 MAX_APK = 100 * 1024 * 1024
+BUILD_TOOLS_VERSION = "36.0.0"
 
 def require(condition, message):
     if not condition:
@@ -166,12 +167,23 @@ def version():
     return name,code
 
 def build_tools():
-    sdk = pathlib.Path(os.environ["ANDROID_HOME"])/"build-tools"
-    candidates = sorted((p for p in sdk.iterdir() if re.fullmatch(r"\d+\.\d+\.\d+",p.name)
-                         and (p/"apksigner").is_file() and (p/"aapt").is_file()),
-                        key=lambda p:tuple(map(int,p.name.split("."))))
-    require(bool(candidates),"Android build tools missing")
-    return candidates[-1]
+    # Never silently select a newer CLI with incompatible output semantics.
+    tools = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools" / BUILD_TOOLS_VERSION
+    require(all((tools / binary).is_file() for binary in ("apksigner", "aapt", "zipalign")),
+            "pinned Android build tools missing: " + BUILD_TOOLS_VERSION)
+    return tools
+
+def verified_signer(certs):
+    """Parse only the pinned, independently cryptographically verified CLI output.
+
+    Unrecognized output is a tool/format failure, not a mismatched certificate.
+    Never use a public-key digest or stamp certificate as the APK signer.
+    """
+    counts = re.findall(r"(?m)^Number of signers: ([0-9]+)[ \t]*\r?$", certs)
+    require(counts == ["1"], "APK must have exactly one verified signer")
+    hashes = re.findall(r"(?m)^Signer #([0-9]+) certificate SHA-256 digest: ([0-9a-fA-F]{64})[ \t]*\r?$", certs)
+    require(len(hashes) == 1 and hashes[0][0] == "1", "APK signer certificate output unrecognized")
+    return hashes[0][1].lower()
 
 def verify_apk(apk,ch,name,code,signer):
     tools=build_tools()
@@ -182,8 +194,9 @@ def verify_apk(apk,ch,name,code,signer):
     require(minimum_sdk and int(minimum_sdk.group(1))>=23,"APK minimum SDK must support secure sessions")
     require("application-debuggable" not in info, "release APK must not be debuggable")
     certs=subprocess.check_output([str(tools/"apksigner"),"verify","--verbose","--print-certs",str(apk)],text=True)
-    hashes=re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",certs)
-    require(len(hashes)==1 and hashes[0].lower()==signer,"APK signer mismatch")
+    actual = verified_signer(certs)
+    print(f"APK signer verification: build-tools={BUILD_TOOLS_VERSION}, expected={signer}, actual={actual}", flush=True)
+    require(actual == signer,"APK signer mismatch")
 
 def sign_with_durable_key(apk, key, password, directory):
     """Final-sign a mismatched Flutter APK with the existing R2-provisioned identity.
@@ -299,11 +312,14 @@ def main():
     ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
     require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
-            and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+            and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
             and re.fullmatch(r"[1-9][0-9]*",os.environ.get("GITHUB_ACTOR_ID","")) is not None
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
+    if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+        require(operation == "publish" and ch == "customer", "issue command is Customer publish only")
+        require_issue_command()
     if operation != "verify":
         enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if operation=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
         require(os.environ.get(enabled)=="true" and os.environ.get(disabled)=="false",
