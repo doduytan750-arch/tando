@@ -1,15 +1,15 @@
 import { appRoot } from "@prisma/composer";
-import { envParam, envSecret } from "@prisma/composer-prisma-cloud";
+import { variable } from "@prisma/composer-prisma-cloud";
 import api from "./service.mjs";
 
 // Only Compute. Existing Turso is external; no Prisma database or migration resource.
+// Composer 0.40 uses provisioned platform variables, not envParam/envSecret.
 export default appRoot("tando", ({ provision }) => {
+  const tursoUrl = provision(variable({ name: "TURSO_DATABASE_URL" }));
+  const tursoToken = provision(variable.secret({ name: "TURSO_AUTH_TOKEN" }));
+  const neonAuthUrl = provision(variable({ name: "NEON_AUTH_BASE_URL" }));
+  const authOrigin = provision(variable({ name: "TANDO_AUTH_ORIGIN" }));
   provision(api, {
-    input: {
-      tursoUrl: envParam("TURSO_DATABASE_URL"),
-      tursoToken: envSecret("TURSO_AUTH_TOKEN"),
-      neonAuthUrl: envParam("NEON_AUTH_BASE_URL"),
-      authOrigin: envParam("TANDO_AUTH_ORIGIN"),
-    },
+    input: { tursoUrl, tursoToken, neonAuthUrl, authOrigin },
   });
 });
