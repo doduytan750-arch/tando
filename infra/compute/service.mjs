@@ -5,6 +5,8 @@ import { type } from "arktype";
 
 export default compute({
   name: "api",
+  // Composer 0.40 requires deps even for an external-DB-only service.
+  deps: {},
   input: type({
     tursoUrl: "string",
     tursoToken: secretString(),

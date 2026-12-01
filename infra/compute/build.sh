@@ -7,6 +7,9 @@ export DATABASE_URL="file:./build-only.db"
 npm --prefix ../../backend ci
 npm --prefix ../../backend run db:generate
 npm --prefix ../../backend run build
+# Check the actual pinned Composer API types, not just imports of descriptors.
+../../backend/node_modules/.bin/tsc --allowJs --checkJs --noEmit --strict --skipLibCheck \
+  --target ES2022 --module ESNext --moduleResolution Bundler service.mjs module.mjs prisma.config.ts
 rm -rf dist
 mkdir -p dist/src dist/node_modules/.prisma
 cp -R ../../backend/dist/src/. dist/src/

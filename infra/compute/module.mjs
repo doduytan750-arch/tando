@@ -10,6 +10,7 @@ export default appRoot("tando", ({ provision }) => {
   const neonAuthUrl = provision(variable({ name: "NEON_AUTH_BASE_URL" }));
   const authOrigin = provision(variable({ name: "TANDO_AUTH_ORIGIN" }));
   provision(api, {
+    deps: {},
     input: { tursoUrl, tursoToken, neonAuthUrl, authOrigin },
   });
 });
