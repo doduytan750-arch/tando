@@ -159,6 +159,27 @@ export async function grantInitialAdmin(client, raw, plan = reviewedPlan()) {
   return result;
 }
 
+// The deployment must not listen on HTTP until the one-time operation has
+// returned its verified outcome. Close the maintenance connection on every path.
+// CONSUMED means a durable, valid grant receipt exists but access was subsequently
+// revoked: permit ordinary service restart without restoring the role.
+export async function startAfterAdminGrant(client, readGrant, startApi, plan = reviewedPlan()) {
+  let grant;
+  try {
+    const result = await runMaintenance(client, "inspect", plan);
+    if (result.state !== "INITIALIZED") throw new Refusal("First schema not confirmed.");
+    grant = await grantInitialAdmin(client, readGrant(), plan);
+    if (!["GRANTED", "ALREADY_GRANTED", "CONSUMED"].includes(grant))
+      throw new Refusal("Unknown initial admin grant outcome.");
+  } finally {
+    client.close();
+  }
+  console.log("Tân Đô production first schema: verified");
+  console.log("Tân Đô initial administrator grant: " + grant);
+  await startApi();
+  return grant;
+}
+
 export async function initialize(client, plan = reviewedPlan()) {
   // No read-only replica check can authorize writes: recheck under BEGIN IMMEDIATE.
   const tx = await client.transaction("write");
