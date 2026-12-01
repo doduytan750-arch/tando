@@ -1,4 +1,4 @@
-import { authorize, bytes64, JWKS_SNAPSHOT_KEY, JWKS_MAX_BYTES } from './oidc.mjs';
+import { authorize, bytes64, AUDIENCE, ADMIN_PILOT_AUDIENCE, JWKS_SNAPSHOT_KEY, JWKS_MAX_BYTES } from './oidc.mjs';
 const PACKAGES = Object.freeze({admin:'vn.tando.sales', customer:'vn.tando.order'});
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_APK = 100 * 1024 * 1024;
@@ -14,12 +14,24 @@ const validCode = n => Number.isSafeInteger(n) && n > 0 && n <= 2100000000;
 const apkKey = (ch,v) => ch+'/releases/'+v+'/tando-'+ch+'.apk';
 const historyKey = (ch,v) => ch+'/releases/'+v+'/manifest.json';
 const signingKey = ch => '_private/signing/'+ch+'.json';
-// Customer first-release is approved. Admin remains independently disabled
-// until a separately reviewed LOT 09 authorization flips the Worker gate.
-// Missing/invalid gate values MUST deny Admin, even if global publish=true.
-const canPublish = (env,ch) => env.PUBLISH_ENABLED==='true' &&
-  env.SIGNING_BOOTSTRAP_ENABLED==='false' &&
-  (ch==='customer' || (ch==='admin' && env.ADMIN_PUBLISH_ENABLED==='true'));
+// Only the separately authorized owner command may consume the first Admin
+// authentication pilot. General Admin publishing remains disabled until LOT 09.
+const isAdminPilot = claims => claims.aud===ADMIN_PILOT_AUDIENCE &&
+  claims.event_name==='issue_comment' && claims.actor_id==='362975011';
+const normalAudience = claims => claims.aud===AUDIENCE;
+const canBootstrap = (env,claims) => normalAudience(claims) &&
+  claims.event_name==='workflow_dispatch' &&
+  env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='false';
+async function canPublish(env,ch,claims,bucket) {
+  if(env.PUBLISH_ENABLED!=='true' || env.SIGNING_BOOTSTRAP_ENABLED!=='false') return false;
+  if(isAdminPilot(claims)) return ch==='admin' &&
+    env.ADMIN_AUTH_PILOT_ENABLED==='true' && env.ADMIN_PUBLISH_ENABLED==='false' &&
+    !(await bucket.head('admin/latest.json'));
+  if(!normalAudience(claims)) return false;
+  if(ch==='customer') return true;
+  return ch==='admin' && claims.event_name==='workflow_dispatch' &&
+    env.ADMIN_PUBLISH_ENABLED==='true' && env.ADMIN_AUTH_PILOT_ENABLED==='false';
+}
 export function validateManifest(m,ch,v) {
   return m && exists(PACKAGES,ch) && m.schema === 1 && m.app === ch && m.channel === ch &&
     m.packageName === PACKAGES[ch] && validCode(v) && m.versionCode === v &&
@@ -129,6 +141,9 @@ async function stage(req,bucket,ch,v) {
 async function promote(req,bucket,env,ch,v,claims) {
   const raw=await boundedJson(req,12000);
   if(!validateManifest(raw,ch,v)) return error(400,'invalid_manifest');
+  if(isAdminPilot(claims) && (ch!=='admin' || v!==1 ||
+      raw.versionName!=='0.1.0' || raw.minSupportedVersionCode!==1))
+    return error(403,'admin_pilot_version_only');
   const m=cleanManifest(raw), current=await readLatest(bucket,ch);
   if(current && v<=current.value.versionCode) return error(409,'non_monotonic_version');
   if(current && m.minSupportedVersionCode<current.value.minSupportedVersionCode) return error(409,'min_version_regression');
@@ -184,10 +199,12 @@ export function handler(auth=authorize) {
         return json({ok:true,wrapKeysReady,oidcKeySource,
           bootstrapEnabled:env.SIGNING_BOOTSTRAP_ENABLED==='true',
           publishEnabled:env.PUBLISH_ENABLED==='true',
-          publishChannels:{admin:canPublish(env,'admin'),customer:canPublish(env,'customer')},
+          publishChannels:{admin:await canPublish(env,'admin',claims,bucket),customer:await canPublish(env,'customer',claims,bucket)},
           gatesValid:['true','false'].includes(env.SIGNING_BOOTSTRAP_ENABLED) &&
             ['true','false'].includes(env.PUBLISH_ENABLED) &&
             ['true','false'].includes(env.ADMIN_PUBLISH_ENABLED) &&
+            ['true','false'].includes(env.ADMIN_AUTH_PILOT_ENABLED) &&
+            !(env.ADMIN_PUBLISH_ENABLED==='true' && env.ADMIN_AUTH_PILOT_ENABLED==='true') &&
             !(env.SIGNING_BOOTSTRAP_ENABLED==='true' && env.PUBLISH_ENABLED==='true'),
           signingInitialized:{admin:!!await bucket.head(signingKey('admin')),customer:!!await bucket.head(signingKey('customer'))}});
       }
@@ -196,17 +213,22 @@ export function handler(auth=authorize) {
       const claims=await auth(req,undefined,undefined,{loadSnapshot:()=>readJwksSnapshot(bucket)});
       if(!claims) return error(401,'unauthorized');
       const [,ch,op,ver,action]=path;
-      // Owner issue commands can only publish Customer. They cannot read Admin
-      // signing material or initialize either signing key, even if gates change.
+      // An issue token is restricted by its signed audience, and can never
+      // initialize signing. The Admin pilot cannot touch Customer or later codes.
       if(claims.event_name==='issue_comment' &&
-        (ch!=='customer' || (op==='signing' && req.method!=='GET')))
-        return error(403,'issue_command_customer_publish_only');
+        (ch!==(isAdminPilot(claims)?'admin':'customer') ||
+         (op==='signing' && req.method!=='GET')))
+        return error(403,'issue_command_channel_only');
+      if(isAdminPilot(claims) && op!=='signing' && ver!=='1')
+        return error(403,'admin_pilot_version_only');
       if(op==='signing') {
         if(req.method==='PUT') {
-          if(env.SIGNING_BOOTSTRAP_ENABLED!=='true' || env.PUBLISH_ENABLED!=='false') return error(403,'bootstrap_disabled');
+          if(!canBootstrap(env,claims)) return error(403,'bootstrap_disabled');
           return await initSigning(req,bucket,env,ch);
         }
         if(req.method==='GET') {
+          if(!canBootstrap(env,claims) && !await canPublish(env,ch,claims,bucket))
+            return error(403,'signing_access_disabled');
           const s=await loadSigning(bucket,env,ch);
           return s?json(s):error(404,'signing_missing');
         }
@@ -214,7 +236,7 @@ export function handler(auth=authorize) {
       }
       const v=Number(ver);
       if(!validCode(v)||String(v)!==ver) return error(400,'invalid_version');
-      if(!canPublish(env,ch)) return error(403,'publish_disabled');
+      if(!await canPublish(env,ch,claims,bucket)) return error(403,'publish_disabled');
       if(action==='apk' && req.method==='PUT') return await stage(req,bucket,ch,v);
       if(action==='apk' && req.method==='GET') {
         const key=apkKey(ch,v),head=await bucket.head(key);

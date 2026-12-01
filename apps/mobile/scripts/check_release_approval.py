@@ -11,6 +11,7 @@ REPO = "doduytan750-arch/tando"
 ENVIRONMENT = "apk-production"
 OWNER_ID = "362975011"
 ISSUE_COMMAND = "/apk publish customer"
+ADMIN_PILOT_COMMAND = "/apk publish admin-auth-pilot"
 # Reuse the existing production command authorization, exact CI and Codex checks.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "infra" / "compute"))
 from gate import event_authorization, verify_release
@@ -54,13 +55,24 @@ def api(path):
     result = subprocess.run(["gh", "api", path], capture_output=True, check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
-def require_issue_command():
+def validated_issue_command():
     """Only the repository owner's exact, SHA-bound new Issue #1 comment."""
     require(os.environ.get("GITHUB_ACTOR_ID") == OWNER_ID,
             "APK issue command requires the repository owner")
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
         event = json.load(f)
-    return event_authorization(os.environ, event, command=ISSUE_COMMAND, require_sha=True)
+    sha = os.environ.get("GITHUB_SHA", "")
+    body = (event.get("comment") or {}).get("body")
+    for channel, command in (("customer", ISSUE_COMMAND), ("admin", ADMIN_PILOT_COMMAND)):
+        if body == command + " " + sha:
+            return channel, event_authorization(os.environ, event, command=command, require_sha=True)
+    raise RuntimeError("exact Customer or Admin auth pilot command required")
+
+def require_issue_command():
+    return validated_issue_command()[1]
+
+def issue_channel():
+    return validated_issue_command()[0]
 
 def require_current_actor():
     """Query current access, never reuse the dispatch-time permission result."""

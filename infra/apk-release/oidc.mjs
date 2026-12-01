@@ -4,6 +4,7 @@ export const JWKS_SNAPSHOT_KEY = '_private/oidc/github-jwks.json';
 export const JWKS_MAX_AGE = 3600;
 export const JWKS_MAX_BYTES = 65536;
 export const AUDIENCE = 'tando-apk-release-v1';
+export const ADMIN_PILOT_AUDIENCE = 'tando-apk-admin-auth-pilot-v1';
 const repo = 'doduytan750-arch/tando';
 const ownerId = '362975011', repoId = '1477542537';
 const workflow = repo + '/.github/workflows/apk-release.yml@refs/heads/main';
@@ -21,7 +22,8 @@ export function claimsFailure(c, now = Math.floor(Date.now()/1000)) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return 'claims_shape';
   const checks = {
     iss: c.iss === ISSUER,
-    aud: c.aud === AUDIENCE,
+    aud: c.aud === AUDIENCE || (c.aud === ADMIN_PILOT_AUDIENCE &&
+      c.event_name === 'issue_comment' && c.actor_id === ownerId),
     sub: subjects.has(c.sub),
     repository: c.repository === repo,
     repository_id: c.repository_id === repoId,
