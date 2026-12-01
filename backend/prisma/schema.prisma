@@ -53,6 +53,7 @@ model Customer {
   addresses CustomerAddress[]
   invoice CustomerInvoice?
   orders Order[]
+  cart CustomerCart?
 
 
   @@map("customers")
@@ -124,6 +125,7 @@ model Order {
   updatedAt DateTime @updatedAt
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
   items OrderItem[]
+  checkout OrderCheckout?
   history OrderStatusHistory[]
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
@@ -238,4 +240,21 @@ model ProductVariant {
   @@unique([productId, value1, value2])
   @@index([productId, active])
   @@map("product_variants")
+}
+
+model CustomerCart {
+  customerId String @id
+  version String
+  linesJson String
+  updatedAt DateTime @updatedAt
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  @@map("customer_carts")
+}
+
+model OrderCheckout {
+  orderId String @id
+  requestHash String
+  snapshotJson String
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  @@map("order_checkouts")
 }
