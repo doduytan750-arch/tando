@@ -213,10 +213,12 @@ class _OrdersPanelState extends State<OrdersPanel> {
     try {
       final result = await widget.client.call('orders/search',method:'POST',body:{'offset':more?next:0});
       final data = rows(result.data['orders']);
-      if (mounted) setState(() {
-        orders = more ? [...orders,...data] : data;
-        next = result.data['nextOffset'] as int?;
-      });
+      if (mounted) {
+        setState(() {
+          orders = more ? [...orders,...data] : data;
+          next = result.data['nextOffset'] as int?;
+        });
+      }
     } catch (e) { fail(e); }
     finally { if (mounted) setState(() => busy=false); }
   }

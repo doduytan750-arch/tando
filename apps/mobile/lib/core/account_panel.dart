@@ -61,10 +61,12 @@ class _AccountPanelState extends State<AccountPanel> {
         throw const AuthFailure('invalid_response');
       }
       for(final item in a) { itemId(item); }
-      if(mounted) setState(() {
-        profile=p;addresses=a;invoice=bill;
-        locations={for(final pin in pins) pin['addressId'] as String:pin};
-      });
+      if (mounted) {
+        setState(() {
+          profile=p;addresses=a;invoice=bill;
+          locations={for(final pin in pins) pin['addressId'] as String:pin};
+        });
+      }
     } catch(e) { fail(e); }
     finally { if(mounted) setState(()=>busy=false); }
   }

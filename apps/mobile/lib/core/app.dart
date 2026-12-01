@@ -142,7 +142,7 @@ class _FoundationShellState extends State<_FoundationShell> {
                 ? CatalogPanel(admin: admin, api: widget.api, token: widget.token,
                     sessionError: widget.sessionError, onAdd: admin ? null : (items) async {
                       await ordering.add(items);
-                      if (mounted) {
+                      if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã thêm vào giỏ hàng.')));
                       }
                     })
