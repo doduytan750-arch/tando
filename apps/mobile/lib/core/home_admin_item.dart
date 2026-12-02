@@ -203,7 +203,10 @@ class _HomeItemEditorState extends State<HomeItemEditor> {
     } else {
       choice = await widget.catalog.choose(context, kind);
     }
-    if (mounted && choice != null && kind == _action) setState(() => _target = choice.id);
+    final targetId = choice?.id;
+    if (mounted && targetId != null && kind == _action) {
+      setState(() => _target = targetId);
+    }
   }
 
   Widget _targetLabel() {
@@ -225,9 +228,11 @@ class _HomeItemEditorState extends State<HomeItemEditor> {
       item.addAll({'description': _description.text.trim(), 'album': List.of(_album)});
     } else {
       item['action'] = _action == 'none' ? {'type': 'none'} : {'type': _action, 'targetId': _target};
-      if (popup) item.addAll({'description': _description.text.trim(),
-        'buttonLabel': _action == 'none' ? '' : _label.text.trim(),
-        'cooldownSeconds': int.tryParse(_cooldown.text.trim())});
+      if (popup) {
+        item.addAll({'description': _description.text.trim(),
+          'buttonLabel': _action == 'none' ? '' : _label.text.trim(),
+          'cooldownSeconds': int.tryParse(_cooldown.text.trim())});
+      }
     }
     return widget.validate(item);
   }

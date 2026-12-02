@@ -104,8 +104,10 @@ class HomeReferenceLabel extends StatelessWidget {
     future: catalog.lookup(kind, id),
     builder: (context, snapshot) {
       final choice = snapshot.data;
-      if (choice != null) return Text(choice.active ? choice.title : '${choice.title} (đã tắt)',
-        maxLines: 2, overflow: TextOverflow.ellipsis);
+      if (choice != null) {
+        return Text(choice.active ? choice.title : '${choice.title} (đã tắt)',
+          maxLines: 2, overflow: TextOverflow.ellipsis);
+      }
       if (snapshot.hasError) return Text('Không đọc được mục: $id', maxLines: 2, overflow: TextOverflow.ellipsis);
       return const Text('Đang tải tên…');
     },
