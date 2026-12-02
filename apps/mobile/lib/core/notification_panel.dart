@@ -24,8 +24,10 @@ class PushDevice {
   static Future<void> revoke(AuthApi api,String session) async {
     try {
       final id=await _native.invokeMethod<String>('installationId');
-      if(id!=null)await api.call('/api/v1/me/devices/revoke',method:'POST',
-        body:{'installationId':id},token:session).timeout(const Duration(seconds:5));
+      if(id!=null) {
+        await api.call('/api/v1/me/devices/revoke',method:'POST',
+          body:{'installationId':id},token:session).timeout(const Duration(seconds:5));
+      }
     }catch(_){/* native session clear already invalidated the local recipient */}
   }
 }
@@ -53,9 +55,11 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)refresh();});
-    if(widget.api is TandoAuthApi)timer=Timer.periodic(const Duration(seconds:30),(_){
-      if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
-    });
+    if(widget.api is TandoAuthApi) {
+      timer=Timer.periodic(const Duration(seconds:30),(_){
+        if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
+      });
+    }
   }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.resumed)refresh();}

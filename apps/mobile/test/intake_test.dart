@@ -27,10 +27,12 @@ class IntakeFixture implements AuthApi {
       order['status']=body?['status'];order['revision']='2026-12-02T00:01:00.000Z';
       return AuthReply({'order':Map.of(order)});
     }
-    if(path=='/api/v1/me/notifications'||path=='/api/v1/me/notifications/search')return AuthReply({
+    if(path=='/api/v1/me/notifications'||path=='/api/v1/me/notifications/search') {
+      return AuthReply({
       'unread':unread,'nextOffset':null,'notifications':[{'id':'n','orderId':'o','title':'Đơn hàng mới',
         'body':'Có đơn hàng cần xử lý','createdAt':'2026-12-02T00:00:00.000Z','readAt':unread==0?'2026-12-02T00:00:01.000Z':null}],
-    });
+      });
+    }
     if(path=='/api/v1/me/notifications/read'){unread=0;return const AuthReply({'ok':true,'unread':0});}
     throw const AuthFailure('not_found',404);
   }

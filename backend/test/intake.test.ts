@@ -21,8 +21,9 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
   const server=createApi(async()=>{},createAuthRoutes(db,provider));
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+  const root="http://127.0.0.1:"+addr.port+"/api/v1/";
   async function call(path:string,who:string|undefined,method="GET",body?:object){
-    const response=await fetch("http://127.0.0.1:"+addr.port+"/api/v1/"+path,{method,headers:{
+    const response=await fetch(root+path,{method,headers:{
       "X-Tando-Client":"android",...(who?{Authorization:"Bearer "+who+".signed"}:{}),
       ...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
     return {status:response.status,data:await response.json()};

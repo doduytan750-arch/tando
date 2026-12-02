@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_panel.dart';
+import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
 
 String operationId() {
@@ -241,7 +242,7 @@ class _ReasonDialogState extends State<_ReasonDialog>{
 class _LineDraft{
   _LineDraft(this.itemId,this.productId,this.variantId,this.sku,this.name,this.unit,int quantity,int price)
     :quantity=TextEditingController(text:'$quantity'),price=TextEditingController(text:'$price');
-  factory _LineDraft.existing(Map<String,dynamic> x)=>_LineDraft(itemId(x),x['productId'] as String?,x['variantId'] as String?,
+  factory _LineDraft.existing(Map<String,dynamic> x)=>_LineDraft(catalog.itemId(x),x['productId'] as String?,x['variantId'] as String?,
     asText(x['sku']),asText(x['name']),asText(x['unit']),x['quantity'] as int,x['unitPriceVnd'] as int);
   final String? itemId,productId,variantId;
   final String sku,name,unit;
