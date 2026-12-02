@@ -70,9 +70,13 @@ class _CartPanelState extends State<CartPanel> {
   void initState() { super.initState(); load(); }
   @override
   void dispose() { notes.dispose(); super.dispose(); }
-  void fail(Object e) {
+  void fail(Object e, {bool operation = false}) {
     if (!mounted) return;
-    setState(() => error = authMessage(e));
+    if (operation) {
+      tandoToast(context, authMessage(e), error: true);
+    } else {
+      setState(() => error = authMessage(e));
+    }
     if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
   }
   Future<void> load() async {
@@ -107,8 +111,11 @@ class _CartPanelState extends State<CartPanel> {
     setState(() {busy = true;error = null;});
     try {
       final updated = await widget.client.replace(cart!,refs);
-      if (mounted) setState(() => cart = updated);
-    } catch (e) { fail(e); }
+      if (mounted) {
+        setState(() => cart = updated);
+        tandoToast(context,'Đã cập nhật giỏ hàng.');
+      }
+    } catch (e) { fail(e, operation: true); }
     finally { if (mounted) setState(() => busy = false); }
   }
   Future<void> submit() async {
@@ -128,7 +135,7 @@ class _CartPanelState extends State<CartPanel> {
       if (!mounted) return;
       // Keep the exact revision and payload on ambiguous network/server failures.
       if (e is AuthFailure && e.status >= 400 && e.status < 500) pending = null;
-      fail(e);
+      fail(e, operation: true);
       if (pending != null) setState(() => error = 'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.');
     } finally { if (mounted) setState(() => busy = false); }
   }
@@ -342,6 +349,10 @@ class _OrdersPanelState extends State<OrdersPanel> {
     final items = rows(detail['items']);
     final bill = detail['invoice'] == null ? null : row(detail['invoice']);
     final buy = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       title:Text(asText(detail['code'])),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(orderStatus(detail['status'])),
@@ -371,12 +382,24 @@ class _OrdersPanelState extends State<OrdersPanel> {
       final skipped = reply.data['skipped'];
       if (!mounted) return;
       if (skipped is List && skipped.isNotEmpty) {
-        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Một số mặt hàng không thể mua lại'),
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Một số mặt hàng không thể mua lại'),
           content:SingleChildScrollView(child:Text(skipped.join('\n'))),
           actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Xem giỏ hàng'))]));
       }
-      if (mounted) widget.openCart();
-    } catch(e) { fail(e); }
+      if (mounted) {
+        tandoToast(context,'Đã cập nhật giỏ hàng theo giá hiện hành.');
+        widget.openCart();
+      }
+    } catch(e) {
+      if (mounted) {
+        tandoToast(context,authMessage(e),error:true);
+        if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
+      }
+    }
     finally { if(mounted) setState(() => busy=false); }
   }
   @override

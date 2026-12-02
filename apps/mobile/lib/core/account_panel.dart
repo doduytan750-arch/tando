@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'auth_api.dart';
+import 'ui_feedback.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 
 class AccountPanel extends StatefulWidget {
@@ -79,11 +80,18 @@ class _AccountPanelState extends State<AccountPanel> {
       location:gps?locations[id]:null,save:(body) async {await call(path,method:method,body:body);},
       sessionError:widget.sessionError,
     ));
-    if(mounted && changed==true) await load();
+    if(mounted && changed==true) {
+      tandoToast(context,'Đã lưu thông tin.');
+      await load();
+    }
   }
   Future<void> remove(Map<String,dynamic> item) async {
     if(busy) return;
     final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       title:const Text('Xóa địa chỉ này?'),actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Hủy')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xóa')),
@@ -93,8 +101,13 @@ class _AccountPanelState extends State<AccountPanel> {
     setState(() {busy=true;message=null;});
     try {
       await call('addresses/${itemId(item)}',method:'DELETE');
-      if(mounted) {setState(()=>busy=false);await load();}
-    } catch(e) {fail(e);}
+      if(mounted) {tandoToast(context,'Đã xóa địa chỉ.');setState(()=>busy=false);await load();}
+    } catch(e) {
+      if(mounted){
+        tandoToast(context,authMessage(e),error:true);
+        if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
+      }
+    }
     finally {if(mounted) setState(()=>busy=false);}
   }
   String preview(Map<String,dynamic>? values,List<_Field> fields) {
@@ -161,13 +174,12 @@ class _AccountEditorState extends State<_AccountEditor> {
   late double? latitude=(widget.location?['latitude'] as num?)?.toDouble();
   late double? longitude=(widget.location?['longitude'] as num?)?.toDouble();
   bool busy=false,locating=false;
-  String? error;
   bool get locked=>busy||locating;
   @override
   void dispose(){for(final controller in controllers.values){controller.dispose();}super.dispose();}
   Future<void> locate() async {
     if(locked) return;
-    setState(() {locating=true;error=null;});
+    setState(()=>locating=true);
     try{
       final value=await _locationChannel.invokeMapMethod<String,dynamic>('current');
       final lat=value?['latitude'],lng=value?['longitude'];
@@ -176,27 +188,32 @@ class _AccountEditorState extends State<_AccountEditor> {
       }
       if(mounted) setState(() {latitude=lat.toDouble();longitude=lng.toDouble();});
     } catch(_){
-      if(mounted) setState(()=>error='Không lấy được định vị. Kiểm tra quyền vị trí, bật GPS hoặc nhập địa chỉ thủ công.');
+      if(mounted){tandoToast(context,'Không lấy được định vị. Kiểm tra quyền vị trí hoặc bật GPS.',error:true);}
     } finally{if(mounted) setState(()=>locating=false);}
   }
   Future<void> save() async {
     if(locked) return;
     if(widget.requiredFields.any((k)=>controllers[k]!.text.trim().isEmpty)){
-      setState(()=>error='Vui lòng nhập đủ thông tin bắt buộc.');return;
+      tandoToast(context,'Vui lòng nhập đủ thông tin bắt buộc.',error:true);return;
     }
-    setState(() {busy=true;error=null;});
+    setState(()=>busy=true);
     try{
       await widget.save({for(final e in controllers.entries)e.key:e.value.text.trim(),
         if(widget.gps) 'latitude':latitude,if(widget.gps) 'longitude':longitude});
       if(mounted) Navigator.pop(context,true);
     } catch(e){
       if(!mounted) return;
-      setState(() {busy=false;error=authMessage(e);});
+      setState(()=>busy=false);
+      tandoToast(context,authMessage(e),error:true);
       if(e is AuthFailure&&e.invalidSession){Navigator.pop(context,false);widget.sessionError(e);}
     }
   }
   @override
   Widget build(BuildContext context)=>PopScope(canPop:!locked,child:AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title:Text(widget.title),
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       for(final field in widget.fields) Padding(padding:const EdgeInsets.only(bottom:8),child:TextField(
@@ -213,7 +230,6 @@ class _AccountEditorState extends State<_AccountEditor> {
           IconButton(tooltip:'Bỏ vị trí',onPressed:locked?null:()=>setState(() {latitude=null;longitude=null;}),icon:const Icon(Icons.close)),
         ]),
       ],
-      if(error!=null) Text(error!),
       if(locked) const LinearProgressIndicator(),
     ]))),
     actions:[

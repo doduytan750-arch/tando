@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'auth_api.dart';
+import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'ordering_panel.dart';
 
@@ -138,7 +139,7 @@ class _InboxDialogState extends State<_InboxDialog>{
   List<Map<String,dynamic>> items=[];
   int? next;
   bool busy=false;
-  String? error,message;
+  String? error;
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})=>
     widget.api.call('/api/v1/me/$path',method:method,body:body,token:widget.token);
   @override
@@ -161,26 +162,36 @@ class _InboxDialogState extends State<_InboxDialog>{
       await call(item==null?'notifications/read-all':'notifications/read',method:'POST',
         body:item==null?{}:{'id':itemId(item)});
       if(!mounted)return;
+      if(item==null){tandoToast(context,'Đã đánh dấu đọc tất cả.');}
       final id=item?['orderId'];
       if(id is String&&RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)){Navigator.pop(context,id);return;}
-    }catch(e){fail(e);return;}
+    }catch(e){
+      if(mounted){
+        tandoToast(context,authMessage(e),error:true);
+        if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
+      }
+      return;
+    }
     finally{if(mounted)setState(()=>busy=false);}
     if(mounted)await load();
   }
   Future<void> enable()async{
     if(busy)return;
-    setState((){busy=true;message=null;});
+    setState(()=>busy=true);
     final value=await widget.enablePush();
-    if(mounted)setState((){busy=false;message=value;});
+    if(mounted){setState(()=>busy=false);tandoToast(context,value);}
   }
   @override
-  Widget build(BuildContext context)=>AlertDialog(title:const Text('Thông báo'),
+  Widget build(BuildContext context)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Thông báo'),
     content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       Wrap(spacing:8,children:[
         TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy')),
         TextButton(onPressed:busy?null:()=>read(null),child:const Text('Đọc tất cả')),
       ]),
-      if(message!=null)Text(message!),
       if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
       if(!busy&&error==null&&items.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Chưa có thông báo.')),
       for(final item in items)ListTile(contentPadding:EdgeInsets.zero,

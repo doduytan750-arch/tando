@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
@@ -136,18 +137,18 @@ class _AdminOrderDialog extends StatefulWidget{
 class _AdminOrderDialogState extends State<_AdminOrderDialog>{
   late Map<String,dynamic> detail=widget.initial;
   bool busy=false;
-  String? error,pendingAction;
+  String? pendingAction;
   Map<String,Object?>? pending;
   String get id=>itemId(detail);
   bool get locked=>busy||pending!=null;
   void fail(Object e){
     if(!mounted)return;
-    setState(()=>error=authMessage(e));
+    tandoToast(context,authMessage(e),error:true);
     if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
   }
   Future<void> refresh()async{
     if(busy)return;
-    setState((){busy=true;error=null;});
+    setState(()=>busy=true);
     try{
       final fresh=row((await widget.client.call('orders/$id')).data['order']);
       if(mounted)setState((){detail=fresh;pending=null;pendingAction=null;});
@@ -156,10 +157,13 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
   }
   Future<void> sendPending()async{
     if(busy||pending==null||pendingAction==null)return;
-    setState((){busy=true;error=null;});
+    setState(()=>busy=true);
     try{
       final reply=await widget.client.call('orders/$id/$pendingAction',method:'POST',body:pending);
-      if(mounted)setState((){detail={...detail,...row(reply.data['order'])};pending=null;pendingAction=null;});
+      if(mounted){
+        setState((){detail={...detail,...row(reply.data['order'])};pending=null;pendingAction=null;});
+        tandoToast(context,'Đã cập nhật đơn hàng.');
+      }
     }catch(e){
       // Keep the identical idempotency key/body after an uncertain response.
       if(e is AuthFailure&&e.status>=400&&e.status<500){pending=null;pendingAction=null;}
@@ -187,6 +191,10 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
     final bill=detail['invoice']==null?null:row(detail['invoice']);
     final customer=detail['customer']==null?null:row(detail['customer']);
     return PopScope(canPop:!busy,child:AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       title:Text(asText(detail['code'])),
       content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(orderStatus(detail['status']),style:Theme.of(context).textTheme.titleLarge),
@@ -211,7 +219,6 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
             client:widget.client,id:id,sessionError:widget.sessionError)),child:const Text('Lịch sử chỉnh sửa')),
         ]),
         if(busy)const LinearProgressIndicator(),
-        if(error!=null)Text(error!),
         if(pending!=null)...[
           const Text('Chưa rõ máy chủ đã lưu hay chưa. Gửi lại cùng yêu cầu hoặc tải lại đơn để kiểm tra.'),
           TextButton(onPressed:busy?null:sendPending,child:const Text('Thử lại yêu cầu')),
@@ -234,6 +241,10 @@ class _ReasonDialogState extends State<_ReasonDialog>{
   void dispose(){reason.dispose();super.dispose();}
   @override
   Widget build(BuildContext context)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title:Text(widget.status=='CANCELLED'?'Hủy đơn hàng':orderStatus(widget.status)),
     content:TextField(controller:reason,maxLength:500,maxLines:3,onChanged:(_)=>setState((){}),
       decoration:InputDecoration(labelText:widget.status=='CANCELLED'?'Lý do hủy (khách nhìn thấy)':'Ghi chú nội bộ (bắt buộc)')),
@@ -275,12 +286,16 @@ class _OrderEditDialogState extends State<_OrderEditDialog>{
     if(picked==null)return;
     if(!mounted){picked.dispose();return;}
     if(lines.any((x)=>x.productId==picked.productId&&x.variantId==picked.variantId)){
-      picked.dispose();ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Mặt hàng đã có trong đơn. Sửa số lượng tại dòng hiện có.')));return;
+      picked.dispose();tandoToast(context,'Mặt hàng đã có trong đơn. Sửa số lượng tại dòng hiện có.',error:true);return;
     }
     setState(()=>lines.add(picked));
   }
   @override
-  Widget build(BuildContext context)=>AlertDialog(title:const Text('Chỉnh sửa đơn hàng'),
+  Widget build(BuildContext context)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Chỉnh sửa đơn hàng'),
     content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       for(final x in lines)Card(key:ObjectKey(x),child:Padding(padding:const EdgeInsets.all(8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(children:[Expanded(child:Text('${x.name}\n${x.sku} · ${x.unit}')),
@@ -348,7 +363,11 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
   Widget build(BuildContext context){
     final p=detail;
     final variants=p==null? <Map<String,dynamic>>[]:rows(p['variants']??[]);
-    return AlertDialog(title:Text(p==null?'Chọn sản phẩm':asText(p['name'])),
+    return AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:Text(p==null?'Chọn sản phẩm':asText(p['name'])),
       content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         if(p==null)...[
           TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm tên/SKU',counterText:'',
@@ -401,7 +420,11 @@ class _AuditDialogState extends State<_AuditDialog>{
     ]);
   }
   @override
-  Widget build(BuildContext context)=>AlertDialog(title:const Text('Lịch sử chỉnh sửa'),
+  Widget build(BuildContext context)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Lịch sử chỉnh sửa'),
     content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
       if(!busy&&error==null&&events.isEmpty)const Text('Chưa có thao tác xử lý.'),
