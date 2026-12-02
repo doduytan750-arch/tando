@@ -7,6 +7,7 @@ import { notificationRoutes } from "./notification-routes";
 import { crmRoutes } from "./crm-routes";
 import { contactRoutes } from "./contact-routes";
 import { manualCustomerRoutes } from "./manual-customer-routes";
+import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, publicAccount, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, sessionToken, setClientSession } from "./neon-auth";
@@ -148,14 +149,19 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
     const customer = await db.customer.findUnique({where: {userId: user.id}, select: profileSelect});
     if (!customer) throw new ApiError(403, "account_unavailable");
     if (route === "/api/v1/me/profile") {
-      if (method === "GET") send(res, 200, {profile: customer});
+      if (method === "GET") send(res, 200, {profile: {...customer,zalo:(await zaloNumbers(db,[customer.id])).get(customer.id)??null}});
       else {
         const body = await json(req);
-        keys(body, ["name", "storeName", "phone"]);
-        const profile = await db.customer.update({where: {id: customer.id}, data: {
+        keys(body, ["name", "storeName", "phone", "zalo"]);
+        const zalo=zaloField(body);
+        const profile = await db.$transaction(async tx=>{
+          const changed=await tx.customer.update({where: {id: customer.id}, data: {
           name: body.name === undefined ? undefined : field(body, "name", 120),
           storeName: optionalField(body, "storeName", 120), phone: optionalField(body, "phone", 32),
-        }, select: profileSelect});
+          }, select: profileSelect});
+          await saveZalo(tx,customer.id,zalo);
+          return {...changed,zalo:(await zaloNumbers(tx,[customer.id])).get(customer.id)??null};
+        });
         send(res, 200, {profile});
       }
     } else if (route === "/api/v1/me/invoice") {

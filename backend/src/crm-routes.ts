@@ -3,6 +3,7 @@ import type {Prisma, PrismaClient} from "@prisma/client";
 import {accountFor, directSalesReady, requireRole} from "./accounts";
 import {ApiError, NeonAuth, checkOrigin, sessionToken} from "./neon-auth";
 import {field, json, keys} from "./request-fields";
+import {zaloNumbers,deliverySelect,deliveryLinks} from "./customer-contacts";
 
 type Send=(res:ServerResponse,status:number,body:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
@@ -83,7 +84,11 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   const page=data.slice(0,pageSize);
   const stats=await customerStats(tx,page.map(c=>c.id),now);
   const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:page.map(c=>c.id)}},select:{customerId:true,email:true,expiresAt:true}}):[];
-  return {customers:page.map(c=>({...customerInfo(c),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
+  const ids=page.map(c=>c.id);
+  const phones=await zaloNumbers(tx,ids);
+  const addressRows=await tx.customer.findMany({where:{id:{in:ids}},select:{id:true,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],take:100,select:deliverySelect}}});
+  const addresses=new Map(addressRows.map(c=>[c.id,deliveryLinks(c.addresses)]));
+  return {customers:page.map(c=>({...customerInfo(c),zalo:phones.get(c.id)??null,addresses:addresses.get(c.id)??[],...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
     nextOffset:data.length>pageSize?skip+pageSize:null,staleBefore:staleBefore(now)};
 }
 function activationInfo(pending:{email:string;expiresAt:Date}|null|undefined){
@@ -91,14 +96,12 @@ function activationInfo(pending:{email:string;expiresAt:Date}|null|undefined){
 }
 async function customerProfile(tx:Tx,id:string,now:Date){
   const c=await tx.customer.findFirst({where:{id,AND:[crmCustomer]},select:{...customerSelect,
-    notes:true,invoice:true,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],select:{
-      id:true,label:true,recipient:true,phone:true,address:true,isDefault:true,
-    },take:100}}});
+    notes:true,invoice:true,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],select:deliverySelect,take:100}}});
   if(!c)throw new ApiError(404,"not_found");
   const {notes,invoice,addresses,...basic}=c;
   const stats=await customerStats(tx,[id],now);
   const pending=await directSalesReady(tx)?await tx.customerActivation.findUnique({where:{customerId:id}}):null;
-  return {customer:{...customerInfo(basic),...statsFor(stats,id),...activationInfo(pending),notes,addresses,
+  return {customer:{...customerInfo(basic),...statsFor(stats,id),...activationInfo(pending),notes,zalo:(await zaloNumbers(tx,[id])).get(id)??null,addresses:deliveryLinks(addresses),
     invoice:invoice?{legalName:invoice.legalName,taxCode:invoice.taxCode,billingAddress:invoice.billingAddress,invoiceEmail:invoice.invoiceEmail}:null}};
 }
 async function customerHistory(tx:Tx,id:string,kind:"orders"|"skus",b:Record<string,unknown>){

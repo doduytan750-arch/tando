@@ -6,6 +6,7 @@ import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
+import { zaloNumbers } from "./customer-contacts";
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
@@ -215,9 +216,10 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
         {code:{contains:query}},{recipient:{contains:query}},{phone:{contains:query}},
         {customer:{name:{contains:query}}},{customer:{storeName:{contains:query}}}]}:{})};
       const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
-        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customer:{select:{name:true,storeName:true}}}}),
+        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,customer:{select:{name:true,storeName:true}}}}),
         db.order.count({where:{status:"NEW"}})]);
-      send(res,200,{newCount,orders:orders.slice(0,20).map(o=>({...o,totalVnd:Number(o.totalVnd)})),nextOffset:orders.length>20?offset+20:null});
+      const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
+      send(res,200,{newCount,orders:page.map(({customerId,...o})=>({...o,totalVnd:Number(o.totalVnd),customer:{...o.customer,zalo:phones.get(customerId)??null}})),nextOffset:orders.length>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){
@@ -233,7 +235,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
       }else{
         const order=await db.order.findUnique({where:{id:orderId},include:{...orderInclude,customer:{select:{name:true,storeName:true,code:true}}}});
         if(!order)throw new ApiError(404,"not_found");
-        send(res,200,{order:{...orderDetail(order),customer:order.customer}});
+        send(res,200,{order:{...orderDetail(order),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
       }
     }
     return true;
