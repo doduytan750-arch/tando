@@ -56,6 +56,39 @@ void main() {
     expect(find.text('110.000đ'), findsOneWidget);
     expect(find.text('Đóng'), findsOneWidget);
   });
+  testWidgets('admin adds product with no groups and creates a group inside the same draft', (tester) async {
+    final api=AdminCatalogFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(
+      admin:true,api:api,token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure'),
+    ))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton,'Thêm sản phẩm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chưa có danh mục. Tạo danh mục mới để lưu sản phẩm.'),findsOneWidget);
+    Finder input(String label)=>find.byWidgetPredicate((w)=>w is TextField&&w.decoration?.labelText==label);
+    await tester.ensureVisible(input('Tên sản phẩm'));
+    await tester.enterText(input('Tên sản phẩm'),'Sản phẩm thử');
+    await tester.ensureVisible(find.text('Tạo danh mục mới'));
+    await tester.tap(find.text('Tạo danh mục mới'));
+    await tester.pumpAndSettle();
+    expect(input('Tên danh mục'),findsOneWidget);
+    await tester.enterText(input('Tên danh mục'),'Danh mục thử');
+    await tester.tap(find.widgetWithText(FilledButton,'Lưu'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog),findsOneWidget);
+    expect(find.text('Danh mục thử'),findsOneWidget);
+    expect(tester.widget<TextField>(input('Tên sản phẩm')).controller!.text,'Sản phẩm thử');
+    for(final entry in {'Mã SKU sản phẩm':'SKU-TEST','Đơn vị tính':'Chai','Giá mặc định (đ)':'12000'}.entries){
+      await tester.ensureVisible(input(entry.key));
+      await tester.enterText(input(entry.key),entry.value);
+    }
+    await tester.tap(find.widgetWithText(FilledButton,'Lưu sản phẩm'));
+    await tester.pumpAndSettle();
+    expect(api.saved?['groupId'],'new-group');
+    expect(api.saved?['name'],'Sản phẩm thử');
+    expect(find.byType(AlertDialog),findsNothing);
+  });
+
   test('cart add merges same variant, preserves other lines and sends no price', () async {
     final api = CartFixture();
     await OrderingClient(api,'fixture.signed').add([
@@ -106,5 +139,28 @@ class CartFixture implements AuthApi {
     return const AuthReply({'cart':{'version':'rev','totalVnd':95000,'lines':[
       {'productId':'p','variantId':'a','quantity':1,'unitPriceVnd':95000},
     ]}});
+  }
+}
+
+class AdminCatalogFixture implements AuthApi {
+  final groups=<Map<String,dynamic>>[];
+  Map<String,Object?>? saved;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    expect(token,'fixture.signed');
+    if(path=='/api/v1/admin/catalog/groups'){
+      if(method=='POST'){
+        final group=<String,dynamic>{'id':'new-group',...body!};
+        groups.add(group);
+        return AuthReply({'group':group});
+      }
+      return AuthReply({'groups':List.of(groups)});
+    }
+    if(path=='/api/v1/admin/catalog/products/search')return const AuthReply({'products':[],'nextOffset':null});
+    if(path=='/api/v1/admin/catalog/products'&&method=='POST'){
+      saved=Map.of(body!);
+      return const AuthReply({'product':{'id':'new-product'}});
+    }
+    throw const AuthFailure('not_found',404);
   }
 }
