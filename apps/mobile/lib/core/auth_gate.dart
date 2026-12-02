@@ -159,9 +159,17 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _message = _resumeRejected ? const AuthFailure('unauthorized', 401).message : authMessage(error);
       _locked = true;
       if (rejected) {
-        _closeDialogs();
-        _revalidating = false;
-        try { await _wipe(); _locked = false; } catch (_) { _message = const AuthFailure('storage').message; }
+        // Credential invalidation takes priority over route cleanup. Keep the
+        // cover in place until both the scope and secure storage are cleared.
+        try {
+          await _wipe();
+          _locked = false;
+        } catch (_) {
+          _message = const AuthFailure('storage').message;
+        } finally {
+          if (mounted) _closeDialogs();
+          _revalidating = false;
+        }
       } else {
         // No token deletion, no route pop and no remount. Retry can recover even
         // when the server/Keystore is temporarily unavailable.

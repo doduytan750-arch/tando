@@ -313,8 +313,15 @@ void main() {
     expect(checks(), before);
     api.expired = true;
     backgroundAndResume(tester);
+    // A settled frame is not proof that the asynchronous secure-store clear
+    // has completed. Drive the full validation/clear path with a bounded wait.
+    await tester.pump();
+    for (var i = 0; i < 20 && store.token != null; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     await tester.pumpAndSettle();
     expect(checks(), before + 1);
+    expect(store.clears, 1);
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
