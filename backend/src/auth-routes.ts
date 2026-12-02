@@ -137,7 +137,7 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
     const token = sessionToken(req);
     if (!token) throw new ApiError(401, "unauthorized");
     const user = await authenticatedAccount(db, neon, token, req, res,
-      isAdmin ? "ADMIN" : route === "/api/v1/me" ? undefined : "CUSTOMER");
+      isAdmin ? "ADMIN" : "CUSTOMER");
     if (isAdmin) {
       send(res, 200, {user: publicAccount(user)});
       return true;
