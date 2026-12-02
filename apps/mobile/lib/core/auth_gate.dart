@@ -414,7 +414,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
           ),
         )),
         // In the unlikely absence of a root overlay, still hide protected content.
-        if (_revalidating || _locked) _resumeCover(),
+        if ((_revalidating || _locked) && _resumeOverlay == null) _resumeCover(),
       ]);
     }
     final mode = _mode;

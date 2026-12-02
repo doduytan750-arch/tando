@@ -263,4 +263,47 @@ void main() {
     expect(store.token, isNull);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
   });
+  testWidgets('background outage retains token and the selected tab draft, then retries', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.customer, api, store);
+    await tap(tester, find.text('Sản phẩm'));
+    await tester.enterText(find.byType(TextField).first, 'draft SKU');
+    await tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    api.offline = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(store.token, 'test.signed');
+    expect(store.clears, 0);
+    expect(find.text('Chưa xác nhận được phiên').hitTestable(), findsOneWidget);
+    expect(find.byType(NavigationBar).hitTestable(), findsNothing);
+    api.offline = false;
+    await tap(tester, find.widgetWithText(FilledButton, 'Thử lại').hitTestable());
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+    expect(tester.widget<TextField>(find.byType(TextField).first).controller?.text, 'draft SKU');
+    expect(store.clears, 0);
+  });
+
+  testWidgets('inactive-only focus change does not revalidate; real resume detects revocation', (tester) async {
+    final api = FakeApi('ADMIN');
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.admin, api, store);
+    int checks() => api.calls.where((c) => c == 'GET /api/v1/admin/session').length;
+    final before = checks();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(checks(), before);
+    api.expired = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(checks(), before + 1);
+    expect(store.token, isNull);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+  });
+
 }

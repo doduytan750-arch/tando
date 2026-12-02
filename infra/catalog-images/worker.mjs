@@ -3,23 +3,34 @@ const KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12
 const TOKEN = /^[A-Za-z0-9._~%+=/-]{1,2048}$/;
 const MAX = 2 * 1024 * 1024;
 const noStore={'cache-control':'no-store','x-content-type-options':'nosniff'};
-const json=(body,status=200)=>Response.json(body,{status,headers:noStore});
-const error=(status,code)=>json({error:code},status);
+const json=(body,status=200,renewed)=>Response.json(body,{status,headers:renewed?{...noStore,'x-tando-session':renewed}:noStore});
+const error=(status,code,renewed)=>json({error:code},status,renewed);
 const objectKey=key=>'catalog/'+key;
 
 async function admin(req,transport) {
   const auth=req.headers.get('authorization')??'';
-  if (!auth.startsWith('Bearer ') || !TOKEN.test(auth.slice(7))) return 401;
-  if(req.headers.has('origin') || req.headers.has('cookie')) return 403;
+  if (!auth.startsWith('Bearer ') || !TOKEN.test(auth.slice(7))) return {status:401,code:'unauthorized'};
+  if(req.headers.has('origin') || req.headers.has('cookie')) return {status:403,code:'forbidden'};
   try {
     const res=await transport(API,{method:'GET',headers:{
       Authorization:auth,'X-Tando-Client':'android',Accept:'application/json',
     },redirect:'manual',signal:AbortSignal.timeout(10000)});
-    if(res.status===401 || res.status===403) {await res.body?.cancel();return res.status;}
-    if(res.status!==200 || res.redirected) {await res.body?.cancel();return 503;}
+    if(res.status===401 || res.status===403) {
+      let code=res.status===401?'unauthorized':'forbidden';
+      // Only recognize explicit failures from the fixed, authenticated API.
+      try {
+        const data=await res.json();
+        if(res.status===403 && ['wrong_role','account_unavailable','email_not_verified'].includes(data?.error)) code=data.error;
+      } catch { /* retain the safe status */ }
+      return {status:res.status,code};
+    }
+    if(res.status!==200 || res.redirected) {await res.body?.cancel();return {status:503,code:'auth_unavailable'};}
     const data=await res.json();
-    return data?.user?.role==='ADMIN' ? 200 : 403;
-  } catch {return 503;}
+    if(data?.user?.role!=='ADMIN') return {status:403,code:'wrong_role'};
+    const renewed=res.headers.get('x-tando-session');
+    if(renewed!==null && !TOKEN.test(renewed)) return {status:503,code:'auth_unavailable'};
+    return {status:200,renewed:renewed??undefined};
+  } catch {return {status:503,code:'auth_unavailable'};}
 }
 async function bounded(req,size) {
   if(!req.body) return null;
@@ -38,26 +49,29 @@ async function bounded(req,size) {
 }
 export function handler(transport=fetch) {
   return async(req,env)=>{
+    let renewed;
+    const uploadError=(status,code)=>error(status,code,renewed);
     try{
       const url=new URL(req.url);
       if(url.pathname==='/health'&&req.method==='GET') return json({ok:true});
       const bucket=env.IMAGES;
       if(url.pathname==='/v1/images'&&req.method==='POST'){
-        const status=await admin(req,transport);
-        if(status!==200) return error(status,status===401?'unauthorized':status===403?'forbidden':'auth_unavailable');
-        if(req.headers.get('content-type')?.trim().toLowerCase()!=='image/jpeg') return error(415,'invalid_image');
+        const checked=await admin(req,transport);
+        if(checked.status!==200) return error(checked.status,checked.code);
+        renewed=checked.renewed;
+        if(req.headers.get('content-type')?.trim().toLowerCase()!=='image/jpeg') return uploadError(415,'invalid_image');
         const length=req.headers.get('content-length')??'';
-        if(!/^\d{1,7}$/.test(length)) return error(411,'invalid_image');
+        if(!/^\d{1,7}$/.test(length)) return uploadError(411,'invalid_image');
         const size=Number(length);
-        if(size<4||size>MAX) return error(413,'invalid_image');
+        if(size<4||size>MAX) return uploadError(413,'invalid_image');
         const bytes=await bounded(req,size);
         if(!bytes||bytes[0]!==0xff||bytes[1]!==0xd8||bytes[2]!==0xff||bytes[size-2]!==0xff||bytes[size-1]!==0xd9)
-          return error(400,'invalid_image');
+          return uploadError(400,'invalid_image');
         const key=crypto.randomUUID()+'.jpg';
         const stored=await bucket.put(objectKey(key),bytes,{onlyIf:{etagDoesNotMatch:'*'},
           httpMetadata:{contentType:'image/jpeg',cacheControl:'public, max-age=31536000, immutable'}});
-        if(!stored||stored.size!==size) return error(503,'image_unavailable');
-        return json({imageKey:key},201);
+        if(!stored||stored.size!==size) return uploadError(503,'image_unavailable');
+        return json({imageKey:key},201,renewed);
       }
       const key=url.pathname.startsWith('/v1/images/')?url.pathname.slice('/v1/images/'.length):'';
       if(KEY.test(key)&&['GET','HEAD'].includes(req.method)){
@@ -70,7 +84,7 @@ export function handler(transport=fetch) {
         }});
       }
       return error(404,'not_found');
-    }catch{return error(503,'image_unavailable');}
+    }catch{return error(503,'image_unavailable',renewed);}
   };
 }
 export default {fetch:handler()};
