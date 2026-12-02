@@ -107,6 +107,7 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.deepEqual(verified.at(-1),[image]);
     const live=(await call(customer,"one")).data;
     assert.deepEqual(live.blocks,["featuredCategories","hero","promotions","featuredProducts","popup"]);
+    assert.equal(live.nextChangeAt,at(start+1000));
     assert.equal(live.banners.length,1);
     assert.equal(live.promotions.length,1);
     assert.deepEqual(live.featuredProducts.map((x:{id:string})=>x.id),[p.id]);
@@ -117,6 +118,7 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign",userId:"two"})).status,400);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign"})).status,200);
     const dismissed=(await call(customer,"one")).data;
+    assert.equal(dismissed.nextChangeAt,at(start+1000));
     assert.equal(dismissed.popup,null);
     assert.ok(!dismissed.blocks.includes("popup"));
     const other=(await call(customer,"two")).data;
@@ -130,6 +132,7 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign"})).status,200);
     now=start+59999;
     const cooling=(await call(customer,"one")).data;
+    assert.equal(cooling.nextChangeAt,at(start+60000));
     assert.equal(cooling.popup,null);
     assert.ok(!cooling.blocks.includes("popup"));
     now=start+60000;

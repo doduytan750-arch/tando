@@ -140,6 +140,10 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       unawaited(_loadPersonal());
     }
     setState(() => _loading = true);
+    if (_personalDirty || _personalAt == null ||
+        _elapsed - _personalAt! >= const Duration(seconds: 45)) {
+      unawaited(_loadPersonal());
+    }
     try {
       await _flushDismissals();
       if (!mounted || !_visible) return;
@@ -427,6 +431,37 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     )),
   );
 
+  Widget _horizontalCards(List<HomeMap> items, {required bool product}) =>
+    LayoutBuilder(builder: (context, constraints) {
+      final width = (constraints.maxWidth * .82).clamp(120.0, product ? 184.0 : 248.0).toDouble();
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      return SizedBox(height: width * 9 / 16 + 94 * scale, child: ListView.separated(
+        scrollDirection: Axis.horizontal, itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          final title = asText(item[product ? 'name' : 'title']);
+          return SizedBox(width: width, child: Card(
+            margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias,
+            child: InkWell(onTap: _actionBusy ? null : () {
+              if (product) {
+                _product(itemId(item));
+              } else {
+                _promotion(item);
+              }
+            }, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              CustomerHomeArtwork(imageKey: item['imageKey']),
+              Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 2), child: Text(title,
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleSmall)),
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text(
+                product ? '${priceRange(item)} / ${asText(item['unit'])}' : asText(item['description']),
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+            ])),
+          ));
+        },
+      ));
+    });
+
   List<Widget> _marketing() {
     final snapshot = _snapshot;
     if (snapshot == null) return [];
@@ -443,29 +478,11 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
         case 'promotions':
           final promotions = _active(snapshot.promotions);
           if (promotions.isNotEmpty) {
-            widgets.add(_section('Khuyến mãi', [
-              for (final item in promotions) Padding(padding: const EdgeInsets.only(bottom: 8),
-                child: InkWell(onTap: _actionBusy ? null : () => _promotion(item),
-                  borderRadius: BorderRadius.circular(10), child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      CustomerHomeArtwork(imageKey: item['imageKey']),
-                      ListTile(contentPadding: EdgeInsets.zero, title: Text(asText(item['title'])),
-                        subtitle: Text(asText(item['description']), maxLines: 2, overflow: TextOverflow.ellipsis),
-                        trailing: const Icon(Icons.chevron_right)),
-                    ],
-                  ))),
-            ]));
+            widgets.add(_section('Khuyến mãi', [_horizontalCards(promotions, product: false)]));
           }
         case 'featuredProducts':
           if (snapshot.products.isNotEmpty) {
-            widgets.add(_section('Sản phẩm nổi bật', [
-              for (final product in snapshot.products) ListTile(
-                contentPadding: EdgeInsets.zero, leading: CatalogImage(imageKey: product['imageKey'], size: 58),
-                title: Text(asText(product['name'])),
-                subtitle: Text('${priceRange(product)} / ${asText(product['unit'])}'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _actionBusy ? null : () => _product(itemId(product))),
-            ]));
+            widgets.add(_section('Sản phẩm nổi bật', [_horizontalCards(snapshot.products, product: true)]));
           }
         case 'featuredCategories':
           if (snapshot.categories.isNotEmpty) {
@@ -630,7 +647,7 @@ class _CustomerHeroCarouselState extends State<CustomerHeroCarousel> {
   Widget build(BuildContext context) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Column(children: [
     AspectRatio(aspectRatio: 16 / 9, child: PageView.builder(controller: _controller,
       itemCount: widget.banners.length, onPageChanged: (value) {
-        if (mounted) setState(() => _index = value);
+        if (mounted && value < widget.banners.length) setState(() => _index = value);
       }, itemBuilder: (context, index) {
         final banner = widget.banners[index], action = row(widget.banners[index]['action']);
         return Semantics(label: asText(banner['title']), button: action['type'] != 'none',
