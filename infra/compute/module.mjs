@@ -10,8 +10,9 @@ export default appRoot("tando", ({ provision }) => {
   const neonAuthUrl = provision(variable({ name: "NEON_AUTH_BASE_URL" }));
   const authOrigin = provision(variable({ name: "TANDO_AUTH_ORIGIN" }));
   const initialAdminGrant = provision(variable.secret({ name: "TANDO_INITIAL_ADMIN_GRANT" }));
+  const fcmServiceAccount = provision(variable.secret({ name: "TANDO_FCM_SERVICE_ACCOUNT" }));
   provision(api, {
     deps: {},
-    input: { tursoUrl, tursoToken, neonAuthUrl, authOrigin, initialAdminGrant },
+    input: { tursoUrl, tursoToken, neonAuthUrl, authOrigin, initialAdminGrant, fcmServiceAccount },
   });
 });
