@@ -332,7 +332,7 @@ class _GroupEditorState extends State<_GroupEditor> {
     contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title: Text(widget.group == null ? 'Thêm danh mục' : 'Sửa danh mục'),
-    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+    content: SizedBox(width:420,child:SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
       CompactPair(firstFlex:2,secondFlex:1,
         first:TextField(controller:_name,enabled:!_busy,maxLength:120,
           decoration:const InputDecoration(labelText:'Tên danh mục',counterText:'')),
@@ -341,7 +341,7 @@ class _GroupEditorState extends State<_GroupEditor> {
       SwitchListTile(title: const Text('Đang kinh doanh'), value: _active,
         onChanged: _busy ? null : (v) => setState(() => _active = v)),
       if (_busy) const LinearProgressIndicator(),
-    ])),
+    ]))),
     actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Hủy')),
       FilledButton(onPressed: _busy ? null : _save, child: const Text('Lưu'))],
   ));
