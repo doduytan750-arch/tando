@@ -2,6 +2,14 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_panel.dart';
 
+String orderTime(Object? value) {
+  final time = DateTime.tryParse(asText(value));
+  if (time == null) return asText(value);
+  final v = time.toUtc().add(const Duration(hours: 7));
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(v.day)}/${two(v.month)}/${v.year} ${two(v.hour)}:${two(v.minute)}';
+}
+
 String orderStatus(Object? value) => switch (value) {
   'NEW' => 'Chờ xác nhận',
   'CONFIRMED' => 'Đã xác nhận',
@@ -188,10 +196,11 @@ class _CartPanelState extends State<CartPanel> {
 }
 
 class OrdersPanel extends StatefulWidget {
-  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart});
+  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,this.initialOrderId});
   final OrderingClient client;
   final ValueChanged<AuthFailure> sessionError;
   final VoidCallback openCart;
+  final String? initialOrderId;
   @override
   State<OrdersPanel> createState() => _OrdersPanelState();
 }
@@ -201,7 +210,13 @@ class _OrdersPanelState extends State<OrdersPanel> {
   bool busy = false;
   String? error;
   @override
-  void initState() { super.initState(); load(); }
+  void initState() { super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await load();
+      if (mounted && widget.initialOrderId != null) await open({'id':widget.initialOrderId});
+    });
+  }
   void fail(Object e) {
     if (!mounted) return;
     setState(() => error = authMessage(e));
@@ -245,6 +260,12 @@ class _OrdersPanelState extends State<OrdersPanel> {
           subtitle:Text('${asText(item['sku'])} · ${item['quantity']} ${asText(item['unit'])} × ${money(item['unitPriceVnd'])}'),
           trailing:Text(money(item['lineTotalVnd']))),
         Text('Tổng: ${money(detail['totalVnd'])}'),
+        if (detail['progress'] is List) ...[
+          const Divider(), const Text('Tiến độ đơn hàng', style: TextStyle(fontWeight: FontWeight.bold)),
+          for (final event in rows(detail['progress'])) ListTile(contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history), title: Text(event['status'] == event['previous'] ? 'Đã chỉnh sửa đơn' : orderStatus(event['status'])),
+            subtitle: Text([orderTime(event['createdAt']), asText(event['note'])].where((x) => x.isNotEmpty).join('\n'))),
+        ],
         const Text('Mua lại chỉ thêm vào giỏ theo giá hiện hành; sản phẩm ngừng bán sẽ được bỏ qua.'),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Đóng')),
@@ -277,7 +298,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
       if(error != null) Text(error!),
       if(!busy && orders.isEmpty) const Text('Chưa có đơn hàng.'),
       for(final o in orders) Card(child:ListTile(title:Text(asText(o['code'])),
-        subtitle:Text('${orderStatus(o['status'])} · ${asText(o['createdAt'])}'),
+        subtitle:Text('${orderStatus(o['status'])} · ${orderTime(o['createdAt'])}'),
         trailing:Text(money(o['totalVnd'])),onTap:busy?null:()=>open(o))),
       if(next != null) TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),

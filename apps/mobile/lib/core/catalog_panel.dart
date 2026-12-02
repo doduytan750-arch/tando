@@ -143,16 +143,16 @@ class _CatalogPanelState extends State<CatalogPanel> {
   }
 
   Future<void> _editGroup(Map<String, dynamic>? group) async {
-    final changed = await showDialog<bool>(context: context, builder: (_) =>
+    final saved = await showDialog<Map<String,dynamic>>(context: context, barrierDismissible: false, builder: (_) =>
       _GroupEditor(group: group, call: _call, sessionError: widget.sessionError));
-    if (mounted && changed == true) await _load();
+    if (mounted && saved != null) await _load();
   }
   Future<void> _editProduct(Map<String, dynamic>? product) async {
-    if (_groups.isEmpty) { await _editGroup(null); return; }
-    final changed = await showDialog<bool>(context: context, builder: (_) =>
-      _ProductEditor(product: product, groups: _groups, call: _call, sessionError: widget.sessionError,
+    await showDialog<bool>(context: context, barrierDismissible: false, builder: (_) =>
+      _ProductEditor(product: product, groups: _groups, preferredGroup: _group, call: _call, sessionError: widget.sessionError,
         token: widget.token, imagesEnabled: widget.api is TandoAuthApi));
-    if (mounted && changed == true) await _load();
+    // A nested group can be saved even when the product draft is cancelled.
+    if (mounted) await _load();
   }
 
   @override
@@ -237,11 +237,13 @@ class _GroupEditorState extends State<_GroupEditor> {
     setState(() { _busy = true; _message = null; });
     try {
       final existing = widget.group;
-      await widget.call(existing == null ? 'groups' : 'groups/${itemId(existing)}',
+      final reply = await widget.call(existing == null ? 'groups' : 'groups/${itemId(existing)}',
         method: existing == null ? 'POST' : 'PUT', body: {
           'name': _name.text.trim(), 'active': _active, 'sortOrder': sort,
         });
-      if (mounted) Navigator.pop(context, true);
+      final saved = row(reply.data['group']);
+      itemId(saved);
+      if (mounted) Navigator.pop(context, saved);
     } catch (error) {
       if (mounted) setState(() { _busy = false; _message = authMessage(error); });
       if (error is AuthFailure && error.invalidSession) widget.sessionError(error);
@@ -293,9 +295,10 @@ class _VariantDraft {
 
 class _ProductEditor extends StatefulWidget {
   const _ProductEditor({required this.product, required this.groups, required this.call, required this.sessionError,
-    required this.token, required this.imagesEnabled});
+    required this.token, required this.imagesEnabled, this.preferredGroup});
   final Map<String, dynamic>? product;
   final List<Map<String, dynamic>> groups;
+  final String? preferredGroup;
   final String token;
   final bool imagesEnabled;
   final CatalogCall call;
@@ -311,7 +314,24 @@ class _ProductEditorState extends State<_ProductEditor> {
   late final _desc = TextEditingController(text: asText(widget.product?['description']));
   late final _first = TextEditingController(text: asText(widget.product?['optionName1']));
   late final _second = TextEditingController(text: asText(widget.product?['optionName2']));
-  late String _group = asText(widget.product?['groupId'] ?? widget.groups.first['id']);
+  late final List<Map<String,dynamic>> _groups = List.of(widget.groups);
+  late String? _group = _initialGroup();
+  String? _initialGroup() {
+    final wanted = widget.product?['groupId'] ?? widget.preferredGroup;
+    if (_groups.any((g) => itemId(g) == wanted)) return wanted as String;
+    return _groups.isEmpty ? null : itemId(_groups.first);
+  }
+  Future<void> _createGroup() async {
+    if (_locked) return;
+    final group = await showDialog<Map<String,dynamic>>(context: context, barrierDismissible: false,
+      builder: (_) => _GroupEditor(group: null, call: widget.call, sessionError: widget.sessionError));
+    if (!mounted || group == null) return;
+    final id = itemId(group);
+    setState(() {
+      _groups.removeWhere((g) => itemId(g) == id);
+      _groups.add(group); _group = id; _message = null;
+    });
+  }
   late bool _active = widget.product?['active'] != false;
   late String? _imageKey = widget.product?['imageKey'] as String?;
   bool _uploading = false;
@@ -359,6 +379,7 @@ class _ProductEditorState extends State<_ProductEditor> {
   ]);
   Future<void> _save() async {
     if (_locked) return;
+    if (_group == null) { setState(() => _message = 'Chọn hoặc tạo danh mục trước khi lưu sản phẩm.'); return; }
     final price = int.tryParse(_price.text.trim());
     if (price == null || price < 0 || [_name, _unit].any((c) => c.text.trim().isEmpty) ||
         (widget.product == null && _sku.text.trim().isEmpty) ||
@@ -391,11 +412,14 @@ class _ProductEditorState extends State<_ProductEditor> {
     title: Text(widget.product == null ? 'Thêm sản phẩm' : 'Sửa sản phẩm'),
     content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
       mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        DropdownButtonFormField<String>(initialValue: _group, isExpanded: true,
+        DropdownButtonFormField<String>(key: ValueKey(_group), initialValue: _group, isExpanded: true,
           decoration: const InputDecoration(labelText: 'Danh mục'),
-          items: [for (final g in widget.groups) DropdownMenuItem(value: itemId(g),
+          items: [for (final g in _groups) DropdownMenuItem(value: itemId(g),
             child: Text(asText(g['name']), overflow: TextOverflow.ellipsis))],
           onChanged: _locked ? null : (v) { if (v != null) setState(() => _group = v); }),
+        if (_groups.isEmpty) const Text('Chưa có danh mục. Tạo danh mục mới để lưu sản phẩm.'),
+        TextButton.icon(onPressed: _locked ? null : _createGroup, icon: const Icon(Icons.create_new_folder_outlined),
+          label: const Text('Tạo danh mục mới')),
         const SizedBox(height: 8),
         _input(_sku, 'Mã SKU sản phẩm', 64, fixed: widget.product != null),
         _input(_name, 'Tên sản phẩm', 160),
