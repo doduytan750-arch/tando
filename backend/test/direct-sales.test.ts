@@ -21,8 +21,8 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
   const root="http://127.0.0.1:"+addr.port+"/api/v1/";
-  async function call(path:string,who:string,body?:object){
-    const response=await fetch(root+path,{method:body?"POST":"GET",headers:{"X-Tando-Client":"android",Authorization:"Bearer "+who+".signed",
+  async function call(path:string,who:string,body?:object,method?:string){
+    const response=await fetch(root+path,{method:method??(body?"POST":"GET"),headers:{"X-Tando-Client":"android",Authorization:"Bearer "+who+".signed",
       ...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
     return {status:response.status,data:await response.json()};
   }
@@ -31,12 +31,12 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     const group=await db.productGroup.create({data:{name:prefix}});
     const product=await db.product.create({data:{groupId:group.id,sku:prefix+"-P",name:"Fixture",unit:"Cai",priceVnd:5000n,
       variants:{create:{sku:prefix+"-V",value1:"A",priceVnd:6000n}}},include:{variants:true}});
-    const create={operationId:randomUUID(),name:"LOT07A Fixture",storeName:"",phone:"",notes:"",address:""};
+    const create={operationId:randomUUID(),name:"LOT07A Fixture",storeName:"",phone:"",notes:"",address:"",zalo:"0900000001"};
     assert.equal((await call("admin/customers/create","other",create)).status,403);
     const other=await db.user.findUniqueOrThrow({where:{authSubject:prefix+"other"},include:{customer:true}});
     const result=await call("admin/customers/create","admin",create);assert.equal(result.status,200);
     const customer=result.data.customer,id=customer.id;
-    assert.equal(customer.code,null);assert.equal(customer.userId,null);
+    assert.equal(customer.code,null);assert.equal(customer.userId,null);assert.equal(customer.zalo,"0900000001");
     assert.equal((await call("admin/customers/create","admin",create)).data.customer.id,id);
     assert.equal(await db.customerChange.count({where:{customerId:id}}),1);
     const edit=await call("admin/customers/"+id+"/edit","admin",{...create,operationId:randomUUID(),revision:customer.updatedAt,name:"LOT07A Renamed",address:"Synthetic"});
@@ -66,6 +66,14 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.ok(linked.code?.startsWith("KH-"));assert.ok(linked.userId);
     assert.equal(await db.customerActivation.count({where:{customerId:id}}),0);
     assert.equal((await call("me/profile","invited")).data.profile.id,id);
+    assert.equal((await call("me/profile","invited")).data.profile.zalo,"0900000001");
+    assert.equal((await call("me/profile","other")).data.profile.zalo,null);
+    assert.equal((await call("me/profile","invited",{zalo:"invalid"},"PATCH")).status,400);
+    assert.equal((await call("me/profile","invited",{zalo:"+84900000002"},"PATCH")).data.profile.zalo,"0900000002");
+    assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,"0900000002");
+    assert.equal((await call("admin/customers/"+id,"admin")).data.customer.zalo,"0900000002");
+    assert.equal((await call("me/profile","invited",{zalo:null},"PATCH")).data.profile.zalo,null);
+    assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,null);
     assert.equal((await call("me/orders/"+o.id,"invited")).data.order.totalVnd,14000);
     assert.equal((await call("me/orders/"+o.id,"other")).status,404);
     assert.equal((await call("me/profile","other")).data.profile.id,other.customer!.id);

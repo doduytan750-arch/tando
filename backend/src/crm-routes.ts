@@ -2,7 +2,7 @@ import type {IncomingMessage, ServerResponse} from "node:http";
 import type {Prisma, PrismaClient} from "@prisma/client";
 import {accountFor, directSalesReady, requireRole} from "./accounts";
 import {ApiError, NeonAuth, checkOrigin, sessionToken} from "./neon-auth";
-import {field, json, keys} from "./request-fields";
+import {field, json, keys, optionalField} from "./request-fields";
 import {zaloNumbers,deliverySelect,deliveryLinks} from "./customer-contacts";
 
 type Send=(res:ServerResponse,status:number,body:Record<string,unknown>)=>void;
@@ -40,6 +40,11 @@ export function salesWindow(period:Period,date:string){
     case "YEAR":start=Date.UTC(y,0,1);end=Date.UTC(y+1,0,1);break;
   }
   return {from:new Date(start-vnOffset),to:new Date(end-vnOffset)};
+}
+export function salesRange(from:string,to:string){
+  const start=salesWindow("DAY",from).from,end=salesWindow("DAY",to).to;
+  if(end.getTime()<=start.getTime()||end.getTime()-start.getTime()>366*dayMs)return bad();
+  return {from:start,to:end};
 }
 function inWindow(window:ReturnType<typeof salesWindow>):Prisma.OrderWhereInput{
   return {status:"COMPLETED",completedAt:{gte:window.from,lt:window.to}};
@@ -131,20 +136,50 @@ function add(rows:Map<string,SalesRow>,id:string,label:string,amount:bigint,quan
   }else rows.set(id,{id,label,amount,quantity,orders});
 }
 async function report(tx:Tx,b:Record<string,unknown>){
-  keys(b,["period","date","dimension","offset"]);
-  const period=choice(b.period,periods),dimension=choice(b.dimension,dimensions);
-  const date=field(b,"date",10,10),skip=offset(b.offset),window=salesWindow(period,date),where=inWindow(window);
-  const orderTotal=await tx.order.aggregate({where,_sum:{totalVnd:true},_count:{_all:true}});
-  const lineTotal=await tx.orderItem.aggregate({where:{order:where},_sum:{lineTotalVnd:true,quantity:true}});
-  const total=orderTotal._sum.totalVnd??0n,lines=lineTotal._sum.lineTotalVnd??0n;
+  keys(b,["period","date","toDate","dimension","offset","productId","sku","sort"]);
+  const period=choice(b.period,[...periods,"RANGE"] as const),dimension=choice(b.dimension,dimensions);
+  const date=field(b,"date",10,10),skip=offset(b.offset);
+  const toDate=period==="RANGE"?field(b,"toDate",10,10):null;
+  if(period!=="RANGE"&&b.toDate!==undefined&&b.toDate!==null)return bad();
+  const window=toDate?salesRange(date,toDate):salesWindow(period as Period,date),where=inWindow(window);
+  const productId=optionalField(b,"productId",100)??null,sku=optionalField(b,"sku",100)??null;
+  if(productId&&!/^[A-Za-z0-9_-]{1,100}$/.test(productId))return bad();
+  if(sku&&!/^[A-Za-z0-9._-]{1,100}$/.test(sku))return bad();
+  const sort=b.sort===undefined?"DEFAULT":choice(b.sort,["DEFAULT","ASC","DESC"] as const);
+  const filtered=productId!==null||sku!==null;
+  const itemFilter:Prisma.OrderItemWhereInput={...(productId?{productId}:{}),...(sku?{skuSnapshot:sku}:{})};
+  const itemWhere:Prisma.OrderItemWhereInput={...itemFilter,order:where};
+  const orderWhere:Prisma.OrderWhereInput=filtered?{...where,items:{some:itemFilter}}:where;
+  const orderTotal=await tx.order.aggregate({where:orderWhere,_sum:{totalVnd:true},_count:{_all:true}});
+  const lineTotal=await tx.orderItem.aggregate({where:itemWhere,_sum:{lineTotalVnd:true,quantity:true}});
+  const lines=lineTotal._sum.lineTotalVnd??0n;
+  // For product filters, only matching historical lines count, not the full mixed order.
+  // Independently group by order ID for reconciliation and time/customer attribution.
+  const perOrder=filtered?await tx.orderItem.groupBy({by:["orderId"],where:itemWhere,_sum:{lineTotalVnd:true,quantity:true}}):[];
+  const total=filtered?perOrder.reduce((sum,x)=>sum+(x._sum.lineTotalVnd??0n),0n):orderTotal._sum.totalVnd??0n;
   const grouped=new Map<string,SalesRow>();
+  const monthly=period==="QUARTER"||period==="YEAR";
   if(dimension==="TIME"){
-    const buckets=await tx.order.groupBy({by:["completedAt"],where,_sum:{totalVnd:true},_count:{_all:true}});
-    const monthly=period==="QUARTER"||period==="YEAR";
     for(let day=window.from.getTime();day<window.to.getTime();day+=dayMs){
       const label=vnDay(new Date(day)).slice(0,monthly?7:10);
-      if(!grouped.has(label))add(grouped,label,label,0n,null,0);
+      if(!grouped.has(label))add(grouped,label,label,0n,filtered?0:null,0);
     }
+  }
+  if(filtered&&(dimension==="TIME"||dimension==="CUSTOMER")){
+    for(let i=0;i<perOrder.length;i+=100){
+      const chunk=perOrder.slice(i,i+100);
+      const orders=await tx.order.findMany({where:{id:{in:chunk.map(x=>x.orderId)},...where},
+        select:{id:true,completedAt:true,customerId:true,customer:{select:{name:true,storeName:true,code:true}}}});
+      const map=new Map(orders.map(x=>[x.id,x]));
+      for(const x of chunk){
+        const o=map.get(x.orderId);if(!o?.completedAt)continue;
+        const label=dimension==="TIME"?vnDay(o.completedAt).slice(0,monthly?7:10):
+          [o.customer.storeName||o.customer.name,o.customer.code].filter(Boolean).join(" · ");
+        add(grouped,dimension==="TIME"?label:o.customerId,label,x._sum.lineTotalVnd??0n,x._sum.quantity??0,1);
+      }
+    }
+  }else if(dimension==="TIME"){
+    const buckets=await tx.order.groupBy({by:["completedAt"],where,_sum:{totalVnd:true},_count:{_all:true}});
     for(const x of buckets){
       if(!x.completedAt)continue;
       const label=vnDay(x.completedAt).slice(0,monthly?7:10);
@@ -163,10 +198,8 @@ async function report(tx:Tx,b:Record<string,unknown>){
       }
     }
   }else{
-    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot","nameSnapshot"],where:{order:where},_sum:{lineTotalVnd:true,quantity:true},
+    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot","nameSnapshot"],where:itemWhere,_sum:{lineTotalVnd:true,quantity:true},
       orderBy:[{skuSnapshot:"asc"},{nameSnapshot:"asc"},{productId:"asc"}]});
-    // Catalog classification is explicitly current; historical SKU and price
-    // remain the order snapshots. Missing catalog rows are retained, not dropped.
     const ids=[...new Set(groups.flatMap(x=>x.productId?[x.productId]:[]))];
     const products=new Map<string,{id:string;sku:string;name:string;group:{id:string;name:string}}>();
     for(let i=0;i<ids.length;i+=100){
@@ -176,19 +209,20 @@ async function report(tx:Tx,b:Record<string,unknown>){
     }
     for(const x of groups){
       const p=x.productId?products.get(x.productId):undefined;
-      const sku=x.skuSnapshot,amount=x._sum.lineTotalVnd??0n,quantity=x._sum.quantity??0;
+      const savedSku=x.skuSnapshot,amount=x._sum.lineTotalVnd??0n,quantity=x._sum.quantity??0;
       if(dimension==="GROUP")add(grouped,p?.group.id??"unknown",p?.group.name??"Không xác định danh mục",amount,quantity,null);
-      else if(dimension==="PRODUCT")add(grouped,p?.id??"sku:"+sku,p?p.name+" · "+p.sku:"SKU "+sku+" (không xác định SP)",amount,quantity,null);
-      else add(grouped,sku,sku+" · "+x.nameSnapshot+(p&&sku!==p.sku?" (phân loại)":""),amount,quantity,null);
+      else if(dimension==="PRODUCT")add(grouped,p?.id??"sku:"+savedSku,p?p.name+" · "+p.sku:"SKU "+savedSku+" (không xác định SP)",amount,quantity,null);
+      else add(grouped,savedSku,savedSku+" · "+x.nameSnapshot+(p&&savedSku!==p.sku?" (phân loại)":""),amount,quantity,null);
     }
   }
   const all=[...grouped.values()];
-  all.sort((a,b)=>dimension==="TIME"?a.id.localeCompare(b.id):
-    a.amount===b.amount?a.id.localeCompare(b.id):a.amount>b.amount?-1:1);
+  all.sort((a,b)=>dimension==="TIME"&&sort==="DEFAULT"?a.id.localeCompare(b.id):
+    a.amount===b.amount?a.id.localeCompare(b.id):(a.amount>b.amount?-1:1)*(sort==="ASC"?-1:1));
   const groupedTotal=all.reduce((sum,x)=>sum+x.amount,0n);
-  return {period,dimension,date,from:window.from,to:window.to,timezone:"Asia/Ho_Chi_Minh",
+  return {period,dimension,date,toDate,productId,sku,sort,filtered,from:window.from,to:window.to,timezone:"Asia/Ho_Chi_Minh",
     totalVnd:decimal(total),lineTotalVnd:decimal(lines),groupedTotalVnd:decimal(groupedTotal),
-    reconciled:total===lines&&total===groupedTotal,completedOrders:orderTotal._count._all,quantity:lineTotal._sum.quantity??0,
+    reconciled:total===lines&&total===groupedTotal&&(!filtered||perOrder.length===orderTotal._count._all),
+    completedOrders:orderTotal._count._all,quantity:lineTotal._sum.quantity??0,
     rows:all.slice(skip,skip+pageSize).map(({amount,...x})=>({...x,totalVnd:decimal(amount)})),
     nextOffset:all.length>skip+pageSize?skip+pageSize:null};
 }

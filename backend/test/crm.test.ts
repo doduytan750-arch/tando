@@ -8,7 +8,7 @@ import {readConfig} from "../src/config";
 import {createApi} from "../src/server";
 import {createAuthRoutes} from "../src/auth-routes";
 import {NeonAuth} from "../src/neon-auth";
-import {salesWindow} from "../src/crm-routes";
+import {salesWindow,salesRange} from "../src/crm-routes";
 
 test("LOT 07 calendar boundaries in Vietnam, Monday weeks and leap year",()=>{
   const bounds=(p:Parameters<typeof salesWindow>[0],date:string)=>{
@@ -19,6 +19,9 @@ test("LOT 07 calendar boundaries in Vietnam, Monday weeks and leap year",()=>{
   assert.deepEqual(bounds("MONTH","2028-02-29"),["2028-01-31T17:00:00.000Z","2028-02-29T17:00:00.000Z"]);
   assert.deepEqual(bounds("QUARTER","2026-12-02"),["2026-09-30T17:00:00.000Z","2026-12-31T17:00:00.000Z"]);
   assert.deepEqual(bounds("YEAR","2026-12-02"),["2025-12-31T17:00:00.000Z","2026-12-31T17:00:00.000Z"]);
+  assert.equal(salesRange("2026-12-01","2026-12-02").to.toISOString(),"2026-12-02T17:00:00.000Z");
+  assert.throws(()=>salesRange("2026-12-02","2026-12-01"));
+  assert.throws(()=>salesRange("2026-01-01","2027-01-02"));
   for(const d of ["2026-02-29","2026-04-31","2026-2-01","2026-00-01","2099-13-01","0000-01-01"])
     assert.throws(()=>salesWindow("DAY",d));
 });
@@ -104,6 +107,17 @@ test("LOT 07 CRM and five report dimensions reconcile snapshots, authorization a
       assert.ok(BigInt(r.data.totalVnd)>=1000n);
       if(period==="MONTH"||period==="QUARTER"||period==="YEAR")assert.equal(r.data.totalVnd,"1500");
     }
+    for(const dimension of ["TIME","CUSTOMER","PRODUCT","SKU","GROUP"]){
+      const filtered=await call("reports/sales","admin",{...body,period:"RANGE",toDate:"2037-05-11",productId:vp.id,dimension,sort:"ASC"});
+      assert.equal(filtered.status,200,JSON.stringify(filtered.data));
+      assert.equal(filtered.data.totalVnd,"600");assert.equal(filtered.data.quantity,6);assert.equal(filtered.data.completedOrders,2);
+      assert.equal(filtered.data.reconciled,true);assert.equal(filtered.data.to,"2037-05-11T17:00:00.000Z");
+    }
+    const exact=await call("reports/sales","admin",{...body,dimension:"SKU",sku:prefix+"LEGACY"});
+    assert.equal(exact.data.totalVnd,"500");assert.equal(exact.data.completedOrders,1);
+    const asc=await call("reports/sales","admin",{...body,dimension:"SKU",sort:"ASC"});
+    assert.deepEqual(asc.data.rows.map((x:{totalVnd:string})=>x.totalVnd),["200","300","500"]);
+    assert.equal((await call("reports/sales","admin",{...body,period:"RANGE",toDate:"2037-05-09"})).status,400);
     const search=await call("customers/search","admin",{query:"buyer@lot07.example.invalid",filter:"ALL",offset:0});
     assert.equal(search.status,200);assert.equal(search.data.customers.length,1);
     assert.equal(search.data.customers[0].id,buyer.id);assert.equal(search.data.customers[0].lifetimeVnd,"1000");
