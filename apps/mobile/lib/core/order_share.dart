@@ -67,8 +67,10 @@ class _ShareDialogState extends State<_ShareDialog>{
     setState(()=>busy=true);
     try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':widget.text,'format':format});}
     catch(_){
-      if(mounted)tandoToast(context,format=='png'?
-        (widget.admin?'Không xuất được ảnh. Có thể chọn PDF hoặc sao chép text.':'Không xuất được ảnh. Hãy sao chép text.'):'Không xuất được PDF.',error:true);
+      if(mounted){
+        tandoToast(context,format=='png'?
+          (widget.admin?'Không xuất được ảnh. Có thể chọn PDF hoặc sao chép text.':'Không xuất được ảnh. Hãy sao chép text.'):'Không xuất được PDF.',error:true);
+      }
     }finally{if(mounted)setState(()=>busy=false);}
   }
   @override
