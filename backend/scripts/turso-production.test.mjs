@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { directSalesPlan, migrateDirectSales, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { salesPolishPlan, migrateSalesPolish, directSalesPlan, migrateDirectSales, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -533,4 +533,28 @@ test("direct sales rebuild preserves dependent rows, null identity and pinned re
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202020000_direct_sales'");
   await assert.rejects(runMaintenance(db,"verify-direct-sales",plan));
   await assert.rejects(migrateDirectSales(db,plan));
+}));
+
+test("one combined migration from LOT 07, preserves prior customers and both receipts",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await assert.rejects(migrateSalesPolish(db,plan),/verified sales contact/);
+  await migrateContact(db,plan);
+  await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
+  await db.execute("INSERT INTO users(id,authSubject,email,updatedAt) VALUES ('combined-user','combined-subject','combined@example.invalid','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO customers(id,userId,code,name,updatedAt) VALUES ('combined-customer','combined-user','KH-combined','Fixture','2026-12-02T00:00:00Z')");
+  const original=(await db.execute("SELECT * FROM customers")).rows;
+  assert.equal(salesPolishPlan().schema.length,1);
+  const result=await migrateSalesPolish(db,plan);
+  assert.equal(result.directSales,true);assert.equal(result.salesPolish,true);
+  assert.deepEqual((await db.execute("SELECT * FROM customers")).rows,original);
+  await db.execute("INSERT INTO customer_contacts VALUES ('combined-customer','0900000000')");
+  await assert.rejects(db.execute("UPDATE customer_contacts SET zalo='invalid'"));
+  assert.deepEqual(await migrateSalesPolish(db,plan),result);
+  assert.deepEqual(await runMaintenance(db,"verify-sales-polish",plan),result);
+  assert.equal((await db.execute("SELECT zalo FROM customer_contacts")).rows[0].zalo,"0900000000");
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202030000_customer_contacts'");
+  await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
+  await assert.rejects(migrateSalesPolish(db,plan));
 }));
