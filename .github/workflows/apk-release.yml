@@ -35,6 +35,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       pull-requests: read
       issues: read
     steps:
@@ -68,6 +69,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       pull-requests: read
       issues: read
       id-token: write

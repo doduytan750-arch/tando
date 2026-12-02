@@ -147,12 +147,25 @@ class CodeRabbitGateTests(unittest.TestCase):
         }
         def get(path, failure=None):
             if "/issues/" in path:
+                def receipt(sha, status, **findings):
+                    data = {"code_review": {"commit_sha": sha, "status": status, **findings}}
+                    return {"user": {"login": "chatgpt-codex-connector[bot]"},
+                            "body": "<!-- codex-review-state:v1 " + json.dumps(data) + " -->"}
+                finding = receipt(HEAD, "completed", has_any_findings=True, has_unresolved_findings=True)
                 if failure == "codex-finding":
-                    receipt = {"code_review": {"commit_sha": HEAD, "status": "completed",
-                                               "has_any_findings": True, "has_unresolved_findings": True}}
-                    return [{"user": {"login": "chatgpt-codex-connector[bot]"},
-                             "body": "<!-- codex-review-state:v1 " + json.dumps(receipt) + " -->"}]
-                return []
+                    return [finding]
+                if failure == "codex-finding-then-failed":
+                    return [finding, receipt(HEAD, "failed")]
+                if failure == "codex-finding-then-other-head":
+                    return [finding, receipt(SHA, "completed", has_any_findings=False, has_unresolved_findings=False)]
+                if failure == "codex-missing-fields":
+                    return [receipt(HEAD, "completed", has_any_findings=False), receipt(HEAD, "failed")]
+                return [receipt(HEAD, "failed")]
+            if "/contents/" in path:
+                name, ref = path.split("/contents/", 1)[1].split("?ref=")
+                self.assertEqual(ref, HEAD)
+                return {"type": "file", "sha": "0" * 40 if failure == "changed-policy" and name == ".coderabbit.yaml"
+                        else gate.CODERABBIT_POLICY_BLOBS[name]}
             if "/check-runs?" in path:
                 c = copy.deepcopy(check)
                 if failure == "wrong-app":
@@ -186,13 +199,17 @@ class CodeRabbitGateTests(unittest.TestCase):
                     return [v, {**v, "id": 2, "state": "CHANGES_REQUESTED"}]
                 return [] if failure == "missing-approval" else [v]
             raise AssertionError(path)
-        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get), "CodeRabbit")
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get, actor_id=gate.OWNER_ID), "CodeRabbit")
+        with self.assertRaisesRegex(RuntimeError, "requires repository owner"):
+            gate.verify_code_review(prefix, 11, HEAD, get, actor_id="42")
         for failure in ("wrong-app", "wrong-check-head", "wrong-pr", "wrong-repo", "pending-check",
                         "failed-check", "skipped-review", "missing-check", "fake-bot", "human",
                         "stale-approval", "old-approval", "dismissed", "findings", "missing-approval",
-                        "codex-finding"):
+                        "codex-finding", "codex-finding-then-failed", "codex-finding-then-other-head",
+                        "codex-missing-fields", "changed-policy"):
             with self.subTest(failure=failure), self.assertRaises(RuntimeError):
-                gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure))
+                gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure),
+                                        actor_id=gate.OWNER_ID)
 
 if __name__ == "__main__":
     unittest.main()

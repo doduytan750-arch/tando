@@ -11,6 +11,13 @@ REPO = "doduytan750-arch/tando"
 REPO_ID = 1477542537
 CODERABBIT_APP_ID = 347564
 CODERABBIT_BOT_ID = 136622811
+OWNER_ID = "362975011"
+# Pin the owner-authorized repository review policy. Changes to these files
+# require a separately reviewed policy update, not merely a bot check.
+CODERABBIT_POLICY_BLOBS = {
+    ".coderabbit.yaml": "6cecf5a9ad1edf0ae0bfcd346c3defa46d5cc518",
+    "AGENTS.md": "05a5da0a0e3025a1172f5beccb16165bb7b728a7",
+}
 CHECKS = {
     "backend", "flutter", "release-infra",
     "android (admin, lib/main_admin.dart, vn.tando.sales)",
@@ -115,7 +122,7 @@ def verify_intake_rollout(sha, get=api):
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
-def verify_code_review(prefix, number, head, get=api):
+def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
     """Accept a clean Codex receipt OR an actual CodeRabbit approval on this head.
 
     Never accept a successful CI/check alone, owner-authored summary, skipped
@@ -145,6 +152,20 @@ def verify_code_review(prefix, number, head, get=api):
                     and latest.get("has_unresolved_findings") is False,
                     "exact PR head must have clean Codex review")
             return "Codex"
+    require(not any(r.get("commit_sha") == head and r.get("status") == "completed"
+                    and (r.get("has_any_findings") is not False
+                         or r.get("has_unresolved_findings") is not False)
+                    for r in receipts),
+            "completed Codex finding on this head cannot be bypassed")
+    # A CodeRabbit check authenticates the reviewing app, not its configuration.
+    # Restrict this alternate production authorization to the repository owner
+    # and the explicitly pinned review policy on the exact reviewed head.
+    require(actor_id == OWNER_ID, "CodeRabbit production authorization requires repository owner")
+    for path, blob in CODERABBIT_POLICY_BLOBS.items():
+        policy = get(prefix + "/contents/" + path + "?ref=" + head)
+        require(isinstance(policy, dict) and policy.get("type") == "file"
+                and policy.get("sha") == blob,
+                "CodeRabbit review policy differs from the approved configuration")
     # App identity is pinned from the real GitHub CodeRabbit check. The check
     # proves completion, while the separate APPROVED review proves no findings
     # remain. Both must be bound to the same reviewed head and PR.
@@ -214,7 +235,7 @@ def verify_release(sha, actor, actor_id, get=api):
     head = pr.get("head", {}).get("sha")
     require(isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
             "missing PR head")
-    verify_code_review(prefix, pr["number"], head, get)
+    verify_code_review(prefix, pr["number"], head, get, actor_id=actor_id)
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
