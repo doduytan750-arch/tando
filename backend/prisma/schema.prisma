@@ -37,6 +37,7 @@ model User {
   deviceTokens DeviceToken[]
   customerActivations CustomerActivation[]
   customerChanges CustomerChange[]
+  homePopupDismissals HomePopupDismissal[]
 
 
   @@map("users")
@@ -339,4 +340,25 @@ model CustomerContact {
   zalo String
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
   @@map("customer_contacts")
+}
+
+// LOT 09B: one versioned editorial snapshot, published atomically.
+model HomeContent {
+  id String @id
+  revision Int
+  draftJson String
+  publishedJson String?
+  publishedRevision Int?
+  updatedAt DateTime @updatedAt
+  @@map("home_content")
+}
+
+// Campaign identifiers remain stable across edits; a new campaign uses a new ID.
+model HomePopupDismissal {
+  userId String
+  campaignId String
+  dismissedAt DateTime
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([userId, campaignId])
+  @@map("home_popup_dismissals")
 }

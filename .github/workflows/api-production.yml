@@ -70,5 +70,5 @@ jobs:
           TANDO_DEPLOY_URL: ${{ steps.prisma.outputs.url }}
         run: |
           test "$OUTCOME" = succeeded
-          python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish
+          python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
           printf 'Production API: %s\n' "$TANDO_DEPLOY_URL" >> "$GITHUB_STEP_SUMMARY"

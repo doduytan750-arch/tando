@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -563,4 +563,26 @@ test("one combined migration from LOT 07, preserves prior customers and both rec
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202030000_customer_contacts'");
   await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
   await assert.rejects(migrateSalesPolish(db,plan));
+}));
+
+
+test("LOT 09B pinned additive migration preserves existing rows, verifies receipts and refuses tampering",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);await migrateContact(db,plan);
+  await assert.rejects(migrateHome(db,plan),/combined sales/);
+  await migrateSalesPolish(db,plan);
+  await assert.rejects(runMaintenance(db,"verify-home",plan),/home schema/);
+  const original=(await db.execute("SELECT * FROM users")).rows;
+  assert.equal(homePlan().schema.length,2);
+  const migrated=await migrateHome(db,plan);
+  assert.equal(migrated.home,true);
+  assert.deepEqual((await db.execute("SELECT * FROM users")).rows,original);
+  assert.equal((await db.execute("SELECT count(*) AS n FROM home_content")).rows[0].n,0);
+  assert.equal((await db.execute("SELECT count(*) AS n FROM home_popup_dismissals")).rows[0].n,0);
+  assert.deepEqual(await migrateHome(db,plan),migrated);
+  assert.deepEqual(await runMaintenance(db,"verify-home",plan),migrated);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202040000_home_content'");
+  await assert.rejects(runMaintenance(db,"verify-home",plan));
+  await assert.rejects(migrateHome(db,plan));
 }));

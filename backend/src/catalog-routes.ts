@@ -22,11 +22,12 @@ function imageKey(body:Record<string,unknown>) {
   return body.imageKey;
 }
 function publicImage(key:string|null) { return key && key.length===40 && imagePattern.test(key) ? key : null; }
-async function verifyImages(keys: (string|null|undefined)[]) {
+export async function verifyImages(keys: (string|null|undefined)[]) {
   const unique=[...new Set(keys.filter((v):v is string=>typeof v==="string"))];
   // No arbitrary hosts, redirects or credentials. Existing images are immutable.
-  const signal=AbortSignal.timeout(8000);
   for(let i=0;i<unique.length;i+=8){
+    // Each bounded batch gets a fresh deadline, including large homepage publications.
+    const signal=AbortSignal.timeout(8000);
     const found=await Promise.all(unique.slice(i,i+8).map(async key=>{
       try {
         const r=await fetch(imageOrigin+"/v1/images/"+key,{method:"HEAD",redirect:"manual",signal});
@@ -39,7 +40,7 @@ async function verifyImages(keys: (string|null|undefined)[]) {
 const groupSelect = {id:true,name:true,active:true,sortOrder:true} as const;
 const includes = {details:true,variants:{orderBy:[{sortOrder:"asc"},{id:"asc"}]},group:{select:groupSelect}} satisfies Prisma.ProductInclude;
 type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
-const summarySelect={id:true,groupId:true,sku:true,name:true,unit:true,active:true,imageKey:true,priceVnd:true,
+export const summarySelect={id:true,groupId:true,sku:true,name:true,unit:true,active:true,imageKey:true,priceVnd:true,
   group:{select:{name:true}},variants:{select:{active:true,priceVnd:true}}} satisfies Prisma.ProductSelect;
 type SummaryItem=Prisma.ProductGetPayload<{select:typeof summarySelect}>;
 function integer(value: unknown, min:number,max:number) {
@@ -66,7 +67,7 @@ function record(value:unknown):Record<string,unknown> {
   return value as Record<string,unknown>;
 }
 function price(value:unknown) { return BigInt(integer(value,0,1_000_000_000_000)); }
-function presentSummary(product:SummaryItem,admin:boolean) {
+export function presentSummary(product:SummaryItem,admin:boolean) {
   const variants=admin?product.variants:product.variants.filter(v=>v.active);
   const prices=product.variants.length?variants.map(v=>v.priceVnd??product.priceVnd):[product.priceVnd];
   const min=prices.length?prices.reduce((a,b)=>a<b?a:b):product.priceVnd;
@@ -85,7 +86,7 @@ function present(product:Item,admin:boolean,detail:boolean) {
         priceOverrideVnd:v.priceVnd===null?null:Number(v.priceVnd),priceVnd:Number(v.priceVnd??product.priceVnd),
       }))}:{})};
 }
-const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
+export const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
 
 function parseProduct(body:Record<string,unknown>, editing:boolean) {
   keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants","imageKey"]);
@@ -205,7 +206,7 @@ async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
     }))};
   });
 }
-export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
+export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()=>{}) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
     const admin=route.startsWith("/api/v1/admin/catalog/");
@@ -264,6 +265,7 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
       const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});
     }
+    if(method!=="GET"&&path!=="products/search")onChange();
     return true;
   };
 }
