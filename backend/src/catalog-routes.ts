@@ -25,8 +25,9 @@ function publicImage(key:string|null) { return key && key.length===40 && imagePa
 export async function verifyImages(keys: (string|null|undefined)[]) {
   const unique=[...new Set(keys.filter((v):v is string=>typeof v==="string"))];
   // No arbitrary hosts, redirects or credentials. Existing images are immutable.
-  const signal=AbortSignal.timeout(8000);
   for(let i=0;i<unique.length;i+=8){
+    // Each bounded batch gets a fresh deadline, including large homepage publications.
+    const signal=AbortSignal.timeout(8000);
     const found=await Promise.all(unique.slice(i,i+8).map(async key=>{
       try {
         const r=await fetch(imageOrigin+"/v1/images/"+key,{method:"HEAD",redirect:"manual",signal});

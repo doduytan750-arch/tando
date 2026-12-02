@@ -5,7 +5,7 @@ import { createDb } from "../src/db";
 import { readConfig } from "../src/config";
 import { createApi } from "../src/server";
 import { createAuthRoutes } from "../src/auth-routes";
-import { catalogRoutes } from "../src/catalog-routes";
+import { catalogRoutes, verifyImages } from "../src/catalog-routes";
 import { homeRoutes } from "../src/home-routes";
 import { emptyHome, parseHome, type HomeContent } from "../src/home-content";
 import { ApiError, NeonAuth } from "../src/neon-auth";
@@ -29,6 +29,23 @@ test("home parser rejects malformed schedules, unsafe images, unknown actions an
     {...base,popups:[{...schedule,id:"x",title:"x",description:"x",imageKey:null,buttonLabel:"",action:{type:"none"},cooldownSeconds:0}]},
   ])assert.throws(()=>parseHome(input),ApiError);
   assert.deepEqual(parseHome(base),base);
+});
+
+test("image verification uses a fresh deadline for each bounded batch of 100 images",async t=>{
+  const signals:AbortSignal[]=[];
+  const images=Array.from({length:100},(_,i)=>"12345678-1234-4123-8123-"+i.toString(16).padStart(12,"0")+".jpg");
+  t.mock.method(globalThis,"fetch",async (_input:unknown,init?:RequestInit)=>{
+    const signal=init?.signal;
+    assert.ok(signal);
+    assert.equal(init?.method,"HEAD");
+    assert.equal(init?.redirect,"manual");
+    signals.push(signal);
+    return new Response(null,{status:200,headers:{"content-type":"image/jpeg"}});
+  });
+  await verifyImages(images);
+  assert.equal(signals.length,100);
+  assert.equal(new Set(signals).size,13);
+  for(let i=0;i<signals.length;i+=8)assert.ok(signals.slice(i,i+8).every(signal=>signal===signals[i]));
 });
 
 test("home draft/publish, roles, schedule boundaries, account cooldown and catalog invalidation",async()=>{
@@ -89,7 +106,7 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal((await call(admin+"/publish","admin","POST",{revision:2})).data.revision,3);
     assert.deepEqual(verified.at(-1),[image]);
     const live=(await call(customer,"one")).data;
-    assert.deepEqual(live.blocks,["featuredCategories","hero","promotions","featuredProducts"]);
+    assert.deepEqual(live.blocks,["featuredCategories","hero","promotions","featuredProducts","popup"]);
     assert.equal(live.banners.length,1);
     assert.equal(live.promotions.length,1);
     assert.deepEqual(live.featuredProducts.map((x:{id:string})=>x.id),[p.id]);
@@ -99,16 +116,26 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"unknown"})).status,404);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign",userId:"two"})).status,400);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign"})).status,200);
-    assert.equal((await call(customer,"one")).data.popup,null);
-    assert.equal((await call(customer,"two")).data.popup.id,"campaign");
+    const dismissed=(await call(customer,"one")).data;
+    assert.equal(dismissed.popup,null);
+    assert.ok(!dismissed.blocks.includes("popup"));
+    const other=(await call(customer,"two")).data;
+    assert.equal(other.popup.id,"campaign");
+    assert.ok(other.blocks.includes("popup"));
     now+=1000;
     const boundary=(await call(customer,"two")).data;
     assert.equal(boundary.banners.length,2);
     assert.deepEqual(boundary.promotions,[]);
     assert.deepEqual(boundary.banners[0].action,{type:"none"});
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign"})).status,200);
-    now=start+59999;assert.equal((await call(customer,"one")).data.popup,null);
-    now=start+60000;assert.equal((await call(customer,"one")).data.popup.id,"campaign");
+    now=start+59999;
+    const cooling=(await call(customer,"one")).data;
+    assert.equal(cooling.popup,null);
+    assert.ok(!cooling.blocks.includes("popup"));
+    now=start+60000;
+    const eligible=(await call(customer,"one")).data;
+    assert.equal(eligible.popup.id,"campaign");
+    assert.ok(eligible.blocks.includes("popup"));
     assert.equal((await call("/admin/catalog/groups/"+group.id,"admin","PUT",{name:prefix,sortOrder:0,active:false})).status,200);
     const filtered=(await call(customer,"two")).data;
     assert.deepEqual(filtered.featuredProducts,[]);

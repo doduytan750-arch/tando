@@ -118,7 +118,7 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
     const candidate=candidates.find(p=>activeAt(p,finalNow)&&(!dismissed.has(p.id)||finalNow>=dismissed.get(p.id)!+p.cooldownSeconds*1000));
     const popup=candidate?{...candidate,action:action(candidate.action),
       buttonLabel:action(candidate.action).type==="none"?"":candidate.buttonLabel}:null;
-    const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:0};
+    const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:popup?1:0};
     return {revision:shared.revision,serverTime:new Date(finalNow).toISOString(),refreshAfterSeconds:TTL/1000,
       blocks:content.blocks.filter(b=>b.enabled&&counts[b.kind]>0).map(b=>b.kind),
       heroSlideSeconds:content.heroSlideSeconds,banners,promotions,featuredProducts,featuredCategories,popup};
