@@ -124,7 +124,7 @@ class _ContactEditorState extends State<_ContactEditor>{
     title:const Text('Số điện thoại hỗ trợ'),
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(
       crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-        const Text('Dùng chung cho Gọi điện và Zalo trên app khách. Để trống nếu không muốn công khai.'),
+        const Text('Gọi điện và Zalo. Để trống để ẩn số.'),
         const SizedBox(height:12),
         TextField(controller:controller,enabled:!busy,keyboardType:TextInputType.phone,maxLength:20,
           decoration:InputDecoration(labelText:'Số liên hệ',hintText:'09xxxxxxxx',counterText:'',errorText:error)),

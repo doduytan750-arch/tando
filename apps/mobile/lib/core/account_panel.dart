@@ -278,7 +278,7 @@ class _AccountEditorState extends State<_AccountEditor> {
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title:Text(widget.title),
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      for(final field in inputs())Padding(padding:const EdgeInsets.only(bottom:10),child:field),
+      for(final field in inputs())Padding(padding:const EdgeInsets.only(bottom:12),child:field),
       if(widget.gps) ...[
         OutlinedButton.icon(onPressed:locked?null:locate,icon:const Icon(Icons.my_location),
           label:Text(locating?'Đang lấy vị trí…':'Lấy vị trí hiện tại')),

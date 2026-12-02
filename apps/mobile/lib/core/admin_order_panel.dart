@@ -136,7 +136,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
     setState(()=>busy=true);
     try{
       final order=row((await widget.client.call('orders/$id/export')).data['order']);
-      if(mounted)await showOrderShare(context,order);
+      if(mounted)await showOrderShare(context,order,admin:true);
     }catch(e){fail(e);}finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
   }
   Future<void> createOrder()async{
@@ -276,7 +276,7 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
         Wrap(spacing:8,runSpacing:6,children:[
           if(customer!=null&&contactNumber(customer['zalo'])!=null)IconButton(tooltip:'Zalo khách',icon:const Icon(Icons.chat_outlined),
             onPressed:locked?null:()=>openContact(context,contactNumber(customer['zalo'])!,'zalo')),
-          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:locked?null:()=>showOrderShare(context,detail)),
+          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:locked?null:()=>showOrderShare(context,detail,admin:true)),
           if(['NEW','CONFIRMED'].contains(detail['status']))OutlinedButton.icon(onPressed:locked?null:edit,
             icon:const Icon(Icons.edit),label:const Text('Chỉnh sửa đơn')),
           for(final s in nextOrderStatuses(detail['status']))

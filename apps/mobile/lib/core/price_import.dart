@@ -143,9 +143,9 @@ class _PriceImportDialogState extends State<PriceImportDialog> {
     title: const Text('Nhập file cập nhật giá'),
     content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
       mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const Text('Chọn CSV UTF-8 (lưu từ Excel), đúng hai cột: Mã SP, Giá. Giá là số nguyên VND, không dấu phân cách. Tối đa 200 dòng.'),
+        const Text('CSV UTF-8: Mã SP, Giá (VND nguyên), tối đa 200 dòng.'),
         const SizedBox(height: 6),
-        const Text('Mã sản phẩm đổi giá chung; mã phân loại đặt giá riêng. Không sửa đơn cũ.'),
+        const Text('Không thay đổi giá đơn cũ.'),
         OutlinedButton.icon(onPressed: busy ? null : pick, icon: const Icon(Icons.upload_file), label: const Text('Chọn file CSV')),
         if (busy) const LinearProgressIndicator(),
         if (preview.isNotEmpty) ...[

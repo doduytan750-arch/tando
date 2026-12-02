@@ -10,10 +10,10 @@ class CompactPair extends StatelessWidget {
   Widget build(BuildContext context)=>LayoutBuilder(builder:(context,constraints){
     final scale=MediaQuery.textScalerOf(context).scale(14)/14;
     if(constraints.maxWidth<260*scale){
-      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[first,const SizedBox(height:8),second]);
+      return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[first,const SizedBox(height:12),second]);
     }
     return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Expanded(flex:firstFlex,child:first),const SizedBox(width:8),Expanded(flex:secondFlex,child:second),
+      Expanded(flex:firstFlex,child:first),const SizedBox(width:10),Expanded(flex:secondFlex,child:second),
     ]);
   });
 }

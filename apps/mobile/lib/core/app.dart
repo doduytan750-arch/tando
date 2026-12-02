@@ -53,7 +53,7 @@ class _TandoAppState extends State<TandoApp> {
         ),
         useMaterial3: true,
         inputDecorationTheme: const InputDecorationTheme(
-          isDense:true,contentPadding:EdgeInsets.symmetric(horizontal:12,vertical:12),
+          isDense:true,contentPadding:EdgeInsets.symmetric(horizontal:12,vertical:14),
           border:OutlineInputBorder(),
         ),
         cardTheme: const CardThemeData(elevation:0,margin:EdgeInsets.symmetric(vertical:4)),
@@ -183,12 +183,10 @@ class _FoundationShellState extends State<_FoundationShell> {
                     Center(child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(tabs[0].$2, size: 48),
-                        const SizedBox(height: 16),
-                        Text(tabs[0].$1, style: Theme.of(context).textTheme.headlineSmall),
-                        const SizedBox(height: 8),
-                        const Text('Chức năng này sẽ được triển khai theo kế hoạch V1.0.',textAlign:TextAlign.center),
-                        FilledButton(onPressed:()=>setState(()=>selected=1),child:const Text('Xem sản phẩm')),
+                        FilledButton.icon(onPressed:()=>setState(()=>selected=1),
+                          icon:const Icon(Icons.storefront_outlined),label:const Text('Xem sản phẩm')),
+                        OutlinedButton.icon(onPressed:()=>setState(()=>selected=2),
+                          icon:const Icon(Icons.flash_on_outlined),label:const Text('Mua nhanh')),
                       ]),
                     )),
                     for(final quick in [false,true])
