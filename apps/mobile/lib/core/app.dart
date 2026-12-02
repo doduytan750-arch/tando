@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'contact_panel.dart';
+import 'home_admin_panel.dart';
 import 'ui_feedback.dart';
 import 'account_panel.dart';
 import 'admin_order_panel.dart';
@@ -169,6 +170,11 @@ class _FoundationShellState extends State<_FoundationShell> {
                       const SizedBox(height:12),
                       Text('Thiết lập cửa hàng',style:Theme.of(context).textTheme.titleSmall),
                       Card(child:ContactSettings(api:widget.api,token:widget.token,sessionError:widget.sessionError)),
+                      Card(child:ListTile(leading:const Icon(Icons.dashboard_customize_outlined),
+                        title:const Text('Nội dung trang chủ'),subtitle:const Text('Banner, khuyến mãi, popup'),
+                        trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.of(context).push<void>(
+                          MaterialPageRoute(builder:(_)=>HomeAdminPanel(api:widget.api,token:widget.token,
+                            sessionError:widget.sessionError))))),
                       const SizedBox(height:12),
                       Text('Ứng dụng',style:Theme.of(context).textTheme.titleSmall),
                       Card(child:Column(children:[
