@@ -71,7 +71,7 @@ void main() {
       admin:true,api:api,token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure'),
     ))));
     await tester.pumpAndSettle();
-    final addProduct=find.text('Thêm sản phẩm');
+    final addProduct=find.text('Thêm SP');
     expect(addProduct,findsOneWidget);
     await tester.tap(addProduct);
     await tester.pumpAndSettle();

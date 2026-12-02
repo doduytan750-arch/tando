@@ -3,6 +3,7 @@ import 'admin_client.dart';
 import 'auth_api.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ui_feedback.dart';
+import 'compact_ui.dart';
 
 String customerAccountLabel(Map<String,dynamic> c) => switch(c['accountState']){
   'MANUAL' => 'Chưa có tài khoản',
@@ -76,12 +77,18 @@ class _CustomerEditorState extends State<_CustomerEditor>{
       title:Text(widget.initial==null?'Thêm khách hàng':'Sửa hồ sơ khách'),
       content:SizedBox(width:500,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
         const Text('Hồ sơ bán hàng, chưa cần mã khách hay tài khoản.'),
+        const SizedBox(height:10),
         TextField(controller:name,enabled:enabled,maxLength:120,onChanged:(_)=>setState((){}),
           decoration:const InputDecoration(labelText:'Tên khách *',counterText:'')),
+        const SizedBox(height:8),
         TextField(controller:store,enabled:enabled,maxLength:120,decoration:const InputDecoration(labelText:'Tên cửa hàng',counterText:'')),
-        TextField(controller:phone,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Số điện thoại',counterText:'')),
-        TextField(controller:zalo,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Số Zalo (không bắt buộc)',counterText:'')),
-        TextField(controller:address,enabled:enabled,maxLength:500,decoration:const InputDecoration(labelText:'Địa chỉ chính',counterText:'')),
+        const SizedBox(height:8),
+        CompactPair(
+          first:TextField(controller:phone,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Số điện thoại',counterText:'')),
+          second:TextField(controller:zalo,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Zalo (tùy chọn)',counterText:''))),
+        const SizedBox(height:8),
+        TextField(controller:address,enabled:enabled,maxLength:500,maxLines:2,decoration:const InputDecoration(labelText:'Địa chỉ chính',counterText:'')),
+        const SizedBox(height:8),
         TextField(controller:notes,enabled:enabled,maxLength:1000,maxLines:2,decoration:const InputDecoration(labelText:'Ghi chú',counterText:'')),
         if(error!=null)Text(error!),
         if(pending!=null&&!busy)const Text('Chưa xác định kết quả. Thử lại cùng yêu cầu để không tạo khách trùng.'),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
+import 'compact_ui.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 
 class AccountPanel extends StatefulWidget {
@@ -23,7 +24,7 @@ typedef _Field = (String key, String title, int max, TextInputType? keyboard);
 const _profileFields = <_Field>[
   ('name','Tên khách hàng',120,null),('storeName','Tên cửa hàng',120,null),
   ('phone','Số điện thoại',32,TextInputType.phone),
-  ('zalo','Số Zalo (không bắt buộc)',32,TextInputType.phone),
+  ('zalo','Zalo (tùy chọn)',32,TextInputType.phone),
 ];
 const _invoiceFields = <_Field>[
   ('legalName','Tên đơn vị / người mua',200,null),('taxCode','Mã số thuế',32,null),
@@ -31,7 +32,7 @@ const _invoiceFields = <_Field>[
 ];
 const _addressFields = <_Field>[
   ('label','Tên địa chỉ',80,null),('recipient','Người nhận',120,null),
-  ('phone','Điện thoại người nhận',32,TextInputType.phone),('address','Địa chỉ đầy đủ',500,null),
+  ('phone','Điện thoại',32,TextInputType.phone),('address','Địa chỉ đầy đủ',500,null),
 ];
 
 class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountPanel> {
@@ -127,26 +128,41 @@ class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountP
     }
     finally {if(mounted) setState(()=>busy=false);}
   }
-  String preview(Map<String,dynamic>? values,List<_Field> fields) {
-    final parts=[for(final field in fields) if(asText(values?[field.$1]).trim().isNotEmpty) asText(values?[field.$1])];
-    return parts.isEmpty?'Chưa cập nhật':parts.join(' · ');
-  }
-  Widget section(String title,String subtitle,VoidCallback? onEdit) => Card(child:ListTile(
-    title:Text(title),subtitle:Text(subtitle,maxLines:3,overflow:TextOverflow.ellipsis),
-    trailing:IconButton(tooltip:'Sửa $title',onPressed:onEdit,icon:const Icon(Icons.edit_outlined)),
-  ));
+  Widget summary(String label,Map<String,dynamic>? source,String key,{int? maxLines}) =>
+    SummaryField(label:label,value:asText(source?[key]),maxLines:maxLines);
+  Widget editIcon(String title,VoidCallback onEdit)=>IconButton(
+    tooltip:'Sửa $title',onPressed:busy?null:onEdit,icon:const Icon(Icons.edit_outlined));
   @override
-  Widget build(BuildContext context)=>ListView(padding:const EdgeInsets.all(16),children:[
-    Text(widget.account.email,style:Theme.of(context).textTheme.titleMedium),
+  Widget build(BuildContext context)=>ListView(padding:const EdgeInsets.all(12),children:[
+    Card(margin:const EdgeInsets.only(bottom:10),child:ListTile(
+      leading:CircleAvatar(backgroundColor:Theme.of(context).colorScheme.primaryContainer,
+        child:Icon(Icons.person_outline,color:Theme.of(context).colorScheme.onPrimaryContainer)),
+      title:Text(asText(profile?['name']).isEmpty?'Tài khoản khách hàng':asText(profile?['name']),
+        style:Theme.of(context).textTheme.titleMedium),
+      subtitle:Text(widget.account.email),
+    )),
     if(busy) const LinearProgressIndicator(),
-    if(message!=null) Text(message!),
+    if(message!=null) Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(message!)),
     if(profile==null) TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại hồ sơ')),
     if(profile!=null) ...[
-      section('Hồ sơ khách hàng',preview(profile,_profileFields),busy?null:()=>edit('Sửa hồ sơ khách hàng',
-        _profileFields,profile,'profile','PATCH',requiredFields:const {'name'})),
-      section('Thông tin xuất hóa đơn',preview(invoice,_invoiceFields),busy?null:()=>edit('Sửa thông tin xuất hóa đơn',
-        _invoiceFields,invoice,'invoice','PUT')),
-      const SizedBox(height:12),
+      SummaryCard(title:'Hồ sơ khách hàng',icon:Icons.badge_outlined,
+        action:editIcon('Hồ sơ khách hàng',()=>edit('Sửa hồ sơ khách hàng',
+          _profileFields,profile,'profile','PATCH',requiredFields:const {'name'})),
+        children:[
+          summary('Cửa hàng',profile,'storeName'),
+          CompactPair(first:summary('Điện thoại',profile,'phone'),second:summary('Zalo',profile,'zalo')),
+        ]),
+      SummaryCard(title:'Thông tin xuất hóa đơn',icon:Icons.receipt_long_outlined,
+        action:editIcon('Thông tin xuất hóa đơn',()=>edit('Sửa thông tin xuất hóa đơn',
+          _invoiceFields,invoice,'invoice','PUT')),children:[
+          if(invoice==null)const Text('Chưa cập nhật thông tin hóa đơn.')
+          else ...[
+            summary('Tên đơn vị / người mua',invoice,'legalName'),
+            summary('Mã số thuế',invoice,'taxCode'),
+            summary('Địa chỉ xuất hóa đơn',invoice,'billingAddress',maxLines:3),
+            summary('Email nhận hóa đơn',invoice,'invoiceEmail'),
+          ],
+        ]),
       Row(children:[
         Expanded(child:Text('Địa chỉ giao hàng',style:Theme.of(context).textTheme.titleMedium)),
         IconButton(tooltip:'Thêm địa chỉ',onPressed:busy?null:()=>edit('Thêm địa chỉ',_addressFields,null,
@@ -154,16 +170,26 @@ class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountP
           icon:const Icon(Icons.add_circle_outline)),
       ]),
       if(addresses.isEmpty) const Padding(padding:EdgeInsets.all(8),child:Text('Chưa có địa chỉ.')),
-      for(final item in addresses) Card(child:ListTile(
-        title:Text(asText(item['label'])),
-        subtitle:Text([item['recipient'],item['phone'],item['address'],if(locations.containsKey(item['id'])) 'Đã lưu vị trí']
-          .join(' · '),maxLines:3,overflow:TextOverflow.ellipsis),
-        trailing:Wrap(children:[
-          IconButton(tooltip:'Sửa địa chỉ',icon:const Icon(Icons.edit_outlined),onPressed:busy?null:()=>edit('Sửa địa chỉ',
-            _addressFields,item,'addresses/${itemId(item)}','PUT',requiredFields:const {'label','recipient','phone','address'},gps:true)),
-          IconButton(tooltip:'Xóa địa chỉ',icon:const Icon(Icons.delete_outline),onPressed:busy?null:()=>remove(item)),
+      for(final item in addresses) SummaryCard(
+        title:asText(item['label']),icon:Icons.location_on_outlined,
+        action:PopupMenuButton<String>(
+          tooltip:'Thao tác địa chỉ',enabled:!busy,
+          onSelected:(value){
+            if(value=='edit')edit('Sửa địa chỉ',_addressFields,item,'addresses/${itemId(item)}','PUT',
+              requiredFields:const {'label','recipient','phone','address'},gps:true);
+            else if(value=='delete')remove(item);
+          },
+          itemBuilder:(_)=>const [
+            PopupMenuItem(value:'edit',child:Text('Sửa địa chỉ')),
+            PopupMenuItem(value:'delete',child:Text('Xóa địa chỉ')),
+          ],
+        ),children:[
+          CompactPair(first:summary('Người nhận',item,'recipient'),second:summary('Điện thoại',item,'phone')),
+          summary('Địa chỉ',item,'address',maxLines:4),
+          if(locations.containsKey(item['id']))const Row(children:[
+            Icon(Icons.my_location,size:16),SizedBox(width:6),Expanded(child:Text('Đã lưu vị trí')),
+          ]),
         ]),
-      )),
     ],
     const Divider(height:32),
     ListTile(leading:const Icon(Icons.system_update_outlined),title:const Text('Kiểm tra cập nhật'),
@@ -225,6 +251,22 @@ class _AccountEditorState extends State<_AccountEditor> {
       if(e is AuthFailure&&e.invalidSession){Navigator.pop(context,false);widget.sessionError(e);}
     }
   }
+  Widget input(_Field field)=>TextField(
+    controller:controllers[field.$1],enabled:!locked,maxLength:field.$3,keyboardType:field.$4,
+    maxLines:field.$1=='address'||field.$1=='billingAddress'?2:1,
+    decoration:InputDecoration(labelText:field.$2,border:const OutlineInputBorder(),counterText:''),
+    onChanged:widget.gps&&field.$1=='address'?(_){if(latitude!=null) setState(() {latitude=null;longitude=null;});}:null,
+  );
+  List<Widget> inputs(){
+    final fields=widget.fields;
+    if(identical(fields,_profileFields))return [
+      input(fields[0]),input(fields[1]),CompactPair(first:input(fields[2]),second:input(fields[3])),
+    ];
+    if(identical(fields,_addressFields))return [
+      input(fields[0]),CompactPair(first:input(fields[1]),second:input(fields[2])),input(fields[3]),
+    ];
+    return [for(final field in fields)input(field)];
+  }
   @override
   Widget build(BuildContext context)=>PopScope(canPop:!locked,child:AlertDialog(
     insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
@@ -233,11 +275,7 @@ class _AccountEditorState extends State<_AccountEditor> {
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title:Text(widget.title),
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-      for(final field in widget.fields) Padding(padding:const EdgeInsets.only(bottom:8),child:TextField(
-        controller:controllers[field.$1],enabled:!locked,maxLength:field.$3,keyboardType:field.$4,
-        decoration:InputDecoration(labelText:field.$2,border:const OutlineInputBorder()),
-        onChanged:widget.gps&&field.$1=='address'?(_){if(latitude!=null) setState(() {latitude=null;longitude=null;});}:null,
-      )),
+      for(final field in inputs())Padding(padding:const EdgeInsets.only(bottom:10),child:field),
       if(widget.gps) ...[
         OutlinedButton.icon(onPressed:locked?null:locate,icon:const Icon(Icons.my_location),
           label:Text(locating?'Đang lấy vị trí…':'Lấy vị trí hiện tại')),

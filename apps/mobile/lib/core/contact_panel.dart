@@ -15,72 +15,118 @@ class ContactSettings extends StatefulWidget {
 }
 class _ContactSettingsState extends State<ContactSettings> with RetainedReads<ContactSettings> {
   @override
-  AuthApi get retainedApi => widget.api;
+  AuthApi get retainedApi=>widget.api;
   @override
-  Set<ReadDomain> get retainedDomains => {ReadDomain.contact};
+  Set<ReadDomain> get retainedDomains=>{ReadDomain.contact};
   @override
-  Duration get retainedTtl => const Duration(minutes: 30);
+  Duration get retainedTtl=>const Duration(minutes:30);
   @override
-  bool get retainedBusy => busy || (loaded && controller.text != savedValue);
+  bool get retainedBusy=>busy||editing;
   @override
-  Future<void> reloadRetained() => load();
+  Future<void> reloadRetained()=>load();
 
-  final controller = TextEditingController();
   String savedValue='';
-  bool busy = false, loaded = false;
+  String? error;
+  bool busy=false,loaded=false,editing=false;
   @override
-  void initState() { super.initState(); load(); }
-  @override
-  void dispose() { controller.dispose(); super.dispose(); }
-  Future<void> load({bool save = false}) async {
-    if (busy) {
-      return;
+  void initState(){super.initState();load();}
+  Future<String> request({String? phone})async{
+    final reply=await widget.api.call('/api/v1/admin/settings/contact',token:widget.token,
+      method:phone==null?'GET':'PUT',body:phone==null?null:{'phone':phone});
+    final value=reply.data['phone'];
+    if(value is! String||(value.isNotEmpty&&!validContactPhone(value)))throw const AuthFailure('invalid_response');
+    return value;
+  }
+  Future<void> load()async{
+    if(retainedBusy)return;
+    retainedReadStarted();
+    setState((){busy=true;error=null;});
+    try{
+      final value=await request();
+      retainedReadCheck();
+      if(mounted)setState((){savedValue=value;loaded=true;retainedReadSucceeded();});
+    }catch(e){
+      if(mounted){
+        setState(()=>error=authMessage(e));
+        if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+      }
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
+  }
+  Future<void> edit()async{
+    if(retainedBusy||!loaded)return;
+    setState(()=>editing=true);
+    final result=await showDialog<String>(context:context,barrierDismissible:false,builder:(_)=>_ContactEditor(
+      initial:savedValue,save:(phone)=>request(phone:phone),sessionError:widget.sessionError));
+    if(!mounted)return;
+    setState(()=>editing=false);
+    if(result!=null){
+      setState(()=>savedValue=result);
+      tandoToast(context,'Đã lưu số liên hệ.');
+      await load();
     }
-    if(!save)retainedReadStarted();
-    setState(() => busy = true);
-    try {
-      final reply = await widget.api.call('/api/v1/admin/settings/contact', token: widget.token,
-        method: save ? 'PUT' : 'GET', body: save ? {'phone': controller.text.trim()} : null);
-      final value = reply.data['phone'];
-      if (value is! String || (value.isNotEmpty && !validContactPhone(value))) {
-        throw const AuthFailure('invalid_response');
-      }
-      if(!save)retainedReadCheck();
-      if (mounted) {
-        controller.text = value;
-        savedValue=value;
-        if(!save)retainedReadSucceeded();
-        setState(() => loaded = true);
-        if (save) {
-          tandoToast(context, 'Đã lưu số liên hệ.');
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        tandoToast(context, authMessage(e), error: true);
-        if (e is AuthFailure && e.invalidSession) {
-          widget.sessionError(e);
-        }
-      }
-    } finally {
-      if (mounted) {
-        setState(() => busy = false);
-        retainedFinished();
-      }
-    }
+    if(mounted)retainedFinished();
   }
   @override
-  Widget build(BuildContext context) => Card(child: Padding(
-    padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text('Số điện thoại hỗ trợ khách hàng', style: Theme.of(context).textTheme.titleMedium),
-      const Text('Dùng chung cho Gọi điện và Zalo trên app khách. Để trống nếu chưa muốn công khai số.'),
-      const SizedBox(height: 8),
-      TextField(controller: controller, enabled: loaded && !busy, keyboardType: TextInputType.phone,
-        maxLength: 20, decoration: const InputDecoration(labelText: 'Số liên hệ', hintText: '09xxxxxxxx')),
-      if (busy) const LinearProgressIndicator(),
-      if (!loaded) TextButton(onPressed: busy ? null : () {refreshReads(retainedApi,retainedDomains);load();}, child: const Text('Tải lại')),
-      FilledButton(onPressed: busy || !loaded ? null : () => load(save: true), child: const Text('Lưu số liên hệ')),
-    ]),
+  Widget build(BuildContext context)=>Column(children:[
+    ListTile(
+      leading:const Icon(Icons.support_agent_outlined),
+      title:const Text('Liên hệ hỗ trợ'),
+      subtitle:Text(error??(loaded?(savedValue.isEmpty?'Chưa thiết lập':savedValue):'Đang tải…')),
+      trailing:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
+        Icon(loaded?Icons.chevron_right:Icons.refresh),
+      onTap:retainedBusy?null:loaded?edit:(){
+        refreshReads(retainedApi,retainedDomains);load();
+      },
+    ),
+  ]);
+}
+class _ContactEditor extends StatefulWidget{
+  const _ContactEditor({required this.initial,required this.save,required this.sessionError});
+  final String initial;
+  final Future<String> Function(String) save;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_ContactEditor> createState()=>_ContactEditorState();
+}
+class _ContactEditorState extends State<_ContactEditor>{
+  late final controller=TextEditingController(text:widget.initial);
+  bool busy=false;
+  String? error;
+  @override
+  void dispose(){controller.dispose();super.dispose();}
+  Future<void> save()async{
+    if(busy)return;
+    final phone=controller.text.trim();
+    if(phone.isNotEmpty&&!validContactPhone(phone)){
+      setState(()=>error='Nhập số điện thoại Việt Nam hợp lệ hoặc để trống.');return;
+    }
+    setState((){busy=true;error=null;});
+    try{
+      final value=await widget.save(phone);
+      if(mounted)Navigator.pop(context,value);
+    }catch(e){
+      if(!mounted)return;
+      setState(()=>error=authMessage(e));
+      if(e is AuthFailure&&e.invalidSession){Navigator.pop(context);widget.sessionError(e);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context)=>PopScope(canPop:!busy,child:AlertDialog(
+    insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
+    title:const Text('Số điện thoại hỗ trợ'),
+    content:SizedBox(width:420,child:SingleChildScrollView(child:Column(
+      crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
+        const Text('Dùng chung cho Gọi điện và Zalo trên app khách. Để trống nếu không muốn công khai.'),
+        const SizedBox(height:12),
+        TextField(controller:controller,enabled:!busy,keyboardType:TextInputType.phone,maxLength:20,
+          decoration:InputDecoration(labelText:'Số liên hệ',hintText:'09xxxxxxxx',counterText:'',errorText:error)),
+        if(busy)const LinearProgressIndicator(),
+      ],
+    ))),
+    actions:[
+      TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Hủy')),
+      FilledButton(onPressed:busy?null:save,child:const Text('Lưu số liên hệ')),
+    ],
   ));
 }
 

@@ -52,6 +52,12 @@ class _TandoAppState extends State<TandoApp> {
           seedColor: admin ? const Color(0xFF17549C) : const Color(0xFF18764C),
         ),
         useMaterial3: true,
+        inputDecorationTheme: const InputDecorationTheme(
+          isDense:true,contentPadding:EdgeInsets.symmetric(horizontal:12,vertical:12),
+          border:OutlineInputBorder(),
+        ),
+        cardTheme: const CardThemeData(elevation:0,margin:EdgeInsets.symmetric(vertical:4)),
+        navigationBarTheme: const NavigationBarThemeData(height:68),
       ),
       home: UpdateGate(
         enabled: widget.updatesEnabled,
@@ -136,12 +142,7 @@ class _FoundationShellState extends State<_FoundationShell> {
         actions: [
           NotificationBell(key: ValueKey(widget.account.id), api: widget.api, account: widget.account,
             token: widget.token, sessionError: widget.sessionError, openOrder: openNotifiedOrder),
-          if (admin) ...[
-            if (widget.checkUpdate != null)
-              IconButton(tooltip: 'Kiểm tra cập nhật', icon: const Icon(Icons.system_update_outlined),
-                onPressed: widget.checkUpdate),
-            IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
-          ] else ...[
+          if (!admin) ...[
             ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError),
             IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
               onPressed: cartOpen ? null : openCart),
@@ -163,9 +164,19 @@ class _FoundationShellState extends State<_FoundationShell> {
                     AdminCrmPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,openOrder:openNotifiedOrder),
                     CatalogPanel(admin:true,api:widget.api,token:widget.token,sessionError:widget.sessionError),
                     ListView(padding:const EdgeInsets.all(12),children:[
-                      Text(widget.account.email),const Text('Quản trị viên'),
-                      ContactSettings(api:widget.api,token:widget.token,sessionError:widget.sessionError),
-                      OutlinedButton(onPressed:widget.logout,child:const Text('Đăng xuất')),
+                      Card(child:ListTile(leading:const CircleAvatar(child:Icon(Icons.admin_panel_settings_outlined)),
+                        title:const Text('Quản trị viên'),subtitle:Text(widget.account.email))),
+                      const SizedBox(height:12),
+                      Text('Thiết lập cửa hàng',style:Theme.of(context).textTheme.titleSmall),
+                      Card(child:ContactSettings(api:widget.api,token:widget.token,sessionError:widget.sessionError)),
+                      const SizedBox(height:12),
+                      Text('Ứng dụng',style:Theme.of(context).textTheme.titleSmall),
+                      Card(child:Column(children:[
+                        ListTile(leading:const Icon(Icons.system_update_outlined),title:const Text('Kiểm tra cập nhật'),
+                          trailing:const Icon(Icons.chevron_right),enabled:widget.checkUpdate!=null,onTap:widget.checkUpdate),
+                        const Divider(height:1),
+                        ListTile(leading:const Icon(Icons.logout),title:const Text('Đăng xuất'),onTap:widget.logout),
+                      ])),
                     ]),
                   ])
                 : LazyPageStack(index:cartOpen?5:selected,pages:[

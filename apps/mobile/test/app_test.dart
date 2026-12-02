@@ -58,6 +58,9 @@ class FakeApi implements AuthApi {
       if (token != 'test.signed') throw const AuthFailure('unauthorized', 401);
       return user;
     }
+    if (path == '/api/v1/admin/settings/contact') {
+      return const AuthReply({'phone':'0900000000'});
+    }
     if (path.endsWith('/profile')) {
       expect(token, 'test.signed');
       return const AuthReply({'profile': {'name': 'Khách thử', 'storeName': 'Cửa hàng thử', 'phone': '000'}});
