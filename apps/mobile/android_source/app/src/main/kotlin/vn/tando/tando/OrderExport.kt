@@ -42,6 +42,9 @@ object OrderExport {
         require(root.isDirectory || root.mkdirs())
         val cutoff = System.currentTimeMillis() - TTL
         root.listFiles()?.filter { it.isDirectory && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+        // Bound private-cache growth without deleting recently shared files.
+        val retained = root.listFiles()?.filter { it.isDirectory }.orEmpty()
+        require(retained.size < 32 && retained.sumOf { folder -> folder.listFiles()?.sumOf { it.length() } ?: 0L } < 128L * 1024 * 1024)
         val dir = File(root, UUID.randomUUID().toString())
         require(dir.mkdir())
         val file = File(dir, "don-hang.$format")

@@ -330,7 +330,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
     }finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> pickRange()async{
-    final chosen=await showDateRangePicker(context:context,initialDateRange:DateTimeRange(start:date,end:toDate),
+    final chosen=await showDateRangePicker(context:context,initialDateRange:DateTimeRange(start:date,end:toDate.isBefore(date)?date:toDate),
       firstDate:DateTime(2000),lastDate:DateTime(2099,12,31),helpText:'Chọn từ ngày đến ngày',
       cancelText:'Hủy',confirmText:'Áp dụng',saveText:'Áp dụng');
     if(!mounted||chosen==null)return;
@@ -362,7 +362,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
           items:[for(final e in _periods.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
           onChanged:busy?null:(v){if(v!=null){
             setState((){period=v;if(v=='RANGE'&&toDate.isBefore(date))toDate=date;});
-            if(v=='RANGE'){pickRange();}else{load();}
+            load();
           }}),
         OutlinedButton.icon(onPressed:busy?null:period=='RANGE'?pickRange:pickDate,icon:const Icon(Icons.calendar_today),
           label:Text(period=='RANGE'?'${crmDate(date)} – ${crmDate(toDate)}':'Ngày tham chiếu: ${crmDate(date)}')),

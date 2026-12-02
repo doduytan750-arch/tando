@@ -20,6 +20,7 @@ class CrmFixture implements AuthApi {
     if(path.endsWith('/customers/buyer'))return AuthReply({'customer':customer});
     if(path.endsWith('/customers/buyer/orders'))return const AuthReply({'orders':[],'nextOffset':null});
     if(path.endsWith('/customers/buyer/skus'))return const AuthReply({'skus':[],'nextOffset':null});
+    if(path.endsWith('/catalog/products/search'))return const AuthReply({'products':[{'id':'p1','name':'Sản phẩm thử','sku':'P1','active':true}],'nextOffset':null});
     if(path.endsWith('/reports/sales')){
       reportBody=body;
       return const AuthReply({'totalVnd':'10000','lineTotalVnd':'9999','groupedTotalVnd':'9999',
@@ -58,5 +59,11 @@ void main(){
     await tester.tap(find.text('Ngày').last);await tester.pumpAndSettle();
     expect(api.reportBody?['period'],'DAY');
     expect(api.reportBody?['dimension'],'TIME');
+    await tester.tap(find.text('Lọc sản phẩm / doanh thu'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Chọn sản phẩm (tất cả)'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Sản phẩm thử'));await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last,'P1');
+    await tester.tap(find.text('Áp dụng'));await tester.pumpAndSettle();
+    expect(api.reportBody?['productId'],'p1');expect(api.reportBody?['sku'],'P1');
   });
 }

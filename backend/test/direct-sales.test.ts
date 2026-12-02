@@ -71,6 +71,11 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal((await call("me/profile","invited",{zalo:"invalid"},"PATCH")).status,400);
     assert.equal((await call("me/profile","invited",{zalo:"+84900000002"},"PATCH")).data.profile.zalo,"0900000002");
     assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,"0900000002");
+    assert.equal((await call("admin/orders/"+o.id+"/export","admin")).data.order.totalVnd,14000);
+    assert.equal((await call("admin/orders/"+o.id+"/export","other")).status,403);
+    const search=await call("admin/customers/search","admin",{query:"LOT07A Renamed",filter:"ALL",offset:0});
+    assert.equal(search.status,200);assert.equal(search.data.customers[0].zalo,"0900000002");
+    assert.equal(search.data.customers[0].addresses[0].address,"Synthetic");
     assert.equal((await call("admin/customers/"+id,"admin")).data.customer.zalo,"0900000002");
     assert.equal((await call("me/profile","invited",{zalo:null},"PATCH")).data.profile.zalo,null);
     assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,null);
