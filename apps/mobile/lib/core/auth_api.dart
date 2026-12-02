@@ -142,6 +142,13 @@ class TandoAuthApi implements AuthApi {
       throw const AuthFailure('unauthorized', 401);
     }
     if (_closed) throw const AuthFailure('unavailable');
+    // Two bounded homepage snapshots can exceed the ordinary 256 KiB cap.
+    final homeAdmin = path == '/api/v1/admin/settings/home' ||
+        path == '/api/v1/admin/settings/home/publish' || path == '/api/v1/admin/settings/home/unpublish';
+    final maxResponseBytes = homeAdmin ? 1100 * 1024 : 256 * 1024;
+    // Publish may validate 100 images in sequential batches of eight (8s each).
+    final deadline = path == '/api/v1/admin/settings/home/publish' && method == 'POST'
+        ? const Duration(seconds: 120) : const Duration(seconds: 20);
     final client = _client ??= (_clientFactory()..connectionTimeout = const Duration(seconds: 10));
     HttpClientRequest? request;
     StreamIterator<List<int>>? reader;
@@ -172,7 +179,7 @@ class TandoAuthApi implements AuthApi {
         final bytes = <int>[];
         while (await stream.moveNext()) {
           final chunk = stream.current;
-          if (bytes.length + chunk.length > 256 * 1024) {
+          if (bytes.length + chunk.length > maxResponseBytes) {
             throw const AuthFailure('invalid_response');
           }
           bytes.addAll(chunk);
@@ -189,7 +196,7 @@ class TandoAuthApi implements AuthApi {
             res.statusCode == 401 || res.statusCode == 403 ? null : signed);
         }
         return AuthReply(decoded, token: signed);
-      })().timeout(const Duration(seconds: 20), onTimeout: () {
+      })().timeout(deadline, onTimeout: () {
         cancelled = true;
         request?.abort();
         throw const AuthFailure('unavailable');
@@ -330,7 +337,7 @@ class SessionManager implements AuthApi {
   }
 
   /// Call after closing the scope and clearing local storage. All dispatched
-  /// transports have their own deadlines (API 20s, image upload 45s).
+  /// transports have their own deadlines (API 20s, homepage publish 120s, image upload 45s).
   /// No request can start after close; no late credential can reach storage.
   Future<List<String>> drainSignOutTokens() async {
     if (!_closed || !_signOutRequested) throw StateError('Scope is not signing out');
