@@ -186,7 +186,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     const committed=await replay(db);if(committed)return committed;throw e;
   }
 }
-export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
+export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=()=>{}){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
     const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit|export))?$/.exec(route);
@@ -201,6 +201,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     if(create){
       const created=await createDirectOrder(db,actor.id,await json(req));
+      wakePush();
       send(res,200,{order:orderDetail(created)});
     }else if(search||list){
       let offset=0,query="",status:OrderStatus|null=null;
@@ -224,6 +225,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){
         const o=await mutate(db,orderId,actor.id,action==="edit"?"EDIT":"STATUS",await json(req));
+        wakePush();
         send(res,200,{order:orderDetail(o)});
       }else if(action==="audit"){
         const b=await json(req);keys(b,["offset"]);const offset=int(b.offset,0,1000000);

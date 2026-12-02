@@ -81,27 +81,46 @@ export async function enqueuePush(db:PrismaClient,now=new Date()){
         <= (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)
       AND NOT EXISTS (SELECT 1 FROM "push_deliveries" p WHERE p."notificationId"=n."id" AND p."deviceId"=d."id")
     ORDER BY n."createdAt",n."id",d."id" LIMIT 100`;
-  for(const pair of pairs){
-    try{
-      await db.pushDelivery.upsert({where:{notificationId_deviceId:pair},create:{...pair,nextAttemptAt:now},update:{}});
-    }catch(error){
-      // Concurrent workers may race on this composite primary key. Never reset a claimed or sent delivery.
-      if(!(error&&typeof error==='object'&&'code' in error&&error.code==='P2002'))throw error;
+  if (!pairs.length) return 0;
+  // One bounded insert instead of one remote upsert per pair in the common
+  // case. Prisma encodes DateTime consistently with the existing adapter.
+  try {
+    await db.pushDelivery.createMany({data:pairs.map(pair=>({...pair,nextAttemptAt:now}))});
+  } catch (error) {
+    // Another instance can win between SELECT and INSERT. Fall back to
+    // idempotent upserts only on a unique-key conflict, never reset delivery.
+    if (!uniqueConflict(error)) throw error;
+    for (const pair of pairs) {
+      try {
+        await db.pushDelivery.upsert({where:{notificationId_deviceId:pair},create:{...pair,nextAttemptAt:now},update:{}});
+      } catch (race) {
+        if (!uniqueConflict(race)) throw race;
+      }
     }
   }
+  return pairs.length;
+}
+function uniqueConflict(error:unknown) {
+  return !!(error && typeof error==="object" && "code" in error && error.code==="P2002");
 }
 export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date()){
-  await enqueuePush(db,now);
+  const candidates=await enqueuePush(db,now);
+  const stats={candidates,examined:0,claimed:0,accepted:0,retry:0,discarded:0};
   const due={state:"PENDING",nextAttemptAt:{lte:now},OR:[{leaseUntil:null},{leaseUntil:{lt:now}}]};
-  const rows=await db.pushDelivery.findMany({where:due,orderBy:[{nextAttemptAt:"asc"},{notificationId:"asc"}],take:20});
+  const rows=await db.pushDelivery.findMany({where:due,orderBy:[{nextAttemptAt:"asc"},{notificationId:"asc"},{deviceId:"asc"}],take:20,
+    select:{notificationId:true,deviceId:true}});
+  stats.examined=rows.length;
   for(const row of rows){
     const lease=randomUUID();
     const where={notificationId:row.notificationId,deviceId:row.deviceId};
     const claimed=await db.pushDelivery.updateMany({where:{...where,...due},data:{leaseId:lease,
       leaseUntil:new Date(Date.now()+90000),attempts:{increment:1}}});
     if(claimed.count!==1)continue;
-    const current=await db.pushDelivery.findUnique({where:{notificationId_deviceId:where},include:{
-      notification:{include:{user:{select:{active:true,role:true}}}},device:true}});
+    stats.claimed++;
+    const current=await db.pushDelivery.findUnique({where:{notificationId_deviceId:where},select:{
+      leaseId:true,attempts:true,
+      notification:{select:{id:true,userId:true,readAt:true,createdAt:true,user:{select:{active:true,role:true}}}},
+      device:{select:{id:true,userId:true,token:true,channel:true,active:true,updatedAt:true}}}});
     if(!current||current.leaseId!==lease)continue;
     const n=current.notification,d=current.device;
     let result:PushResult|"discard"="discard";
@@ -118,25 +137,90 @@ export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new
     }
     const final=result==="accepted"?"SENT":result!=="retry"||current.attempts>=attemptsLimit?"DISCARDED":"PENDING";
     const backoff=Math.min(30*60*1000,30000*Math.pow(2,Math.max(0,current.attempts-1)));
-    await db.pushDelivery.updateMany({where:{...where,leaseId:lease},data:{
+    const updated=await db.pushDelivery.updateMany({where:{...where,leaseId:lease},data:{
       state:final,leaseId:null,leaseUntil:null,nextAttemptAt:new Date(Date.now()+backoff),
       ...(final==="SENT"?{sentAt:new Date()}:{})}});
+    if(updated.count===1){
+      if(final==="SENT")stats.accepted++;
+      else if(final==="PENDING")stats.retry++;
+      else stats.discarded++;
+    }
   }
+  return stats;
+}
+
+type Schedule=(delay:number,callback:()=>void)=>()=>void;
+const scheduleTimer:Schedule=(delay,callback)=>{
+  const timer=setTimeout(callback,delay);
+  timer.unref();
+  return ()=>clearTimeout(timer);
+};
+const activeDelay=15000, maxIdleDelay=60000, wakeDelay=250;
+
+// The wake is only a hint after commit. A bounded fallback always discovers
+// work committed by another instance or before a crash/restart. No overlap,
+// no timer per notification, and no spin if the database is unavailable.
+export function startPushLoop(run:()=>Promise<boolean>,schedule:Schedule=scheduleTimer,
+  onError:()=>void=()=>{}){
+  let running=false,stopped=false,woken=false;
+  let idleDelay=activeDelay,scheduledDelay=Infinity;
+  let cancel:(()=>void)|undefined;
+  function plan(delay:number){
+    if(stopped)return;
+    cancel?.();
+    scheduledDelay=delay;
+    cancel=schedule(delay,()=>{cancel=undefined;scheduledDelay=Infinity;void tick();});
+  }
+  async function tick(){
+    if(stopped||running)return;
+    running=true;
+    woken=false;
+    let next=activeDelay;
+    try{
+      const worked=await run();
+      if(worked) idleDelay=activeDelay;
+      else idleDelay=Math.min(maxIdleDelay,idleDelay*2);
+      next=idleDelay;
+      if(woken){idleDelay=activeDelay;next=wakeDelay;}
+    }catch{
+      onError();
+      idleDelay=Math.min(maxIdleDelay,idleDelay*2);
+      next=idleDelay;
+    }finally{
+      running=false;
+      plan(next);
+    }
+  }
+  plan(0);
+  return {
+    wake(){
+      if(stopped)return;
+      if(running){woken=true;return;}
+      idleDelay=activeDelay;
+      if(scheduledDelay>wakeDelay)plan(wakeDelay);
+    },
+    stop(){stopped=true;cancel?.();cancel=undefined;}
+  };
 }
 export function startPushWorker(db:PrismaClient,sender:PushSender){
-  let running=false,stopped=false;
-  const tick=async()=>{
-    if(running||stopped)return;
-    running=true;
-    try{await deliverPushBatch(db,sender);}
-    catch{
-      // During deploy-before-migration, the new outbox table may not exist.
-      // Retry on next tick; never expose raw DB errors or credentials.
-      console.warn("Push outbox temporarily unavailable");
-    }finally{running=false;}
-  };
-  const timer=setInterval(()=>void tick(),15000);
-  timer.unref();
-  void tick();
-  return ()=>{stopped=true;clearInterval(timer);};
+  // Aggregates only, no account/order/token/body or raw SQL/error details.
+  let since=Date.now(),polls=0,errors=0,candidates=0,claimed=0,accepted=0,retry=0,discarded=0;
+  function logIfDue(){
+    if(Date.now()-since<15*60*1000)return;
+    console.info("Push worker metrics",JSON.stringify({polls,errors,candidates,claimed,accepted,retry,discarded}));
+    since=Date.now();polls=errors=candidates=claimed=accepted=retry=discarded=0;
+  }
+  return startPushLoop(async()=>{
+    polls++;
+    const stats=await deliverPushBatch(db,sender);
+    candidates+=stats.candidates;claimed+=stats.claimed;accepted+=stats.accepted;
+    retry+=stats.retry;discarded+=stats.discarded;
+    logIfDue();
+    return stats.candidates>0||stats.examined>0;
+  },scheduleTimer,()=>{
+    errors++;
+    // Existing periodic warning stays redacted; emit counts at most every 15 min.
+    if(errors===1)console.warn("Push outbox temporarily unavailable");
+    logIfDue();
+  });
 }

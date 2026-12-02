@@ -85,15 +85,18 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
     ...(filter==="STALE"?{orders:{some:completed,none:{status:"COMPLETED",completedAt:{gte:staleBefore(now)}}}}:
       filter==="NEVER"?{orders:{none:completed}}:{})
   };
-  const data=await tx.customer.findMany({where,select:customerSelect,orderBy:[{name:"asc"},{id:"asc"}],skip,take:pageSize+1});
+  // Keep the bounded address relation on the original page query rather
+  // than reading the same customer IDs again. One lookahead row is discarded.
+  const data=await tx.customer.findMany({where,select:{...customerSelect,
+    addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],take:100,select:deliverySelect}},
+    orderBy:[{name:"asc"},{id:"asc"}],skip,take:pageSize+1});
   const page=data.slice(0,pageSize);
-  const stats=await customerStats(tx,page.map(c=>c.id),now);
-  const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:page.map(c=>c.id)}},select:{customerId:true,email:true,expiresAt:true}}):[];
+  if(!page.length)return {customers:[],nextOffset:null,staleBefore:staleBefore(now)};
   const ids=page.map(c=>c.id);
+  const stats=await customerStats(tx,ids,now);
+  const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:ids}},select:{customerId:true,email:true,expiresAt:true}}):[];
   const phones=await zaloNumbers(tx,ids);
-  const addressRows=await tx.customer.findMany({where:{id:{in:ids}},select:{id:true,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],take:100,select:deliverySelect}}});
-  const addresses=new Map(addressRows.map(c=>[c.id,deliveryLinks(c.addresses)]));
-  return {customers:page.map(c=>({...customerInfo(c),zalo:phones.get(c.id)??null,addresses:addresses.get(c.id)??[],...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
+  return {customers:page.map(({addresses,...c})=>({...customerInfo(c),zalo:phones.get(c.id)??null,addresses:deliveryLinks(addresses),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
     nextOffset:data.length>pageSize?skip+pageSize:null,staleBefore:staleBefore(now)};
 }
 function activationInfo(pending:{email:string;expiresAt:Date}|null|undefined){

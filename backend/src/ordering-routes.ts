@@ -185,7 +185,7 @@ async function purchasedProducts(db:PrismaClient,customerId:string,offset:number
     }),nextOffset:page.length>30?offset+30:null};
   });
 }
-export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
+export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=()=>{}) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
     const detail=/^\/api\/v1\/me\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(reorder|progress))?$/.exec(route);
@@ -219,6 +219,7 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
       }
     } else if(checkoutRoute){
       const order=await checkout(db,customerId,user.id,await json(req));
+      wakePush(); // checkout returned only after commit (or a committed replay).
       send(res,200,{order:orderDetail(order)});
     } else if(purchasedRoute){
       const b=await json(req);keys(b,["offset"]);

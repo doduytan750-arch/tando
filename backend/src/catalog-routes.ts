@@ -39,6 +39,9 @@ async function verifyImages(keys: (string|null|undefined)[]) {
 const groupSelect = {id:true,name:true,active:true,sortOrder:true} as const;
 const includes = {details:true,variants:{orderBy:[{sortOrder:"asc"},{id:"asc"}]},group:{select:groupSelect}} satisfies Prisma.ProductInclude;
 type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
+const summarySelect={id:true,groupId:true,sku:true,name:true,unit:true,active:true,imageKey:true,priceVnd:true,
+  group:{select:{name:true}},variants:{select:{active:true,priceVnd:true}}} satisfies Prisma.ProductSelect;
+type SummaryItem=Prisma.ProductGetPayload<{select:typeof summarySelect}>;
 function integer(value: unknown, min:number,max:number) {
   if (typeof value!=="number" || !Number.isSafeInteger(value) || value<min || value>max)
     throw new ApiError(400,"invalid_field");
@@ -63,7 +66,7 @@ function record(value:unknown):Record<string,unknown> {
   return value as Record<string,unknown>;
 }
 function price(value:unknown) { return BigInt(integer(value,0,1_000_000_000_000)); }
-function present(product:Item, admin:boolean, detail:boolean) {
+function presentSummary(product:SummaryItem,admin:boolean) {
   const variants=admin?product.variants:product.variants.filter(v=>v.active);
   const prices=product.variants.length?variants.map(v=>v.priceVnd??product.priceVnd):[product.priceVnd];
   const min=prices.length?prices.reduce((a,b)=>a<b?a:b):product.priceVnd;
@@ -71,7 +74,11 @@ function present(product:Item, admin:boolean, detail:boolean) {
   return {id:product.id,groupId:product.groupId,groupName:product.group.name,
     sku:product.sku,name:product.name,unit:product.unit,active:product.active,imageKey:publicImage(product.imageKey),
     priceVnd:Number(product.priceVnd),minPriceVnd:Number(min),maxPriceVnd:Number(max),
-    hasVariants:product.variants.length>0,
+    hasVariants:product.variants.length>0};
+}
+function present(product:Item,admin:boolean,detail:boolean) {
+  const variants=admin?product.variants:product.variants.filter(v=>v.active);
+  return {...presentSummary(product,admin),
     ...(detail?{description:product.details?.description??"",optionName1:product.details?.optionName1??null,
       optionName2:product.details?.optionName2??null,variants:variants.map(v=>({
         id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,imageKey:publicImage(v.imageKey),
@@ -247,8 +254,8 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
         {variants:{some:{...(admin?{}:{active:true}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
       ]}:{};
       const products=await db.product.findMany({where:{AND:[admin?{}:visible,search,...(filter?[{groupId:filter}]:[])]},
-        include:includes,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
-      send(res,200,{products:products.slice(0,30).map(p=>present(p,admin,false)),nextOffset:products.length>30?offset+30:null});
+        select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
+      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,admin)),nextOffset:products.length>30?offset+30:null});
     } else if(productId&&method==="GET") {
       const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
       if(!product) throw new ApiError(404,"not_found");
