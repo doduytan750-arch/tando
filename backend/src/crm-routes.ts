@@ -1,6 +1,6 @@
 import type {IncomingMessage, ServerResponse} from "node:http";
 import type {Prisma, PrismaClient} from "@prisma/client";
-import {accountFor, directSalesReady, requireRole} from "./accounts";
+import { authenticatedAccount, directSalesReady } from "./accounts";
 import {ApiError, NeonAuth, checkOrigin, sessionToken} from "./neon-auth";
 import {field, json, keys, optionalField} from "./request-fields";
 import {zaloNumbers,deliverySelect,deliveryLinks} from "./customer-contacts";
@@ -235,7 +235,7 @@ export function crmRoutes(db:PrismaClient,neon:NeonAuth){
     if(!list&&!sales&&!match)return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
-    requireRole(await accountFor(db,await neon.identity(token)),"ADMIN");
+    await authenticatedAccount(db, neon, token, req, res, "ADMIN");
     const method=list||sales||match?.[2]?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     const b=method==="POST"?await json(req):{};

@@ -9,7 +9,7 @@ import { contactRoutes } from "./contact-routes";
 import { manualCustomerRoutes } from "./manual-customer-routes";
 import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
-import { accountFor, publicAccount, requireRole } from "./accounts";
+import { accountFor, authenticatedAccount, publicAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, sessionToken, setClientSession } from "./neon-auth";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
@@ -92,8 +92,9 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
           keys(body, ["email", "password"]);
           const signed = await neon.action("/sign-in/email", {email: email(body), password: password(body, 1)});
           if (!signed) throw new ApiError(503, "auth_unavailable");
-          const user = await accountFor(db, await neon.identity(signed));
-          setClientSession(req, res, signed);
+          const identity = await neon.identity(signed);
+          const user = await accountFor(db, identity);
+          setClientSession(req, res, identity.renewedToken ?? signed);
           send(res, 200, {user: publicAccount(user)});
           return true;
         }
@@ -135,9 +136,9 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
 
     const token = sessionToken(req);
     if (!token) throw new ApiError(401, "unauthorized");
-    const user = await accountFor(db, await neon.identity(token));
+    const user = await authenticatedAccount(db, neon, token, req, res,
+      isAdmin ? "ADMIN" : route === "/api/v1/me" ? undefined : "CUSTOMER");
     if (isAdmin) {
-      requireRole(user, "ADMIN");
       send(res, 200, {user: publicAccount(user)});
       return true;
     }
@@ -145,7 +146,6 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
       send(res, 200, {user: publicAccount(user)});
       return true;
     }
-    requireRole(user, "CUSTOMER");
     const customer = await db.customer.findUnique({where: {userId: user.id}, select: profileSelect});
     if (!customer) throw new ApiError(403, "account_unavailable");
     if (route === "/api/v1/me/profile") {

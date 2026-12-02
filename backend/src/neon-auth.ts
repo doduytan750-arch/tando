@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
-export type Identity = { subject: string; email: string; name: string };
+export type Identity = { subject: string; email: string; name: string; renewedToken?: string };
 export type NeonConfig = { baseUrl: string; origin: string };
 export function readNeonConfig(env: NodeJS.ProcessEnv): NeonConfig | undefined {
   const base = env.NEON_AUTH_BASE_URL?.trim();
@@ -58,6 +58,32 @@ export function setClientSession(req: IncomingMessage, res: ServerResponse, toke
 export function clearClientSession(res: ServerResponse) {
   res.setHeader("Set-Cookie", APP_COOKIE + "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
 }
+// Only stage a renewal after live identity, local account and route role checks.
+const renewals = new WeakMap<ServerResponse, {req: IncomingMessage; token: string}>();
+export function stageSessionRenewal(req: IncomingMessage, res: ServerResponse, token: string) {
+  renewals.set(res, {req, token});
+}
+export function applySessionRenewal(res: ServerResponse, status: number) {
+  const renewal = renewals.get(res);
+  renewals.delete(res);
+  // Never return a credential on an authentication/authorization rejection.
+  // A business error after authorization may still have refreshed the session.
+  if (renewal && status !== 401 && status !== 403) setClientSession(renewal.req, res, renewal.token);
+}
+function renewedCookie(response: Response): string | undefined {
+  const cookies = response.headers.getSetCookie().filter(x => x.startsWith(NEON_COOKIE + "="));
+  if (!cookies.length) return undefined;
+  const cookie = cookies[0]!;
+  const value = cookie.split(";")[0]?.slice(NEON_COOKIE.length + 1);
+  if (cookies.length !== 1 || !value || !validToken(value) ||
+      /;\s*Max-Age\s*=\s*(?:0|-[0-9]+)\s*(?:;|$)/i.test(cookie)) {
+    throw new ApiError(503, "auth_unavailable");
+  }
+  const expiry = /;\s*Expires\s*=\s*([^;]+)/i.exec(cookie)?.[1];
+  if (expiry && (!Number.isFinite(Date.parse(expiry)) || Date.parse(expiry) <= Date.now()))
+    throw new ApiError(503, "auth_unavailable");
+  return value;
+}
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -83,27 +109,34 @@ export class NeonAuth {
       if (response.status === 429) throw new ApiError(429, "try_later");
       if (response.status >= 500 || response.status === 404) throw new ApiError(503, "auth_unavailable");
       const data: unknown = await response.json();
-      return {response, data: record(data)};
+      return {response, data: record(data), empty: data === null};
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw new ApiError(503, "auth_unavailable");
     }
   }
   async identity(token: string): Promise<Identity> {
-    const {response, data} = await this.call("/get-session?disableCookieCache=true", undefined, token);
-    if (!response.ok) throw new ApiError(401, "unauthorized");
+    const {response, data, empty} = await this.call("/get-session?disableCookieCache=true", undefined, token);
+    if (response.status === 401 || (response.ok && (empty || (data?.user === null && data.session === null))))
+      throw new ApiError(401, "unauthorized");
+    if (response.status === 403 && data?.code === "EMAIL_NOT_VERIFIED")
+      throw new ApiError(403, "email_not_verified");
+    if (!response.ok) throw new ApiError(503, "auth_unavailable");
     const user = record(data?.user);
     const session = record(data?.session);
     if (!user || !session || typeof user.id !== "string" || !user.id || user.id.length > 200 ||
         session.userId !== user.id || typeof session.expiresAt !== "string" ||
-        !Number.isFinite(Date.parse(session.expiresAt)) || Date.parse(session.expiresAt) <= Date.now() ||
-        typeof user.email !== "string" || !user.email.trim() || user.email.length > 254) {
-      throw new ApiError(401, "unauthorized");
+        !Number.isFinite(Date.parse(session.expiresAt)) ||
+        typeof user.email !== "string" || !user.email.trim() || user.email.length > 254 ||
+        typeof user.emailVerified !== "boolean") {
+      throw new ApiError(503, "auth_unavailable");
     }
+    if (Date.parse(session.expiresAt) <= Date.now()) throw new ApiError(401, "unauthorized");
     if (user.emailVerified !== true) throw new ApiError(403, "email_not_verified");
     const email = user.email.trim().toLowerCase();
     const name = typeof user.name === "string" && user.name.trim() ? user.name.trim().slice(0, 120) : email;
-    return {subject: user.id, email, name};
+    const refreshed = renewedCookie(response);
+    return {subject: user.id, email, name, ...(refreshed && refreshed !== token ? {renewedToken: refreshed} : {})};
   }
   async action(path: NeonAction, body: Record<string, unknown>, token?: string): Promise<string | undefined> {
     const {response, data} = await this.call(path, body, token);
@@ -116,9 +149,8 @@ export class NeonAuth {
       throw new ApiError(path === "/sign-in/email" ? 401 : 400, "auth_rejected");
     }
     if (path !== "/sign-in/email") return undefined;
-    const cookies = response.headers.getSetCookie().filter(x => x.startsWith(NEON_COOKIE + "="));
-    const signed = cookies.length === 1 ? cookies[0]?.split(";")[0]?.slice(NEON_COOKIE.length + 1) : undefined;
-    if (!signed || !validToken(signed)) throw new ApiError(503, "auth_unavailable");
+    const signed = renewedCookie(response);
+    if (!signed) throw new ApiError(503, "auth_unavailable");
     return signed;
   }
 }

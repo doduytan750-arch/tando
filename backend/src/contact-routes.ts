@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient } from "@prisma/client";
-import { accountFor, requireRole } from "./accounts";
+import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field } from "./request-fields";
 
@@ -13,7 +13,7 @@ export function contactRoutes(db:PrismaClient,neon:NeonAuth){
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
-    requireRole(await accountFor(db,await neon.identity(token)),admin?"ADMIN":"CUSTOMER");
+    await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
     if(req.method==="GET"){
       const contact=await db.salesContact.findUnique({where:{id:"sales"}});
       send(res,200,{phone:contact?.phone??""});

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrderStatusHistory, Prisma, PrismaClient } from "@prisma/client";
-import { accountFor, requireRole } from "./accounts";
+import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
@@ -198,8 +198,7 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
-    const user=await accountFor(db,await neon.identity(token));
-    requireRole(user,"CUSTOMER");
+    const user=await authenticatedAccount(db, neon, token, req, res, "CUSTOMER");
     const customer=await db.customer.findUnique({where:{userId:user.id},select:{id:true}});
     if(!customer) throw new ApiError(403,"account_unavailable");
     const customerId=customer.id;

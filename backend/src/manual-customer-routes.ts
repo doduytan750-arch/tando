@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import type {IncomingMessage,ServerResponse} from "node:http";
 import type {Prisma,PrismaClient} from "@prisma/client";
-import {accountFor,directSalesReady,requireRole} from "./accounts";
+import { authenticatedAccount, directSalesReady } from "./accounts";
 import {ApiError,NeonAuth,checkOrigin,sessionToken} from "./neon-auth";
 import {field,json,keys,optionalField} from "./request-fields";
 import {zaloField,zaloNumbers,saveZalo} from "./customer-contacts";
@@ -24,7 +24,7 @@ export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
     if(!create&&!match)return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
-    const actor=await accountFor(db,await neon.identity(token));requireRole(actor,"ADMIN");
+    const actor=await authenticatedAccount(db, neon, token, req, res, "ADMIN");
     if(req.method!=="POST"){res.setHeader("Allow","POST");throw new ApiError(405,"method_not_allowed");}
     const b=await json(req);
     const action=create?"CREATE":match![2]==="edit"?"EDIT":"ACTIVATION";

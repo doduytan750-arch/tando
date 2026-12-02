@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient, User } from "@prisma/client";
-import { ApiError, type Identity } from "./neon-auth";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { ApiError, type Identity, type NeonAuth, stageSessionRenewal } from "./neon-auth";
 
 export async function directSalesReady(db: Prisma.TransactionClient) {
   const rows=await db.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('customer_activations','customer_changes')`;
@@ -39,7 +40,15 @@ export async function accountFor(db: PrismaClient, identity: Identity): Promise<
   return user;
 }
 export function requireRole(user: User, role: "ADMIN" | "CUSTOMER") {
-  if (user.role !== role) throw new ApiError(403, "forbidden");
+  if (user.role !== role) throw new ApiError(403, "wrong_role");
+}
+export async function authenticatedAccount(db: PrismaClient, neon: NeonAuth, token: string,
+  req: IncomingMessage, res: ServerResponse, role?: "ADMIN" | "CUSTOMER") {
+  const identity = await neon.identity(token);
+  const user = await accountFor(db, identity);
+  if (role) requireRole(user, role);
+  if (identity.renewedToken) stageSessionRenewal(req, res, identity.renewedToken);
+  return user;
 }
 export function publicAccount(user: User) {
   return {id: user.id, email: user.email, role: user.role};
