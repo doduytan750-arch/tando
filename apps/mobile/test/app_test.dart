@@ -269,7 +269,7 @@ void main() {
     await open(tester, AppChannel.customer, api, store);
     await tap(tester, find.text('Sản phẩm'));
     await tester.enterText(find.byType(TextField).first, 'draft SKU');
-    await tester.testTextInput.hide();
+    tester.testTextInput.hide();
     await tester.pumpAndSettle();
     api.offline = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);

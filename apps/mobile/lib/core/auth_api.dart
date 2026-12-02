@@ -316,7 +316,7 @@ class SessionManager implements AuthApi {
         throw const AuthFailure('storage');
       }
     });
-    _writes = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _writes = operation.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     await operation;
   }
 
