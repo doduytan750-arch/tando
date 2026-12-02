@@ -176,15 +176,37 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
         app = check.get("app") or {}
         if (check.get("name") == "CodeRabbit" and check.get("head_sha") == head
                 and app.get("id") == CODERABBIT_APP_ID and app.get("slug") == "coderabbitai"
-                and (app.get("owner") or {}).get("login") == "coderabbitai"
-                and any(p.get("number") == number
-                        and (p.get("head") or {}).get("sha") == head
-                        and ((p.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
-                        and ((p.get("base") or {}).get("repo") or {}).get("id") == REPO_ID
-                        for p in check.get("pull_requests", []))):
+                and (app.get("owner") or {}).get("login") == "coderabbitai"):
             matching.append(check)
     require(len(matching) == 1, "exact PR head CodeRabbit check missing or ambiguous")
     check = matching[0]
+    associations = check.get("pull_requests")
+    require(isinstance(associations, list), "invalid CodeRabbit PR associations")
+    if associations:
+        require(any(p.get("number") == number
+                    and (p.get("head") or {}).get("sha") == head
+                    and ((p.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
+                    and ((p.get("base") or {}).get("repo") or {}).get("id") == REPO_ID
+                    for p in associations), "CodeRabbit check belongs to a different PR")
+    else:
+        # GitHub may return an empty association list for a merged PR (observed
+        # on PR #53, check 143591948075). The pinned app's own details URL
+        # must identify the exact repository/PR, and GitHub's PR endpoint
+        # must independently confirm the same-repository merged exact head.
+        # Never use this fallback for missing or conflicting associations.
+        details = check.get("details_url")
+        pattern = (r"https://app\.coderabbit\.ai/change-stack/" + re.escape(REPO)
+                   + r"/pull/" + str(number) + r"(?:\?[^\s#]*)?")
+        require(isinstance(details, str) and re.fullmatch(pattern, details) is not None,
+                "CodeRabbit check details do not identify the exact PR")
+        pr = get(prefix + "/pulls/" + str(number))
+        require(isinstance(pr, dict) and pr.get("number") == number
+                and pr.get("merged") is True
+                and (pr.get("head") or {}).get("sha") == head
+                and ((pr.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
+                and (pr.get("base") or {}).get("ref") == "main"
+                and ((pr.get("base") or {}).get("repo") or {}).get("id") == REPO_ID,
+                "CodeRabbit fallback requires the same-repository merged exact PR head")
     require(check.get("status") == "completed" and check.get("conclusion") == "success"
             and (check.get("output") or {}).get("summary", "").startswith("Result: Success - Review completed"),
             "CodeRabbit must finish an actual successful review")

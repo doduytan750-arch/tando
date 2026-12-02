@@ -10,3 +10,5 @@ Owner requested automatic CodeRabbit reviews and temporarily stopping manual Cod
 - All six production workflow jobs that verify reviews explicitly grant checks: read (no Checks write permission).
 - Review checks do not deploy anything. Actual main CI, owner authorization, backup/migration and release verification gates remain unchanged.
 - LOT 09E: this PR also bumps shared APK version to 0.1.8+9. Re-establish exact-main production API and read-only schema evidence after merge. Do not reapply existing home migration.
+
+- LOT 09F: GitHub returned `pull_requests: []` for the authentic successful CodeRabbit check on merged PR #53 (check 143591948075, review 6154258848); production run 46994649531 failed closed. Only for an explicit empty array, require the pinned app's exact canonical HTTPS details URL for this PR and independently verify the merged same-repository PR/head/base from GitHub. Missing or conflicting associations, ambiguous check, wrong URL/repository/PR/head, and stale or absent bot approval all fail closed. No other authorization or rollout gate changes.
