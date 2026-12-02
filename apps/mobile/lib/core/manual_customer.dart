@@ -30,6 +30,7 @@ class _CustomerEditorState extends State<_CustomerEditor>{
   late final name=TextEditingController(text:asText(widget.initial?['name']));
   late final store=TextEditingController(text:asText(widget.initial?['storeName']));
   late final phone=TextEditingController(text:asText(widget.initial?['phone']));
+  late final zalo=TextEditingController(text:asText(widget.initial?['zalo']));
   late final notes=TextEditingController(text:asText(widget.initial?['notes']));
   late final address=TextEditingController(text:_address());
   String _address(){
@@ -42,13 +43,13 @@ class _CustomerEditorState extends State<_CustomerEditor>{
   String? error;
   @override
   void dispose(){
-    for(final c in [name,store,phone,notes,address]){c.dispose();}
+    for(final c in [name,store,phone,zalo,notes,address]){c.dispose();}
     super.dispose();
   }
   Future<void> save()async{
     if(busy||name.text.trim().isEmpty)return;
     final body=pending??={'operationId':operationId(),'name':name.text.trim(),'storeName':store.text.trim(),
-      'phone':phone.text.trim(),'notes':notes.text.trim(),'address':address.text.trim(),
+      'phone':phone.text.trim(),'zalo':zalo.text.trim(),'notes':notes.text.trim(),'address':address.text.trim(),
       if(widget.initial!=null)'revision':widget.initial!['updatedAt']};
     setState(()=>busy=true);
     try{
@@ -79,6 +80,7 @@ class _CustomerEditorState extends State<_CustomerEditor>{
           decoration:const InputDecoration(labelText:'Tên khách *',counterText:'')),
         TextField(controller:store,enabled:enabled,maxLength:120,decoration:const InputDecoration(labelText:'Tên cửa hàng',counterText:'')),
         TextField(controller:phone,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Số điện thoại',counterText:'')),
+        TextField(controller:zalo,enabled:enabled,maxLength:32,keyboardType:TextInputType.phone,decoration:const InputDecoration(labelText:'Số Zalo (không bắt buộc)',counterText:'')),
         TextField(controller:address,enabled:enabled,maxLength:500,decoration:const InputDecoration(labelText:'Địa chỉ chính',counterText:'')),
         TextField(controller:notes,enabled:enabled,maxLength:1000,maxLines:2,decoration:const InputDecoration(labelText:'Ghi chú',counterText:'')),
         if(error!=null)Text(error!),

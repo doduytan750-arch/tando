@@ -3,6 +3,7 @@ import 'admin_order_panel.dart';
 import 'auth_api.dart';
 import 'manual_customer.dart';
 import 'retained_tabs.dart';
+import 'customer_actions.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ordering_panel.dart' show orderTime, orderStatus;
 
@@ -99,12 +100,14 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
       if(busy)const LinearProgressIndicator(),
       _error(error),
       if(!busy&&error==null&&customers.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có khách hàng.')),
-      for(final c in customers)Card(child:ListTile(
+      for(final c in customers)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(
         title:Text(_customerName(c)),isThreeLine:true,
         subtitle:Text('${asText(c['code'])} · ${asText(c['phone'])}\nMua gần nhất: ${_last(c['lastPurchaseAt'])}'
           '\nTháng: ${crmMoney(c['monthVnd'])} · Tích lũy: ${crmMoney(c['lifetimeVnd'])}'
           '\n${customerAccountLabel(c)}'),
-        trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c))),
+        trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c)),
+        CustomerContactActions(customer:c),
+      ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
@@ -148,6 +151,8 @@ class _CustomerPageState extends State<_CustomerPage>{
           Text(_customerName(c),style:Theme.of(context).textTheme.titleLarge),
           if(c['code']!=null)Text('Mã KH: ${asText(c['code'])}'),
           Text('Điện thoại: ${asText(c['phone'])}'),
+          if(contactNumber(c['zalo'])!=null)Text('Zalo: ${asText(c['zalo'])}'),
+          CustomerContactActions(customer:c),
           Text('Email: ${asText(c['email'])}'),
           Text('Tài khoản: ${customerAccountLabel(c)}'),
           if(c['activationEmail']!=null)Text('Email chờ xác minh: ${asText(c['activationEmail'])}'),
