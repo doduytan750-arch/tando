@@ -155,7 +155,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       }
     } catch (error) {
       if (!mounted) return;
-      final rejected = _resumeRejected || (error is AuthFailure && error.invalidSession);
+      final rejected = _resumeRejected || scope.invalidated ||
+          (error is AuthFailure && error.invalidSession);
       _message = _resumeRejected ? const AuthFailure('unauthorized', 401).message : authMessage(error);
       _locked = true;
       if (rejected) {

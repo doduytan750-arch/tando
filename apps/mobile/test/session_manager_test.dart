@@ -124,6 +124,35 @@ void main() {
     await expectLater(session.call('/api/v1/me',token:session.handle),throwsA(isA<AuthFailure>()));
   });
 
+  test('foreground validation invalidates the scope and fences late successful replies', () async {
+    final store = MemoryStore('old.signed');
+    final api = FixtureApi();
+    final late = Completer<AuthReply>();
+    final observed = <AuthFailure>[];
+    api.reply = (_) => late.future;
+    final session = SessionManager(api,store,'old.signed',
+      onInvalid:observed.add,onStorageFailure:()=>fail('storage'));
+    final pending = session.call('/api/v1/me/profile',token:session.handle);
+    final check = expectLater(pending,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','session_changed')));
+    await Future<void>.delayed(Duration.zero);
+    session.pause();
+    api.reply = (_) async => throw const AuthFailure('unauthorized',401);
+    final expected = AuthAccount.fromReply(const AuthReply({'user':{'id':'one','email':'test@example.invalid','role':'ADMIN'}}));
+    await expectLater(session.validate('/api/v1/admin/session',expected),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','unauthorized')));
+    expect(session.invalidated,isTrue);
+    expect(observed.map((e)=>e.code),['unauthorized']);
+    session.allow();
+    late.complete(const AuthReply({'ok':true},token:'late.signed'));
+    await check;
+    expect(store.value,'old.signed');
+    await expectLater(session.call('/api/v1/me/profile',token:session.handle),throwsA(isA<AuthFailure>()));
+    expect(api.used.length,2);
+    await session.close();
+    await store.clear();
+    expect(store.value,isNull);
+  });
+
   test('pending foreground check blocks requests and releases only after validation', () async {
     final store = MemoryStore('old.signed');
     final api = FixtureApi();

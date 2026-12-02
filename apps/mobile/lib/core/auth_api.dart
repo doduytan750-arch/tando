@@ -262,17 +262,19 @@ class SessionManager implements AuthApi {
   String get currentToken => _token;
   bool _closed = false;
   bool _blocked = false;
+  AuthFailure? _rejection;
+  bool get invalidated => _rejection != null;
   Completer<bool>? _ready;
   Future<void> _writes = Future<void>.value();
 
   void pause() {
-    if (_closed) return;
+    if (_closed || invalidated) return;
     _blocked = true;
     _ready ??= Completer<bool>();
   }
 
   void allow() {
-    if (_closed) return;
+    if (_closed || invalidated) return;
     _blocked = false;
     _ready?.complete(true);
     _ready = null;
@@ -282,6 +284,13 @@ class SessionManager implements AuthApi {
     _blocked = true;
     _ready?.complete(false);
     _ready = null;
+  }
+
+  void _reject(AuthFailure error) {
+    if (_closed || invalidated) return;
+    _rejection = error;
+    lock();
+    onInvalid(error);
   }
 
   Future<void> close() async {
@@ -304,9 +313,9 @@ class SessionManager implements AuthApi {
   }
 
   Future<void> _renew(String used, String? next) async {
-    if (next == null || next == used || _closed) return;
+    if (next == null || next == used || _closed || invalidated) return;
     final operation = _writes.then((_) async {
-      if (_closed || _token != used) return;
+      if (_closed || invalidated || _token != used) return;
       try {
         await rotateSession(store, used, next);
         _token = next;
@@ -326,9 +335,9 @@ class SessionManager implements AuthApi {
     if (_blocked) throw const AuthFailure('session_check');
     try {
       final reply = await send(used);
-      if (_closed) throw const AuthFailure('session_changed');
+      if (_closed || invalidated) throw const AuthFailure('session_changed');
       await _renew(used, reply.token);
-      if (_closed) throw const AuthFailure('session_changed');
+      if (_closed || invalidated) throw const AuthFailure('session_changed');
       return reply;
     } on AuthFailure catch (error) {
       if (_closed) throw const AuthFailure('session_changed');
@@ -336,8 +345,7 @@ class SessionManager implements AuthApi {
       if (error.invalidSession) {
         await _writes;
         if (_closed || used != _token) throw const AuthFailure('session_changed');
-        lock();
-        onInvalid(error);
+        _reject(error);
       } else {
         await _renew(used, error.renewedToken);
       }
@@ -348,27 +356,29 @@ class SessionManager implements AuthApi {
   Future<AuthAccount> validate(String path, AuthAccount expected) async {
     await _writes;
     if (_closed) throw const AuthFailure('session_changed');
+    final rejection = _rejection;
+    if (rejection != null) throw rejection;
     final used = _token;
     if (await store.read() != used) throw const AuthFailure('storage');
-    AuthReply reply;
     try {
-      reply = await transport.call(path, token: used);
+      final reply = await transport.call(path, token: used);
+      final account = AuthAccount.fromReply(reply);
+      if (account.role != expected.role) throw const AuthFailure('wrong_role', 403);
+      if (account.id != expected.id) throw const AuthFailure('unauthorized', 401);
+      await _renew(used, reply.token);
+      if (_closed) throw const AuthFailure('session_changed');
+      final lateRejection = _rejection;
+      if (lateRejection != null) throw lateRejection;
+      return account;
     } on AuthFailure catch (error) {
       await _writes;
       if (_closed || used != _token) throw const AuthFailure('session_changed');
-      // Compatibility with APK/backend versions that used generic role errors
-      // specifically on the session endpoint (not on ordinary business calls).
-      if (error.status == 403 && error.code == 'forbidden') {
-        throw const AuthFailure('wrong_role', 403);
-      }
-      rethrow;
+      // Generic role error compatibility is limited to the session endpoint.
+      final failure = error.status == 403 && error.code == 'forbidden'
+          ? const AuthFailure('wrong_role', 403) : error;
+      if (failure.invalidSession) _reject(failure);
+      throw failure;
     }
-    final account = AuthAccount.fromReply(reply);
-    if (account.role != expected.role) throw const AuthFailure('wrong_role', 403);
-    if (account.id != expected.id) throw const AuthFailure('unauthorized', 401);
-    await _renew(used, reply.token);
-    if (_closed) throw const AuthFailure('session_changed');
-    return account;
   }
 
   @override

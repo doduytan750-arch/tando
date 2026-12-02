@@ -27,6 +27,7 @@ class FakeApi implements AuthApi {
   String role;
   bool offline = false;
   bool expired = false;
+  int expiredRejections = 0;
   bool logoutFails = false;
   final calls = <String>[];
   AuthReply get user => AuthReply({'user': {'id': 'one', 'email': 'test@example.invalid', 'role': role}});
@@ -44,7 +45,10 @@ class FakeApi implements AuthApi {
     }
     if (path == '/api/v1/me' || path.endsWith('/admin/session')) {
       expect(token, 'test.signed');
-      if (expired) throw const AuthFailure('unauthorized', 401);
+      if (expired) {
+        expiredRejections++;
+        throw const AuthFailure('unauthorized', 401);
+      }
       return user;
     }
     if (path.endsWith('/profile')) {
@@ -321,7 +325,8 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(checks(), before + 1);
-    expect(store.clears, 1);
+    expect(api.expiredRejections, 1, reason: 'The fake provider must actually reject the resumed session.');
+    expect(store.clears, 1, reason: 'Visible gate messages: ${tester.widgetList<Text>(find.byType(Text)).map((w) => w.data).whereType<String>().join(" | ")}');
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
