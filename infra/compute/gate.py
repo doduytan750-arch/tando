@@ -80,13 +80,13 @@ def verify_main_ci(sha, get=api):
             "main advanced; send a new command")
 
 def verify_intake_rollout(sha, get=api):
-    """Require exact-main API deployment and proof of the pinned sales contact schema before APK publication."""
+    """Require exact-main API deployment and proof of the pinned direct sales schema before APK publication."""
     verify_main_ci(sha, get)
     prefix = "repos/" + REPO
     requirements = {
         ".github/workflows/api-production.yml": ("deploy", ("Require actual deployment and read-only smoke",)),
-        ".github/workflows/turso-production.yml": ("database", ("Verify deployed polish API after contact migration",
-            "Verify deployed polish API after contact verification")),
+        ".github/workflows/turso-production.yml": ("database", ("Verify deployed direct sales API after direct sales migration",
+            "Verify deployed direct sales API after direct sales verification")),
     }
     proven = set()
     page = 1
@@ -108,7 +108,7 @@ def verify_intake_rollout(sha, get=api):
         if len(entries) < 100:
             break
         page += 1
-    require(proven == set(requirements), "Release requires exact-main production API and successful contact migration or read-only schema verification")
+    require(proven == set(requirements), "Release requires exact-main production API and successful direct sales migration or read-only schema verification")
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
