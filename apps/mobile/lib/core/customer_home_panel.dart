@@ -140,6 +140,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       unawaited(_loadPersonal());
     }
     setState(() => _loading = true);
+    _scheduleTimer();
     if (_personalDirty || _personalAt == null ||
         _elapsed - _personalAt! >= const Duration(seconds: 45)) {
       unawaited(_loadPersonal());
@@ -147,17 +148,19 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     try {
       await _flushDismissals();
       if (!mounted || !_visible) return;
-      final sentAt = _elapsed;
       final reply = await _ordering.call('home');
+      // serverTime belongs to the returned snapshot, not to request dispatch.
+      // A slow request must not age a newly generated server timestamp.
+      final receivedAt = _elapsed;
       final snapshot = CustomerHomeSnapshot.fromJson(reply.data);
       if (!mounted) return;
       setState(() {
         _snapshot = snapshot;
-        _stamp = sentAt;
-        _nextFetch = _elapsed + snapshot.refreshAfter;
+        _stamp = receivedAt;
+        _nextFetch = receivedAt + snapshot.refreshAfter;
         final boundary = snapshot.nextChangeAt;
         if (boundary != null) {
-          final due = sentAt + boundary.difference(snapshot.serverTime);
+          final due = receivedAt + boundary.difference(snapshot.serverTime);
           if (due < _nextFetch) _nextFetch = due;
         }
         _retry = const Duration(seconds: 15);
@@ -250,9 +253,11 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
 
   void _scheduleTimer() {
     _timer?.cancel();
-    if (!mounted || !_visible || _loading) return;
+    if (!mounted || !_visible) return;
     final now = _serverNow;
-    var delay = _nextFetch - _elapsed;
+    // An in-flight refresh must not keep expired artwork or a popup visible.
+    // While fetching, only schedule expiry checks, not another network read.
+    Duration? delay = _loading ? null : _nextFetch - _elapsed;
     // Hide content at the exact exclusive end boundary even if the next
     // network request is delayed/offline. Start times require a server refresh.
     if (now != null && _snapshot != null) {
@@ -261,14 +266,15 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
         final end = item['endAt'] as String?;
         if (end == null) continue;
         final remaining = DateTime.parse(end).difference(now);
-        if (remaining > Duration.zero && remaining < delay) delay = remaining;
+        if (remaining > Duration.zero && (delay == null || remaining < delay)) delay = remaining;
       }
     }
+    if (delay == null) return;
     if (delay < const Duration(milliseconds: 50)) delay = const Duration(milliseconds: 50);
     _timer = Timer(delay, () {
       if (!mounted || !_visible) return;
       setState(_syncPopup);
-      if (_elapsed >= _nextFetch) {
+      if (!_loading && _elapsed >= _nextFetch) {
         unawaited(_refresh());
       } else {
         _scheduleTimer();
@@ -423,7 +429,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
           Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium)),
-          if (trailing != null) trailing,
+          ?trailing,
         ]),
         const SizedBox(height: 6),
         ...children,

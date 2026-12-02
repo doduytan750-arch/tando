@@ -26,6 +26,8 @@ class HomeFixture implements AuthApi {
   final Duration Function() elapsed;
   final bool campaign, cta, promo, personal;
   bool failDismiss = false;
+  Duration firstHomeLatency = Duration.zero;
+  Duration refreshLatency = Duration.zero;
   Duration? dismissedUntil;
   int homeReads = 0, dismissAttempts = 0, orderReads = 0;
   List<Map<String, dynamic>> cartItems = [];
@@ -49,6 +51,10 @@ class HomeFixture implements AuthApi {
     paths.add('$method $path');
     if (path == '/api/v1/me/home' && method == 'GET') {
       homeReads++;
+      final delay = homeReads == 1 ? firstHomeLatency : refreshLatency;
+      if (delay > Duration.zero) {
+        await Future<void>.delayed(delay);
+      }
       return AuthReply(payload());
     }
     if (path == '/api/v1/me/home/popup/dismiss') {
@@ -181,6 +187,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 5));
     expect(find.text('Banner hai'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('slow initial response does not age freshly received server time', (tester) async {
+    final api = HomeFixture(clock(tester), campaign: false, promo: true)
+      ..firstHomeLatency = const Duration(seconds: 3);
+    await mount(tester, api);
+    expect(api.homeReads, 1);
+    expect(find.text('Sự kiện thử'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Sự kiện thử'), findsNothing);
+    expect(api.homeReads, greaterThan(1));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

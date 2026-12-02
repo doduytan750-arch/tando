@@ -296,7 +296,7 @@ class CustomerHomeSnapshot {
     for (final kind in homeKinds) {
       if (blocks.contains(kind) != (counts[kind]! > 0)) return _invalid('Danh sách khối không đồng nhất.');
     }
-    for (final item in [...banners, ...promotions, if (popup != null) popup]) {
+    for (final item in [...banners, ...promotions, ?popup]) {
       if (!activeAt(item, serverTime)) return _invalid('Lịch hiển thị không đồng nhất.');
     }
     final change = _utc(m['nextChangeAt']);
