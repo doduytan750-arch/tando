@@ -252,3 +252,60 @@ class HomeAdminClient {
     return HomeAdminState(revision, previous.draft, clear ? null : revision, published);
   }
 }
+
+
+/// Server projection contains only published, currently eligible content.
+class CustomerHomeSnapshot {
+  CustomerHomeSnapshot._(this.serverTime, this.refreshAfter, this.blocks,
+    this.slideSeconds, this.banners, this.promotions, this.products, this.categories, this.popup);
+  final DateTime serverTime;
+  final Duration refreshAfter;
+  final List<String> blocks;
+  final int slideSeconds;
+  final List<HomeMap> banners, promotions, products, categories;
+  final HomeMap? popup;
+
+  factory CustomerHomeSnapshot.fromJson(HomeMap m) {
+    final serverTime = DateTime.parse(_utc(m['serverTime']) ?? _invalid('Thiếu giờ máy chủ.'));
+    final blocks = _unique(_list(m['blocks'], 5).map((v) {
+      if (!homeKinds.contains(v)) return _invalid('Khối không hợp lệ.');
+      return v as String;
+    }).toList(), (v) => v);
+    List<HomeMap> content(String kind) => _unique(
+      _list(m[homeLists[kind]], homeLimits[kind]!).map((v) => _item(v, kind)).toList(),
+      (v) => v['id'] as String);
+    final banners = content('hero'), promotions = content('promotions');
+    final popup = m['popup'] == null ? null : _item(m['popup'], 'popup');
+    List<HomeMap> catalog(String key, bool product) => _unique(_list(m[key], 30).map((v) {
+      final item = _map(v);
+      if (item['active'] != true) return _invalid('Mục nổi bật không hợp lệ.');
+      final result = <String, dynamic>{'id': _id(item['id']), 'name': _text(item['name'], 160)};
+      if (product) {
+        final min = _integer(item['minPriceVnd'], 0, 1000000000000);
+        result.addAll({'unit': _text(item['unit'], 40), 'minPriceVnd': min,
+          'maxPriceVnd': _integer(item['maxPriceVnd'], min, 1000000000000),
+          'imageKey': item['imageKey'] == null ? null : _image(item['imageKey'])});
+      }
+      return result;
+    }).toList(), (v) => v['id'] as String);
+    final products = catalog('featuredProducts', true), categories = catalog('featuredCategories', false);
+    final counts = {'hero': banners.length, 'promotions': promotions.length,
+      'featuredProducts': products.length, 'featuredCategories': categories.length,
+      'popup': popup == null ? 0 : 1};
+    for (final kind in homeKinds) {
+      if (blocks.contains(kind) != (counts[kind]! > 0)) return _invalid('Danh sách khối không đồng nhất.');
+    }
+    for (final item in [...banners, ...promotions, if (popup != null) popup]) {
+      if (!activeAt(item, serverTime)) return _invalid('Lịch hiển thị không đồng nhất.');
+    }
+    return CustomerHomeSnapshot._(serverTime,
+      Duration(seconds: _integer(m['refreshAfterSeconds'], 1, 300)), blocks,
+      _integer(m['heroSlideSeconds'], 2, 60), banners, promotions, products, categories, popup);
+  }
+
+  static bool activeAt(HomeMap item, DateTime now) {
+    final start = item['startAt'] as String?, end = item['endAt'] as String?;
+    return item['enabled'] == true && (start == null || !now.isBefore(DateTime.parse(start))) &&
+      (end == null || now.isBefore(DateTime.parse(end)));
+  }
+}

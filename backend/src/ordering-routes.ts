@@ -227,11 +227,14 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
       send(res,200,await purchasedProducts(db,customerId,b.offset));
     } else if(searchRoute||listRoute){
       let offset=0;
-      if(searchRoute){const b=await json(req);keys(b,["offset"]);
+      let delivering=false;
+      if(searchRoute){const b=await json(req);keys(b,["offset","status"]);
         if(typeof b.offset!=="number"||!Number.isSafeInteger(b.offset)||b.offset<0||b.offset>1000000) return bad();
+        if(b.status!==undefined&&b.status!=="DELIVERING") return bad();
+        delivering=b.status==="DELIVERING";
         offset=b.offset;
       }
-      const orders=await db.order.findMany({where:{customerId},orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
+      const orders=await db.order.findMany({where:{customerId,...(delivering?{status:"DELIVERING" as const}:{})},orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
         select:{id:true,code:true,status:true,totalVnd:true,createdAt:true}});
       send(res,200,{orders:orders.slice(0,20).map(orderSummary),nextOffset:orders.length>20?offset+20:null});
     } else if(detail){
