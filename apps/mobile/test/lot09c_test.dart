@@ -58,9 +58,24 @@ Future<void> openPanel(WidgetTester tester, HomeFixture api) async {
     upload: (_, _) async => fixtureImage)));
   await tester.pumpAndSettle();
 }
-Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+// ListView lazily removes off-screen controls. Scroll the outer vertical
+// list (not the editable text field's internal scrollable), then lay out
+// the new viewport before hitting the control. A missed tap must fail.
+Future<void> reveal(WidgetTester tester, Finder finder, {double delta = 150}) async {
+  if (finder.evaluate().isEmpty) {
+    final outer = find.descendant(of: find.byType(ListView).first,
+      matching: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down)).first;
+    await tester.scrollUntilVisible(finder, delta, scrollable: outer);
+    await tester.pumpAndSettle();
+  }
   await tester.ensureVisible(finder);
-  await tester.tap(finder);
+  await tester.pumpAndSettle();
+  expect(finder.hitTestable(), findsOneWidget, reason: 'Control must be visible and hit-testable: $finder');
+}
+
+Future<void> tapVisible(WidgetTester tester, Finder finder, {double delta = 150}) async {
+  await reveal(tester, finder, delta: delta);
+  await tester.tap(finder.hitTestable());
   await tester.pumpAndSettle();
 }
 void main() {
@@ -118,7 +133,7 @@ void main() {
     await tapVisible(tester, find.text('Banner trang chủ'));
     await tapVisible(tester, find.text('Hiển thị khối'));
     expect(api.revision, 0);
-    await tapVisible(tester, find.text('Lưu nháp'));
+    await tapVisible(tester, find.text('Lưu nháp'), delta: -150);
     expect(api.revision, 1);
     expect(api.draft.enabled('hero'), isTrue);
     expect(api.published, isNull);
@@ -129,7 +144,7 @@ void main() {
     expect(api.publishedRevision, 2);
     expect(api.published!.enabled('hero'), isTrue);
     await tapVisible(tester, find.text('Ngừng xuất bản'));
-    await tapVisible(tester, find.widgetWithText(FilledButton, 'Ngừng xuất bản'));
+    await tapVisible(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Ngừng xuất bản')));
     expect(api.published, isNull);
     expect(api.draft.enabled('hero'), isTrue);
     expect(tester.takeException(), isNull);
@@ -140,7 +155,7 @@ void main() {
     await openPanel(tester, api);
     await tapVisible(tester, find.text('Banner trang chủ'));
     await tapVisible(tester, find.text('Hiển thị khối'));
-    await tapVisible(tester, find.text('Lưu nháp'));
+    await tapVisible(tester, find.text('Lưu nháp'), delta: -150);
     expect(find.text('Có thay đổi chưa lưu trên thiết bị.'), findsOneWidget);
     expect(find.textContaining('Cần tải lại'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Lưu nháp')).onPressed, isNull);
@@ -155,15 +170,12 @@ void main() {
     final api = HomeFixture();
     await openPanel(tester, api);
     final heading = find.text('Danh mục nổi bật');
-    await tester.scrollUntilVisible(heading, 150);
     await tapVisible(tester, heading);
     final select = find.text('Chọn từ cửa hàng');
-    await tester.scrollUntilVisible(select, 150);
     await tapVisible(tester, select);
     await tapVisible(tester, find.text('Danh mục thử'));
-    expect(find.text('Danh mục thử'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Lưu nháp'), -150);
-    await tapVisible(tester, find.text('Lưu nháp'));
+    await reveal(tester, find.text('Danh mục thử'));
+    await tapVisible(tester, find.text('Lưu nháp'), delta: -150);
     expect(api.draft.featuredCategoryIds, ['g1']);
     expect(api.methods, contains('GET /api/v1/admin/catalog/groups'));
   });
@@ -172,18 +184,15 @@ void main() {
     final api = HomeFixture();
     await openPanel(tester, api);
     await tapVisible(tester, find.text('Banner trang chủ'));
-    await tester.scrollUntilVisible(find.text('Thêm mục'), 150);
     await tapVisible(tester, find.text('Thêm mục'));
     await tester.enterText(find.byType(TextFormField).first, 'Banner thử');
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
     await tapVisible(tester, find.text('Chọn ảnh'));
     expect(find.text('Đổi ảnh'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Lưu mục vào nháp'), 150);
     await tapVisible(tester, find.text('Lưu mục vào nháp'));
     expect(api.draft.banners, isEmpty);
-    await tester.scrollUntilVisible(find.text('Lưu nháp'), -150);
-    await tapVisible(tester, find.text('Lưu nháp'));
+    await tapVisible(tester, find.text('Lưu nháp'), delta: -150);
     expect(api.draft.banners.single['imageKey'], fixtureImage);
     expect(api.draft.banners.single['title'], 'Banner thử');
     expect(api.published, isNull);
@@ -198,8 +207,8 @@ void main() {
       home: HomeAdminPanel(api: api, token: 'fixture.signed', sessionError: (_) => fail('session'))));
     await tester.pumpAndSettle();
     final heading = find.text('Banner trang chủ');
-    await tester.scrollUntilVisible(heading, 180);
     await tapVisible(tester, heading);
+    await reveal(tester, find.text('Hiển thị khối'));
     expect(tester.takeException(), isNull);
   });
 }
