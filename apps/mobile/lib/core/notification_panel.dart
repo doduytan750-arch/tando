@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'auth_api.dart';
+import 'retained_tabs.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'ordering_panel.dart';
@@ -11,6 +12,22 @@ import 'ordering_panel.dart';
 /// only if the encrypted login generation is still the one that requested it.
 class PushDevice {
   static const _native=MethodChannel('vn.tando/push');
+  static Object? _owner;
+  static void listen(Object owner,VoidCallback changed){
+    _owner=owner;
+    _native.setMethodCallHandler((call)async{
+      if(identical(_owner,owner)&&call.method=='changed')changed();
+    });
+  }
+  static void stopListening(Object owner){
+    if(!identical(_owner,owner))return;
+    _owner=null;
+    _native.setMethodCallHandler(null);
+  }
+  static Future<String?> marker()async{
+    try{return await _native.invokeMethod<String>('marker').timeout(const Duration(seconds:3));}
+    catch(_){return null;}
+  }
   static Future<Map<String,dynamic>?> registration() async {
     try { return await _native.invokeMapMethod<String,dynamic>('registration').timeout(const Duration(seconds:15)); }
     catch (_) {return null;}
@@ -60,7 +77,10 @@ class NotificationBell extends StatefulWidget {
 }
 class _NotificationBellState extends State<NotificationBell> with WidgetsBindingObserver {
   int unread=0, pulse=0;
-  bool loading=false,registering=false;
+  bool loading=false,registering=false,_again=false,_forceAgain=false,_haveInbox=false;
+  String? _marker,_latestId;
+  StreamSubscription<Set<ReadDomain>>? _changes;
+  static const _orderDomains={ReadDomain.orders,ReadDomain.history,ReadDomain.reports,ReadDomain.crm};
   String? registeredToken,registeredGeneration;
   Timer? timer;
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})=>
@@ -70,16 +90,25 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)refresh();});
-    if(supportsNativeAuth(widget.api)) {
-      timer=Timer.periodic(const Duration(seconds:30),(_){
+    final api=widget.api;
+    if(api is SessionManager){
+      _changes=api.readChanges.listen((domains){
+        if(mounted&&domains.contains(ReadDomain.notifications))refresh();
+      });
+    }
+    if(supportsNativeAuth(api)) {
+      PushDevice.listen(this,(){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
+      });
+      timer=Timer.periodic(const Duration(seconds:120),(_){
+        if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
       });
     }
   }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.resumed)refresh();}
   @override
-  void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void dispose(){timer?.cancel();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<bool> register()async{
     if(registering||!supportsNativeAuth(widget.api))return false;
     registering=true;
@@ -99,22 +128,49 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       return false;
     }finally{registering=false;}
   }
-  Future<void> refresh()async{
-    if(loading||!mounted)return;
+  Future<void> refresh({bool force=false})async{
+    if(!mounted)return;
+    if(loading){_again=true;_forceAgain=_forceAgain||force;return;}
     loading=true;
     try{
+      final api=widget.api;
+      var pushed=false;
+      if(supportsNativeAuth(api)){
+        final marker=await PushDevice.marker();
+        if(!mounted)return;
+        if(marker!=null&&marker.isNotEmpty&&marker!=_marker){
+          _marker=marker;
+          pushed=true;
+          if(api is SessionManager)api.invalidateReads({..._orderDomains,ReadDomain.notifications});
+        }
+      }
+      if(force&&!pushed)refreshReads(api,{ReadDomain.notifications});
       final reply=await call('notifications');
       if(mounted&&reply.data['unread'] is int){
         final count=reply.data['unread'] as int;
+        final list=reply.data['notifications'];
+        final latest=list is List&&list.isNotEmpty&&list.first is Map
+            ? (list.first as Map)['id'] : null;
+        final id=latest is String?latest:null;
+        if(!pushed&&_haveInbox&&id!=_latestId&&id!=null&&api is SessionManager){
+          api.invalidateReads(_orderDomains);
+        }
+        _haveInbox=true;
+        _latestId=id;
         setState((){
-          if(count>unread) {
-            pulse++;
-          }
+          if(count>unread) pulse++;
           unread=count;
         });
       }
     }catch(e){if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
-    finally{loading=false;}
+    finally{
+      loading=false;
+      if(mounted&&_again){
+        final forceNext=_forceAgain;
+        _again=false;_forceAgain=false;
+        unawaited(refresh(force:forceNext));
+      }
+    }
     if(mounted)await register();
   }
   Future<String> enablePush()async{
@@ -148,7 +204,18 @@ class _InboxDialog extends StatefulWidget{
   @override
   State<_InboxDialog> createState()=>_InboxDialogState();
 }
-class _InboxDialogState extends State<_InboxDialog>{
+class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDialog>{
+  @override
+  AuthApi get retainedApi=>widget.api;
+  @override
+  Set<ReadDomain> get retainedDomains=>{ReadDomain.notifications};
+  @override
+  Duration get retainedTtl=>const Duration(seconds:120);
+  @override
+  bool get retainedBusy=>busy;
+  @override
+  Future<void> reloadRetained()=>load(retain:true);
+  int pages=1;
   List<Map<String,dynamic>> items=[];
   int? next;
   bool busy=false;
@@ -158,15 +225,20 @@ class _InboxDialogState extends State<_InboxDialog>{
   @override
   void initState(){super.initState();load();}
   void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
-  Future<void> load({bool more=false})async{
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
+    if(!more)retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
-      final reply=await call('notifications/search',method:'POST',body:{'offset':more?next:0});
+      final reply=await retainedPages((offset)=>offset==0?call('notifications'):
+        call('notifications/search',method:'POST',body:{'offset':offset}),
+        'notifications',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['notifications']);
-      if(mounted)setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;});
+      if(mounted)setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
+        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
     }catch(e){fail(e);}
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> read(Map<String,dynamic>? item)async{
     if(busy)return;
@@ -186,7 +258,7 @@ class _InboxDialogState extends State<_InboxDialog>{
       return;
     }
     finally{if(mounted)setState(()=>busy=false);}
-    if(mounted)await load();
+    if(mounted)await load(retain:true);
   }
   Future<void> enable()async{
     if(busy)return;
@@ -212,7 +284,7 @@ class _InboxDialogState extends State<_InboxDialog>{
         title:Text(asText(item['title']),style:TextStyle(fontWeight:item['readAt']==null?FontWeight.bold:FontWeight.normal)),
         subtitle:Text('${item['body']}\n${orderTime(item['createdAt'])}'),onTap:busy?null:()=>read(item)),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+      TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại')),
     ]))),
     actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
   );
