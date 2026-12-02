@@ -110,6 +110,8 @@ class ProductionGateTests(unittest.TestCase):
             if "/actions/runs/" in path:
                 return {"jobs": [{"name": n, "status": "completed", "conclusion": "failure" if failure == "ci" else "success"}
                                  for n in gate.CHECKS]}
+            if "/check-runs?" in path:
+                return {"check_runs": []}
             if "/commits/" in path:
                 return [{"number": 11, "merge_commit_sha": SHA, "merged_at": "now", "base": {"ref": "main"}}]
             if "/pulls/" in path:
@@ -126,6 +128,71 @@ class ProductionGateTests(unittest.TestCase):
                         "wrong-branch", "wrong-event", "unfinished", "failed-run"):
             with self.subTest(failure=failure), self.assertRaises(RuntimeError):
                 gate.verify_release(SHA, "maintainer", "42", lambda p: fake_get(p, failure))
+
+class CodeRabbitGateTests(unittest.TestCase):
+    def test_review_requires_exact_head_trusted_check_and_approval(self):
+        prefix = "repos/" + gate.REPO
+        check = {
+            "name": "CodeRabbit", "head_sha": HEAD, "status": "completed", "conclusion": "success",
+            "app": {"id": gate.CODERABBIT_APP_ID, "slug": "coderabbitai", "owner": {"login": "coderabbitai"}},
+            "pull_requests": [{"number": 11, "head": {"sha": HEAD, "repo": {"id": gate.REPO_ID}},
+                               "base": {"repo": {"id": gate.REPO_ID}}}],
+            "output": {"summary": "Result: Success - Review completed"},
+            "started_at": "2026-12-02T15:00:00Z",
+        }
+        review = {
+            "id": 1, "commit_id": HEAD, "state": "APPROVED",
+            "user": {"login": "coderabbitai[bot]", "id": gate.CODERABBIT_BOT_ID, "type": "Bot"},
+            "submitted_at": "2026-12-02T15:01:00Z",
+        }
+        def get(path, failure=None):
+            if "/issues/" in path:
+                if failure == "codex-finding":
+                    receipt = {"code_review": {"commit_sha": HEAD, "status": "completed",
+                                               "has_any_findings": True, "has_unresolved_findings": True}}
+                    return [{"user": {"login": "chatgpt-codex-connector[bot]"},
+                             "body": "<!-- codex-review-state:v1 " + json.dumps(receipt) + " -->"}]
+                return []
+            if "/check-runs?" in path:
+                c = copy.deepcopy(check)
+                if failure == "wrong-app":
+                    c["app"]["id"] = 123
+                if failure == "wrong-check-head":
+                    c["head_sha"] = SHA
+                if failure == "wrong-pr":
+                    c["pull_requests"][0]["number"] = 12
+                if failure == "wrong-repo":
+                    c["pull_requests"][0]["base"]["repo"]["id"] = 12
+                if failure == "pending-check":
+                    c["status"] = "in_progress"
+                if failure == "failed-check":
+                    c["conclusion"] = "failure"
+                if failure == "skipped-review":
+                    c["output"]["summary"] = "Review skipped"
+                return {"check_runs": [] if failure == "missing-check" else [c]}
+            if "/reviews?" in path:
+                v = copy.deepcopy(review)
+                if failure == "fake-bot":
+                    v["user"]["id"] = 123
+                if failure == "human":
+                    v["user"]["type"] = "User"
+                if failure == "stale-approval":
+                    v["commit_id"] = SHA
+                if failure == "old-approval":
+                    v["submitted_at"] = "2026-12-02T14:59:00Z"
+                if failure == "dismissed":
+                    v["state"] = "DISMISSED"
+                if failure == "findings":
+                    return [v, {**v, "id": 2, "state": "CHANGES_REQUESTED"}]
+                return [] if failure == "missing-approval" else [v]
+            raise AssertionError(path)
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get), "CodeRabbit")
+        for failure in ("wrong-app", "wrong-check-head", "wrong-pr", "wrong-repo", "pending-check",
+                        "failed-check", "skipped-review", "missing-check", "fake-bot", "human",
+                        "stale-approval", "old-approval", "dismissed", "findings", "missing-approval",
+                        "codex-finding"):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure))
 
 if __name__ == "__main__":
     unittest.main()

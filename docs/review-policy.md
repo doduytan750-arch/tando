@@ -1,0 +1,10 @@
+# Review policy — CodeRabbit trial
+
+Owner requested automatic CodeRabbit reviews and temporarily stopping manual Codex requests. CodeRabbit GitHub App is installed; observed App ID 347564 (slug coderabbitai) and bot ID 136622811 (coderabbitai[bot]) on PR #53. On its previous head e698878, the real check completed successfully and the bot reported no actionable comments. That old result cannot approve a new head.
+
+- .coderabbit.yaml enables automatic initial and incremental review, including draft PRs against main, no automatic pause after repeated pushes, assertive profile, and request-changes workflow. Do not enable automatic merge or agent auto-fix. No production preview deployment.
+- For merge: exact-head CI 5/5, real completed review, no unresolved findings. For production gate: either existing clean exact-head Codex receipt or real CodeRabbit check (completed actual success for same PR/head and pinned app) AND latest authenticated CodeRabbit bot APPROVED review on exact head, submitted during/after that check. Check success by itself is not approval. A completed Codex finding on exact head still blocks. No manual substitute, fake receipt, or bypass.
+- CodeRabbit must be installed/authorized for this repo, and its effective settings must enable request-changes workflow. If first PR configuration is not picked up until merge, owner can set Reviews > Request Changes Workflow and Automatic Review/Incremental Review in CodeRabbit repository settings first, then request a full review. Keep PR open until genuine approval.
+- In Codex cloud settings, disable automatic Code Review for this repo manually during trial. Do not post further manual Codex requests while quota exhausted. Re-enable if desired after trial. Gate still supports Codex; CodeRabbit expiration, skipped or missing review cannot silently pass.
+- Review checks do not deploy anything. Actual main CI, owner authorization, backup/migration and release verification gates remain unchanged.
+- LOT 09E: this PR also bumps shared APK version to 0.1.8+9. Re-establish exact-main production API and read-only schema evidence after merge. Do not reapply existing home migration.

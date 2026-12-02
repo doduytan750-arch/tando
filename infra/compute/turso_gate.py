@@ -81,7 +81,7 @@ if __name__ == "__main__":
             f.write("mode=" + mode + "\n")
         if mode == "migrate-ordering-empty-recovery":
             print("Empty business-data recovery baseline and rollback must be verified by the database runner.")
-        print("Owner, exact main CI and Codex verified for Turso " + mode)
+        print("Owner, exact main CI and trusted review verified for Turso " + mode)
     except Exception as exc:
         print("Turso maintenance blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
         sys.exit(1)
