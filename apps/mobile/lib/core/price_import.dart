@@ -10,7 +10,12 @@ List<Map<String,Object?>> parsePriceFile(List<int> bytes) {
   if (bytes.isEmpty || bytes.length > 262144) {
     throw const FormatException('Tệp trống hoặc lớn hơn 256 KB.');
   }
-  final decoded = utf8.decode(bytes);
+  final String decoded;
+  try {
+    decoded = utf8.decode(bytes);
+  } on FormatException {
+    throw const FormatException('Chỉ hỗ trợ file CSV UTF-8. Lưu lại từ Excel rồi chọn file.');
+  }
   final text = decoded.startsWith('\uFEFF') ? decoded.substring(1) : decoded;
   final lines = const LineSplitter().convert(text).where((s) => s.trim().isNotEmpty).toList();
   if (lines.isEmpty || lines.length > 201) {

@@ -252,7 +252,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
           leading: CatalogImage(imageKey: p['imageKey'], size: 56),
           title: Text(asText(p['name'])),
           subtitle: Text('${priceRange(p)} / ${asText(p['unit'])}\n'
-            '${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
+            '${asText(p['sku'])} · ${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
             '${p['active'] == false ? ' · Ngừng bán' : ''}'),
           trailing: widget.quick ? IconButton(tooltip: 'Thêm nhanh', onPressed: _busy ? null : () => _quickAdd(p),
             icon: const Icon(Icons.add_shopping_cart)) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
