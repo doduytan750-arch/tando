@@ -4,11 +4,12 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
+import { notifyNewOrder } from "./notification-routes";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
 type Ref = {productId:string; variantId:string|null; quantity:number};
-type Line = Ref & {sku:string; name:string; variantName:string; unit:string; unitPriceVnd:number; available:boolean};
+export type Line = Ref & {sku:string; name:string; variantName:string; unit:string; unitPriceVnd:number; available:boolean};
 type Cart = {version:string|null; lines:Line[]};
 const maxLines = 40;
 const maxQuantity = 999;
@@ -62,7 +63,7 @@ async function saveCart(tx:Tx,customerId:string,previous:Cart,lines:Line[]):Prom
   }
   return {version:next.version,lines};
 }
-async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
+export async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
   const products=await tx.product.findMany({where:{id:{in:[...new Set(refs.map(r=>r.productId))]}},
     include:{group:true,variants:true}});
   return refs.map(ref=>{
@@ -82,18 +83,19 @@ async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
 function checkVersion(cart:Cart,expected:string|null) {
   if(cart.version!==expected) bad("cart_changed");
 }
-const orderInclude={items:{orderBy:{id:"asc"}},checkout:true} satisfies Prisma.OrderInclude;
+export const orderInclude={items:{orderBy:{id:"asc"}},checkout:true,history:{orderBy:[{createdAt:"desc"},{id:"desc"}],take:30}} satisfies Prisma.OrderInclude;
 type FullOrder=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
-type Snapshot={addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
-function snapshot(order:FullOrder):Snapshot|null {
+export type Snapshot={addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
+export function snapshot(order:FullOrder):Snapshot|null {
   return order.checkout?JSON.parse(order.checkout.snapshotJson) as Snapshot:null;
 }
 function orderSummary(o:{id:string;code:string;status:string;totalVnd:bigint;createdAt:Date}) {
   return {id:o.id,code:o.code,status:o.status,totalVnd:Number(o.totalVnd),createdAt:o.createdAt.toISOString()};
 }
-function orderDetail(o:FullOrder) {
+export function orderDetail(o:FullOrder) {
   const s=snapshot(o);
-  return {...orderSummary(o),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
+  return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
+    progress:o.history.map(h=>({status:h.toStatus,previous:h.fromStatus,note:h.note,createdAt:h.createdAt.toISOString()})),
     invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,
@@ -140,6 +142,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
         checkout:{create:{requestHash:hash,snapshotJson:JSON.stringify(details)}},
         history:{create:{actorId:userId,toStatus:"NEW"}}},include:orderInclude});
       await saveCart(tx,customerId,cart,[]);
+      await notifyNewOrder(tx,o.id);
       return o;
     });
   } catch(error) {

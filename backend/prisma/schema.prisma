@@ -32,6 +32,7 @@ model User {
   updatedAt DateTime @updatedAt
   customer Customer?
   history OrderStatusHistory[]
+  revisions OrderRevision[]
   notifications Notification[]
   deviceTokens DeviceToken[]
 
@@ -127,6 +128,7 @@ model Order {
   items OrderItem[]
   checkout OrderCheckout?
   history OrderStatusHistory[]
+  revisions OrderRevision[]
   @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
   @@index([status, completedAt])
@@ -179,6 +181,7 @@ model Notification {
   readAt DateTime?
   createdAt DateTime @default(now())
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries PushDelivery[]
   @@unique([userId, dedupeKey])
   @@index([userId, readAt, createdAt])
   @@map("notifications")
@@ -192,6 +195,7 @@ model DeviceToken {
   active Boolean @default(true)
   updatedAt DateTime @updatedAt
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries PushDelivery[]
 
   @@index([userId, active])
   @@map("device_tokens")
@@ -257,4 +261,36 @@ model OrderCheckout {
   snapshotJson String
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
   @@map("order_checkouts")
+}
+
+model OrderRevision {
+  id String @id
+  orderId String
+  actorId String
+  requestHash String
+  kind String
+  reason String
+  beforeJson String
+  afterJson String
+  createdAt DateTime @default(now())
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([orderId, createdAt])
+  @@map("order_revisions")
+}
+
+model PushDelivery {
+  notificationId String
+  deviceId String
+  state String @default("PENDING")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseId String?
+  leaseUntil DateTime?
+  sentAt DateTime?
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  device DeviceToken @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  @@id([notificationId, deviceId])
+  @@index([state, nextAttemptAt])
+  @@map("push_deliveries")
 }
