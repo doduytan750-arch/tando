@@ -4,6 +4,7 @@ import 'auth_api.dart';
 import 'manual_customer.dart';
 import 'retained_tabs.dart';
 import 'customer_actions.dart';
+import 'sales_filters.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ordering_panel.dart' show orderTime, orderStatus;
 
@@ -245,7 +246,7 @@ class _CustomerHistoryState extends State<_CustomerHistory>{
   ));
 }
 
-const _periods={'DAY':'Ngày','WEEK':'Tuần (thứ hai – chủ nhật)','MONTH':'Tháng','QUARTER':'Quý','YEAR':'Năm'};
+const _periods={'DAY':'Ngày','WEEK':'Tuần (thứ hai – chủ nhật)','MONTH':'Tháng','QUARTER':'Quý','YEAR':'Năm','RANGE':'Từ ngày – đến ngày'};
 const _dimensions={'TIME':'Thời gian','CUSTOMER':'Khách hàng','PRODUCT':'Sản phẩm','SKU':'SKU / phân loại','GROUP':'Danh mục'};
 
 class SalesOverviewCard extends StatefulWidget {
@@ -305,7 +306,8 @@ class AdminSalesPage extends StatefulWidget{
 }
 class _AdminSalesPageState extends State<AdminSalesPage>{
   String period='MONTH',dimension='TIME';
-  DateTime date=vietnamToday();
+  DateTime date=vietnamToday(),toDate=vietnamToday();
+  SalesFilters filters=const SalesFilters();
   int offset=0;
   bool busy=false;
   String? error;
@@ -318,13 +320,32 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
     setState((){busy=true;error=null;report=null;entries=[];offset=pageOffset;});
     try{
       final result=await widget.client.call('reports/sales',method:'POST',body:{
-        'period':period,'date':crmDate(date),'dimension':dimension,'offset':pageOffset});
+        'period':period,'date':crmDate(date),'dimension':dimension,'offset':pageOffset,
+        if(period=='RANGE')'toDate':crmDate(toDate),...filters.data});
       final list=rows(result.data['rows']);
       if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
       if(mounted)setState((){report=result.data;entries=list;});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
     }finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> pickRange()async{
+    final chosen=await showDateRangePicker(context:context,initialDateRange:DateTimeRange(start:date,end:toDate),
+      firstDate:DateTime(2000),lastDate:DateTime(2099,12,31),helpText:'Chọn từ ngày đến ngày',
+      cancelText:'Hủy',confirmText:'Áp dụng',saveText:'Áp dụng');
+    if(!mounted||chosen==null)return;
+    // UTC arithmetic avoids local daylight-saving offsets.
+    final days=DateTime.utc(chosen.end.year,chosen.end.month,chosen.end.day)
+      .difference(DateTime.utc(chosen.start.year,chosen.start.month,chosen.start.day)).inDays+1;
+    if(days>366){setState(()=>error='Chọn khoảng ngày tối đa 366 ngày.');return;}
+    setState((){date=chosen.start;toDate=chosen.end;period='RANGE';});
+    await load();
+  }
+  Future<void> pickFilters()async{
+    final selected=await showSalesFilters(context,widget.client,widget.sessionError,filters);
+    if(!mounted||selected==null)return;
+    setState(()=>filters=selected);
+    await load();
   }
   Future<void> pickDate()async{
     final chosen=await showDatePicker(context:context,initialDate:date,firstDate:DateTime(2000),lastDate:DateTime(2099,12,31),
@@ -339,18 +360,24 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
         const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
         DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
           items:[for(final e in _periods.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
-          onChanged:busy?null:(v){if(v!=null){setState(()=>period=v);load();}}),
-        OutlinedButton.icon(onPressed:busy?null:pickDate,icon:const Icon(Icons.calendar_today),label:Text('Ngày tham chiếu: ${crmDate(date)}')),
+          onChanged:busy?null:(v){if(v!=null){
+            setState((){period=v;if(v=='RANGE'&&toDate.isBefore(date))toDate=date;});
+            if(v=='RANGE'){pickRange();}else{load();}
+          }}),
+        OutlinedButton.icon(onPressed:busy?null:period=='RANGE'?pickRange:pickDate,icon:const Icon(Icons.calendar_today),
+          label:Text(period=='RANGE'?'${crmDate(date)} – ${crmDate(toDate)}':'Ngày tham chiếu: ${crmDate(date)}')),
         DropdownButtonFormField<String>(key:ValueKey(dimension),initialValue:dimension,decoration:const InputDecoration(labelText:'Phân tích theo'),
           items:[for(final e in _dimensions.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
           onChanged:busy?null:(v){if(v!=null){setState(()=>dimension=v);load();}}),
+        OutlinedButton.icon(onPressed:busy?null:pickFilters,icon:const Icon(Icons.filter_alt_outlined),label:Text(filters.label)),
         if(busy)const LinearProgressIndicator(),
         _error(error),
         if(r!=null)...[
           Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text('Từ ${orderTime(r['from'])} đến trước ${orderTime(r['to'])}'),
             Text(crmMoney(r['totalVnd']),style:Theme.of(context).textTheme.headlineSmall),
-            Text('${asText(r['completedOrders'])} đơn hoàn thành'),
+            Text('${asText(r['completedOrders'])} đơn hoàn thành${r['quantity']!=null?' · SL ${asText(r['quantity'])}':''}'),
+            if(r['filtered']==true)const Text('Doanh thu chỉ tính mặt hàng đã lọc, không tính toàn bộ đơn.'),
             Text('Tổng mặt hàng: ${crmMoney(r['lineTotalVnd'])}'),
             Text('Tổng theo nhóm báo cáo: ${crmMoney(r['groupedTotalVnd'])}'),
             Text(r['reconciled']==true?'Đối soát: Khớp':'CẢNH BÁO: Số liệu chưa khớp',
@@ -363,7 +390,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
             title:Text(asText(e['label'])),
             subtitle:Text('${crmMoney(e['totalVnd'])}'
               '${e['orders']!=null?' · ${asText(e['orders'])} đơn':''}'
-              '${dimension=='SKU'&&e['quantity']!=null?' · SL ${asText(e['quantity'])}':''}'))),
+              '${e['quantity']!=null?' · SL ${asText(e['quantity'])}':''}'))),
           Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
             TextButton(onPressed:offset==0?null:()=>load(pageOffset:offset-20),child:const Text('Trang trước')),
             TextButton(onPressed:r['nextOffset'] is int?()=>load(pageOffset:r['nextOffset'] as int):null,child:const Text('Trang sau')),

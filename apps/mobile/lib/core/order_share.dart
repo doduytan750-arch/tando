@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'catalog_panel.dart' show asText, row, rows;
+import 'catalog_panel.dart' show asText, row, rows, money;
 import 'customer_actions.dart';
-import 'ordering_panel.dart' show money, orderStatus, orderTime;
+import 'ordering_panel.dart' show orderStatus, orderTime;
 import 'ui_feedback.dart';
 
 /// Export only business-facing snapshot fields. No audit, activation email,
