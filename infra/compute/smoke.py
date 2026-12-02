@@ -10,7 +10,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False):
+def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False, sales_polish=False):
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
@@ -59,6 +59,8 @@ def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, po
             ("/api/v1/admin/customers/probe/activation", 401, {"error": "unauthorized"}),
             ("/api/v1/admin/orders/create", 401, {"error": "unauthorized"}),
         ])
+    if sales_polish:
+        checks.append(("/api/v1/admin/orders/probe/export", 401, {"error": "unauthorized"}))
     for path, status, expected in checks:
         ok = False
         for _ in range(6):
@@ -86,5 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("--crm", action="store_true")
     parser.add_argument("--polish", action="store_true")
     parser.add_argument("--direct-sales", action="store_true")
+    parser.add_argument("--sales-polish", action="store_true")
     args = parser.parse_args()
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales)
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales, sales_polish=args.sales_polish)

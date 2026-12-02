@@ -189,7 +189,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
 export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
-    const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit))?$/.exec(route);
+    const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit|export))?$/.exec(route);
     const create=route==="/api/v1/admin/orders/create";
     const search=route==="/api/v1/admin/orders/search";
     const list=route==="/api/v1/admin/orders";
@@ -197,7 +197,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
     const actor=await accountFor(db,await neon.identity(token));requireRole(actor,"ADMIN");
-    const method=create||search||detail?.[2]?"POST":"GET";
+    const method=create||search||(detail?.[2]&&detail[2]!=="export")?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     if(create){
       const created=await createDirectOrder(db,actor.id,await json(req));
