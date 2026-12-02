@@ -101,6 +101,12 @@ class OfflineApi implements AuthApi {
       _require(_admin, 'forbidden', 403);
       return _user();
     }
+    if (path == '/api/v1/me/notifications' || path == '/api/v1/me/notifications/search') {
+      return const AuthReply({'notifications': [], 'unread': 0, 'nextOffset': null});
+    }
+    if (_admin && path == '/api/v1/admin/orders/search') {
+      return const AuthReply({'orders': [], 'newCount': 0, 'nextOffset': null});
+    }
     final catalogPrefix = _admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
     if (path == '$catalogPrefix/groups' && method == 'GET') {
       return const AuthReply({'groups': []});

@@ -10,6 +10,7 @@ class MainActivity : FlutterActivity() {
     private var authSession: AuthSession? = null
     private var deliveryLocation: DeliveryLocation? = null
     private var catalogImage: CatalogImagePicker? = null
+    private var push: PushBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +27,7 @@ class MainActivity : FlutterActivity() {
                 flutterEngine.dartExecutor.binaryMessenger, "vn.tando/delivery_location"
             )).also { it.bind() }
         }
+        push = PushBridge(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.tando/push")).also { it.bind() }
         updater = NativeUpdater(this, MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "vn.tando/app_update"
         )).also { it.bind() }
@@ -34,6 +36,7 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         deliveryLocation?.permissionsResult(requestCode)
+        push?.permissionsResult(requestCode)
     }
 
     @Deprecated("Activity result API used for Android 6 compatibility")
@@ -48,6 +51,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        push?.unbind()
+        push = null
         catalogImage?.unbind()
         catalogImage = null
         deliveryLocation?.unbind()

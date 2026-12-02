@@ -107,6 +107,7 @@ jobs:
           RELEASE_NOTES: ${{ github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/apk publish admin ') && 'Cập nhật Tân Đô Sales' || 'Cập nhật Tân Đô Order') || inputs.notes }}
           TANDO_APK_RELEASE_URL: ${{ vars.TANDO_APK_RELEASE_URL }}
           TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
+          TANDO_FIREBASE_ANDROID_CONFIG: ${{ vars.TANDO_FIREBASE_ANDROID_CONFIG }}
           BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
           PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/apk_release.py

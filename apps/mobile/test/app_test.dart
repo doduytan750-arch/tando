@@ -56,6 +56,12 @@ class FakeApi implements AuthApi {
     if (path.endsWith('/address-locations')) {
       return const AuthReply({'locations': []});
     }
+    if (path == '/api/v1/me/notifications' || path == '/api/v1/me/notifications/search') {
+      return const AuthReply({'notifications': [], 'unread': 0, 'nextOffset': null});
+    }
+    if (path == '/api/v1/admin/orders/search') {
+      return const AuthReply({'orders': [], 'newCount': 0, 'nextOffset': null});
+    }
     if (path.endsWith('/catalog/groups')) {
       return const AuthReply({'groups': []});
     }
