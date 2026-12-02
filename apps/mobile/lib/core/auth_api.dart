@@ -145,7 +145,7 @@ class TandoAuthApi implements AuthApi {
     // Two bounded homepage snapshots can exceed the ordinary 256 KiB cap.
     final homeAdmin = path == '/api/v1/admin/settings/home' ||
         path == '/api/v1/admin/settings/home/publish' || path == '/api/v1/admin/settings/home/unpublish';
-    final maxResponseBytes = homeAdmin ? 1100 * 1024 : 256 * 1024;
+    final maxResponseBytes = homeAdmin ? 1100 * 1024 : path == '/api/v1/me/home' ? 768 * 1024 : 256 * 1024;
     // Publish may validate 100 images in sequential batches of eight (8s each).
     final deadline = path == '/api/v1/admin/settings/home/publish' && method == 'POST'
         ? const Duration(seconds: 120) : const Duration(seconds: 20);

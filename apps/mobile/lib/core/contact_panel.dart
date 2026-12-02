@@ -139,7 +139,8 @@ class _ContactEditorState extends State<_ContactEditor>{
 }
 
 class ContactButton extends StatefulWidget {
-  const ContactButton({super.key, required this.api, required this.token, required this.sessionError});
+  const ContactButton({super.key, required this.api, required this.token, required this.sessionError, this.tooltip = 'Liên hệ'});
+  final String tooltip;
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
@@ -204,6 +205,6 @@ class _ContactButtonState extends State<ContactButton> {
     }
   }
   @override
-  Widget build(BuildContext context) => IconButton(tooltip: 'Liên hệ', onPressed: busy ? null : open,
+  Widget build(BuildContext context) => IconButton(tooltip: widget.tooltip, onPressed: busy ? null : open,
     icon: const Icon(Icons.phone_outlined));
 }

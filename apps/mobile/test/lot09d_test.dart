@@ -1,0 +1,240 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/customer_home_panel.dart';
+import 'package:tando/core/home_content.dart';
+import 'package:tando/core/catalog_panel.dart';
+
+const image = '12345678-1234-4123-8123-123456789abc.jpg';
+final epoch = DateTime.utc(2026, 12, 2, 10);
+String instant(DateTime t) => DateTime.fromMillisecondsSinceEpoch(t.millisecondsSinceEpoch, isUtc: true).toIso8601String();
+HomeMap banner(String id, String title) => {'id': id, 'title': title, 'enabled': true,
+  'startAt': null, 'endAt': null, 'imageKey': image, 'action': {'type': 'none'}};
+HomeMap popup({bool cta = false}) => {'id': 'campaign', 'title': 'Ưu đãi thử',
+  'enabled': true, 'startAt': null, 'endAt': null, 'imageKey': null, 'description': 'Nội dung thử',
+  'buttonLabel': cta ? 'Xem mặt hàng' : '', 'cooldownSeconds': 60,
+  'action': cta ? {'type': 'product', 'targetId': 'p1'} : {'type': 'none'}};
+HomeMap promotion() => {'id': 'promo', 'title': 'Sự kiện thử', 'enabled': true,
+  'startAt': null, 'endAt': instant(epoch.add(const Duration(seconds: 5))), 'imageKey': image,
+  'album': [image], 'description': 'Thông tin sự kiện thử'};
+HomeMap product() => {'id': 'p1', 'name': 'Mặt hàng thử', 'active': true, 'sku': 'SKU1',
+  'unit': 'Chai', 'priceVnd': 12000, 'minPriceVnd': 12000, 'maxPriceVnd': 12000,
+  'imageKey': null, 'hasVariants': false, 'variants': [], 'description': ''};
+
+class HomeFixture implements AuthApi {
+  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false});
+  final Duration Function() elapsed;
+  final bool campaign, cta, promo, personal;
+  bool failDismiss = false;
+  Duration firstHomeLatency = Duration.zero;
+  Duration refreshLatency = Duration.zero;
+  Duration? dismissedUntil;
+  int homeReads = 0, dismissAttempts = 0, orderReads = 0;
+  List<Map<String, dynamic>> cartItems = [];
+  final paths = <String>[];
+
+  HomeMap payload() {
+    final now = epoch.add(elapsed());
+    final show = campaign && (dismissedUntil == null || elapsed() >= dismissedUntil!);
+    final showPromo = promo && now.isBefore(epoch.add(const Duration(seconds: 5)));
+    return {'revision': 1, 'serverTime': instant(now), 'refreshAfterSeconds': 15,
+      'nextChangeAt': showPromo ? instant(epoch.add(const Duration(seconds: 5))) :
+        dismissedUntil != null && elapsed() < dismissedUntil! ? instant(epoch.add(dismissedUntil!)) : null,
+      'blocks': [if (showPromo) 'promotions', if (show) 'popup'],
+      'heroSlideSeconds': 2, 'banners': [], 'promotions': [if (showPromo) promotion()],
+      'featuredProducts': [], 'featuredCategories': [], 'popup': show ? popup(cta: cta) : null};
+  }
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET', Map<String, Object?>? body, String? token}) async {
+    expect(token, 'fixture.signed');
+    paths.add('$method $path');
+    if (path == '/api/v1/me/home' && method == 'GET') {
+      homeReads++;
+      final delay = homeReads == 1 ? firstHomeLatency : refreshLatency;
+      if (delay > Duration.zero) {
+        await Future<void>.delayed(delay);
+      }
+      return AuthReply(payload());
+    }
+    if (path == '/api/v1/me/home/popup/dismiss') {
+      expect(method, 'POST');
+      expect(body, {'campaignId': 'campaign'});
+      dismissAttempts++;
+      if (failDismiss) throw const AuthFailure('unavailable', 503);
+      dismissedUntil ??= elapsed() + const Duration(seconds: 60);
+      return const AuthReply({'ok': true});
+    }
+    if (path == '/api/v1/me/orders/search') {
+      expect(body, {'offset': 0, 'status': 'DELIVERING'});
+      orderReads++;
+      return AuthReply({'orders': [if (personal) {'id': 'o1', 'code': 'TD-TEST', 'status': 'DELIVERING',
+        'totalVnd': 12000, 'createdAt': instant(epoch)}], 'nextOffset': null});
+    }
+    if (path == '/api/v1/me/orders/purchased-products') {
+      return AuthReply({'products': [if (personal) {'productId': 'p1', 'variantId': 'v1',
+        'name': 'Mua lại thử', 'variantName': 'Loại thử', 'unit': 'Chai', 'priceVnd': 12000,
+        'available': true}], 'nextOffset': null});
+    }
+    if (path == '/api/v1/catalog/products/p1') return AuthReply({'product': product()});
+    if (path == '/api/v1/me/cart' && method == 'GET') return AuthReply({'cart': {'version': null, 'lines': cartItems}});
+    if (path == '/api/v1/me/cart' && method == 'PUT') {
+      cartItems = (body!['items'] as List).map((v) => Map<String, dynamic>.from(v as Map)).toList();
+      return AuthReply({'cart': {'version': 'v', 'lines': cartItems}});
+    }
+    throw const AuthFailure('not_found', 404);
+  }
+}
+
+Future<void> mount(WidgetTester tester, HomeFixture api, {ValueNotifier<bool>? visible,
+    ValueChanged<String>? openOrder, bool narrow = false}) async {
+  final panel = CustomerHomePanel(api: api, token: 'fixture.signed',
+    monotonicNow: api.elapsed, sessionError: (_) => fail('session'),
+    openCatalog: () {}, openQuick: () {}, openOrders: () {}, openCart: () {},
+    openOrder: openOrder ?? (_) {});
+  await tester.pumpWidget(MaterialApp(
+    builder: narrow ? (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)), child: child!) : null,
+    home: Scaffold(body: visible == null ? panel : ValueListenableBuilder<bool>(
+      valueListenable: visible, child: panel,
+      builder: (_, value, child) => Offstage(offstage: !value, child: TickerMode(enabled: value, child: child!)),
+    ))));
+  await tester.pumpAndSettle();
+}
+
+Duration Function() clock(WidgetTester tester) {
+  final start = tester.binding.clock.now();
+  return () => tester.binding.clock.now().difference(start);
+}
+
+Future<void> tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  expect(finder.hitTestable(), findsOneWidget);
+  await tester.tap(finder.hitTestable());
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  test('rejects inconsistent active blocks and expired campaigns', () {
+    final api = HomeFixture(() => Duration.zero);
+    final raw = api.payload();
+    final parsed = CustomerHomeSnapshot.fromJson(raw);
+    expect(parsed.popup!['id'], 'campaign');
+    expect(() => CustomerHomeSnapshot.fromJson({...raw, 'blocks': []}), throwsFormatException);
+    expect(() => CustomerHomeSnapshot.fromJson({...raw, 'popup': {...popup(), 'endAt': instant(epoch)}}),
+      throwsFormatException);
+    expect(() => CustomerHomeSnapshot.fromJson({...raw, 'nextChangeAt': instant(epoch)}), throwsFormatException);
+  });
+
+  testWidgets('popup closes immediately offline, retries on home reentry, no hidden polling', (tester) async {
+    final api = HomeFixture(clock(tester))..failDismiss = true;
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    await mount(tester, api, visible: visible);
+    expect(find.byTooltip('Đóng popup'), findsOneWidget);
+    await tap(tester, find.byTooltip('Đóng popup'));
+    expect(find.byTooltip('Đóng popup'), findsNothing);
+    expect(api.dismissAttempts, 1);
+    final reads = api.homeReads;
+    visible.value = false;
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 20));
+    expect(api.homeReads, reads);
+    api.failDismiss = false;
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(api.dismissAttempts, 2);
+    expect(api.homeReads, greaterThan(reads));
+    expect(find.byTooltip('Đóng popup'), findsNothing);
+    await tester.pump(const Duration(seconds: 61));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Đóng popup'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('CTA opens existing product dialog; no homepage polling behind dialog or checkout', (tester) async {
+    final api = HomeFixture(clock(tester), cta: true);
+    await mount(tester, api);
+    await tap(tester, find.text('Xem mặt hàng'));
+    expect(find.byType(ProductCartDialog), findsOneWidget);
+    expect(api.dismissAttempts, 1);
+    final reads = api.homeReads;
+    await tester.pump(const Duration(seconds: 20));
+    await tester.pumpAndSettle();
+    expect(api.homeReads, reads);
+    await tap(tester, find.byTooltip('Tăng số lượng'));
+    await tap(tester, find.text('Thêm vào giỏ'));
+    expect(api.cartItems, [{'productId': 'p1', 'variantId': null, 'quantity': 1}]);
+    expect(find.byTooltip('Đóng popup'), findsNothing);
+    expect(api.paths.any((path) => path.contains('checkout')), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('hero automatically advances and stops when hidden', (tester) async {
+    final running = ValueNotifier(true);
+    addTearDown(running.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ValueListenableBuilder<bool>(
+      valueListenable: running, builder: (_, value, _) => CustomerHeroCarousel(
+        banners: [banner('b1', 'Banner một'), banner('b2', 'Banner hai')],
+        seconds: 2, running: value, onAction: (_) {})))));
+    await tester.pumpAndSettle();
+    expect(find.text('Banner một'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('Banner hai'), findsOneWidget);
+    running.value = false;
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Banner hai'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('slow initial response does not age freshly received server time', (tester) async {
+    final api = HomeFixture(clock(tester), campaign: false, promo: true)
+      ..firstHomeLatency = const Duration(seconds: 3);
+    await mount(tester, api);
+    expect(api.homeReads, 1);
+    expect(find.text('Sự kiện thử'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Sự kiện thử'), findsNothing);
+    expect(api.homeReads, greaterThan(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('promotion opens detail and disappears at server end boundary', (tester) async {
+    final api = HomeFixture(clock(tester), campaign: false, promo: true);
+    await mount(tester, api);
+    await tap(tester, find.text('Sự kiện thử'));
+    expect(find.byType(SelectableText), findsOneWidget);
+    await tap(tester, find.text('Đóng'));
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text('Sự kiện thử'), findsNothing);
+    expect(find.text('Khuyến mãi'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('delivering order navigation and reorder use real scoped IDs', (tester) async {
+    final api = HomeFixture(clock(tester), campaign: false, personal: true);
+    String? selected;
+    await mount(tester, api, openOrder: (id) => selected = id);
+    await tap(tester, find.text('TD-TEST'));
+    expect(selected, 'o1');
+    await tap(tester, find.byTooltip('Mua lại — thêm 1 vào giỏ'));
+    expect(api.cartItems, [{'productId': 'p1', 'variantId': 'v1', 'quantity': 1}]);
+    expect(api.orderReads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('popup fits 320px with large accessibility text', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = HomeFixture(clock(tester));
+    await mount(tester, api, narrow: true);
+    expect(find.byTooltip('Đóng popup').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

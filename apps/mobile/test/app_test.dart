@@ -58,6 +58,13 @@ class FakeApi implements AuthApi {
       if (token != 'test.signed') throw const AuthFailure('unauthorized', 401);
       return user;
     }
+    if (path == '/api/v1/me/home') {
+      return const AuthReply({'revision': null, 'serverTime': '2026-12-02T00:00:00.000Z',
+        'refreshAfterSeconds': 15, 'nextChangeAt': null, 'blocks': [], 'heroSlideSeconds': 5,
+        'banners': [], 'promotions': [], 'featuredProducts': [], 'featuredCategories': [], 'popup': null});
+    }
+    if (path == '/api/v1/me/orders/search') return const AuthReply({'orders': [], 'nextOffset': null});
+    if (path == '/api/v1/me/orders/purchased-products') return const AuthReply({'products': [], 'nextOffset': null});
     if (path == '/api/v1/admin/settings/contact') {
       return const AuthReply({'phone':'0900000000'});
     }

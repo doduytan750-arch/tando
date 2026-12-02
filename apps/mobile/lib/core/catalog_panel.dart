@@ -42,7 +42,8 @@ String priceRange(Map<String, dynamic> product) =>
 
 class CatalogPanel extends StatefulWidget {
   const CatalogPanel({super.key, required this.admin, required this.api, required this.token,
-    required this.sessionError, this.onAdd, this.quick = false});
+    required this.sessionError, this.onAdd, this.quick = false, this.initialGroupId});
+  final String? initialGroupId;
   final bool quick;
   final Future<void> Function(List<Map<String, Object?>>)? onAdd;
   final bool admin;
@@ -68,7 +69,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   final _query = TextEditingController();
   List<Map<String, dynamic>> _groups = [];
   List<Map<String, dynamic>> _products = [];
-  String? _group;
+  late String? _group = widget.initialGroupId;
   int? _next;
   int _pages = 1;
   String _appliedQuery = '';
@@ -132,7 +133,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     } else if (widget.onAdd != null) {
       final detail = product;
       await showDialog<void>(context: context, barrierDismissible: false,
-        builder: (_) => _ProductCartDialog(product: detail, onAdd: widget.onAdd!,
+        builder: (_) => ProductCartDialog(product: detail, onAdd: widget.onAdd!,
           sessionError: widget.sessionError));
     } else {
       final detail = product;
@@ -556,15 +557,15 @@ class _ProductEditorState extends State<_ProductEditor> {
   ));
 }
 
-class _ProductCartDialog extends StatefulWidget {
-  const _ProductCartDialog({required this.product, required this.onAdd, required this.sessionError});
+class ProductCartDialog extends StatefulWidget {
+  const ProductCartDialog({super.key, required this.product, required this.onAdd, required this.sessionError});
   final Map<String,dynamic> product;
   final Future<void> Function(List<Map<String,Object?>>) onAdd;
   final ValueChanged<AuthFailure> sessionError;
   @override
-  State<_ProductCartDialog> createState() => _ProductCartDialogState();
+  State<ProductCartDialog> createState() => _ProductCartDialogState();
 }
-class _ProductCartDialogState extends State<_ProductCartDialog> {
+class _ProductCartDialogState extends State<ProductCartDialog> {
   final Map<String?,int> quantities = {};
   bool busy = false;
   bool get variants => widget.product['hasVariants'] == true;
