@@ -74,6 +74,11 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish
+      - name: Verify deployed home API before home migration or verification
+        if: needs.gate.outputs.mode == 'migrate-home' || needs.gate.outputs.mode == 'verify-home'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
       - name: Recheck exact main and owner immediately before database operation
         id: recheck
         env:
@@ -87,7 +92,7 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery|migrate-intake|migrate-contact|migrate-sales-polish) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery|migrate-intake|migrate-contact|migrate-sales-polish|migrate-home|verify-home) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify existing intake schema and receipts (read only)
         if: steps.recheck.outputs.mode == 'verify-intake'
@@ -152,3 +157,8 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering
+      - name: Verify deployed home API after home migration or verification
+        if: steps.recheck.outputs.mode == 'migrate-home' || steps.recheck.outputs.mode == 'verify-home'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home

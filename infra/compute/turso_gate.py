@@ -17,6 +17,12 @@ def authorize(env, event):
     if body == "/turso inspect " + sha:
         mode = "inspect"
         args = gate.event_authorization(env, event, command="/turso inspect", require_sha=True)
+    elif body == "/turso migrate-home " + sha + " backup-confirmed":
+        mode = "migrate-home"
+        args = gate.event_authorization(env, event, command="/turso migrate-home", require_sha=True, suffix=" backup-confirmed")
+    elif body == "/turso verify-home " + sha:
+        mode = "verify-home"
+        args = gate.event_authorization(env, event, command="/turso verify-home", require_sha=True)
     elif body == "/turso migrate-sales-polish " + sha + " backup-confirmed":
         mode = "migrate-sales-polish"
         args = gate.event_authorization(env, event, command="/turso migrate-sales-polish", require_sha=True, suffix=" backup-confirmed")

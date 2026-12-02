@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient } from "@prisma/client";
 import { orderingRoutes } from "./ordering-routes";
 import { catalogRoutes } from "./catalog-routes";
+import { homeRoutes } from "./home-routes";
 import { adminOrderRoutes } from "./admin-order-routes";
 import { notificationRoutes } from "./notification-routes";
 import { crmRoutes } from "./crm-routes";
@@ -47,7 +48,8 @@ function coordinates(body: Record<string, unknown>) {
 }
 
 export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>void=()=>{}) {
-  const catalog = catalogRoutes(db, neon);
+  const home = homeRoutes(db, neon);
+  const catalog = catalogRoutes(db, neon, home.invalidate);
   const ordering = orderingRoutes(db, neon, wakePush);
   const adminOrders = adminOrderRoutes(db, neon, wakePush);
   const notifications = notificationRoutes(db, neon);
@@ -56,6 +58,7 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
   const contact = contactRoutes(db, neon);
   return async (req: IncomingMessage, res: ServerResponse, send: Send): Promise<boolean> => {
     const route = req.url?.split("?")[0] ?? "";
+    if (await home.route(req,res,send)) return true;
     if (route === "/api/v1/admin/settings/contact" || route === "/api/v1/me/contact") return contact(req,res,send);
     if (route.startsWith("/api/v1/admin/customers/") && await manualCustomers(req,res,send)) return true;
     if (route.startsWith("/api/v1/admin/customers/") || route.startsWith("/api/v1/admin/reports/")) return crm(req,res,send);
