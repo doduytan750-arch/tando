@@ -57,7 +57,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)refresh();});
-    if(widget.api is TandoAuthApi) {
+    if(supportsNativeAuth(widget.api)) {
       timer=Timer.periodic(const Duration(seconds:30),(_){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
       });
@@ -68,7 +68,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   @override
   void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<bool> register()async{
-    if(registering||widget.api is! TandoAuthApi)return false;
+    if(registering||!supportsNativeAuth(widget.api))return false;
     registering=true;
     try{
       final value=await PushDevice.registration();
@@ -105,7 +105,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     if(mounted)await register();
   }
   Future<String> enablePush()async{
-    if(widget.api is! TandoAuthApi)return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
+    if(!supportsNativeAuth(widget.api))return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
     if(!await PushDevice.permission())return 'Chưa cấp quyền thông báo. Kiểm tra quyền trong Cài đặt Android.';
     return await register()?'Đã đăng ký thiết bị nhận thông báo.':'Chưa đăng ký được Firebase. Thử lại hoặc kiểm tra cấu hình.';
   }

@@ -322,6 +322,8 @@ class SessionManager implements AuthApi {
 
   Future<AuthReply> request(String? token, Future<AuthReply> Function(String) send) async {
     final used = await credential(token);
+    if (_closed) throw const AuthFailure('session_changed');
+    if (_blocked) throw const AuthFailure('session_check');
     try {
       final reply = await send(used);
       if (_closed) throw const AuthFailure('session_changed');
@@ -352,6 +354,8 @@ class SessionManager implements AuthApi {
     try {
       reply = await transport.call(path, token: used);
     } on AuthFailure catch (error) {
+      await _writes;
+      if (_closed || used != _token) throw const AuthFailure('session_changed');
       // Compatibility with APK/backend versions that used generic role errors
       // specifically on the session endpoint (not on ordinary business calls).
       if (error.status == 403 && error.code == 'forbidden') {

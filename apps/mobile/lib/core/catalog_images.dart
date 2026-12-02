@@ -10,13 +10,24 @@ class CatalogImages {
   static const _channel = MethodChannel('vn.tando/catalog_image');
   static bool valid(Object? key) => key is String && _key.firstMatch(key)?.group(0) == key;
 
-  static Future<String?> pickAndUpload(String token) async {
+  static Future<String?> pickAndUpload(AuthApi api, String token) async {
     if (!validSessionToken(token)) throw const AuthFailure('unauthorized', 401);
     final bytes = await _channel.invokeMethod<Object>('pick');
     if (bytes == null) return null;
     if (bytes is! List<int> || bytes.length < 4 || bytes.length > 2 * 1024 * 1024) {
       throw const AuthFailure('invalid_image');
     }
+    // Resolve the current credential AFTER the native picker returns (and after
+    // any pending foreground validation), not the token captured by the dialog.
+    final reply = api is SessionManager
+      ? await api.request(token, (actual) => _upload(actual, bytes))
+      : await _upload(token, bytes);
+    final key = reply.data['imageKey'];
+    if (!valid(key)) throw const AuthFailure('invalid_image');
+    return key as String;
+  }
+
+  static Future<AuthReply> _upload(String token, List<int> bytes) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       return await (() async {
@@ -33,13 +44,15 @@ class CatalogImages {
           data.addAll(chunk);
         }
         final decoded = jsonDecode(utf8.decode(data));
+        final renewed = response.headers.value('x-tando-session');
+        if (renewed != null && !validSessionToken(renewed)) throw const AuthFailure('invalid_response');
         if (response.statusCode != 201) {
           final code = decoded is Map ? decoded['error'] : null;
-          throw AuthFailure(code is String ? code : 'image_unavailable', response.statusCode);
+          throw AuthFailure(code is String ? code : 'image_unavailable', response.statusCode,
+            response.statusCode == 401 || response.statusCode == 403 ? null : renewed);
         }
-        final key = decoded is Map ? decoded['imageKey'] : null;
-        if (!valid(key)) throw const AuthFailure('invalid_image');
-        return key as String;
+        if (decoded is! Map<String,dynamic> || !valid(decoded['imageKey'])) throw const AuthFailure('invalid_image');
+        return AuthReply(decoded, token: renewed);
       })().timeout(const Duration(seconds: 45));
     } on AuthFailure {
       rethrow;
