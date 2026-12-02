@@ -28,6 +28,7 @@ class FakeApi implements AuthApi {
   bool offline = false;
   bool expired = false;
   int expiredRejections = 0;
+  final sessionTokens = <String?>[];
   bool logoutFails = false;
   final calls = <String>[];
   AuthReply get user => AuthReply({'user': {'id': 'one', 'email': 'test@example.invalid', 'role': role}});
@@ -44,11 +45,15 @@ class FakeApi implements AuthApi {
       return AuthReply(user.data, token: 'test.signed');
     }
     if (path == '/api/v1/me' || path.endsWith('/admin/session')) {
-      expect(token, 'test.signed');
+      // Record credentials instead of calling the test framework matcher from
+      // a lifecycle observer's asynchronous callback. The gate catches thrown
+      // objects, including test matcher failures, as recoverable errors.
+      sessionTokens.add(token);
       if (expired) {
         expiredRejections++;
         throw const AuthFailure('unauthorized', 401);
       }
+      if (token != 'test.signed') throw const AuthFailure('unauthorized', 401);
       return user;
     }
     if (path.endsWith('/profile')) {
@@ -88,7 +93,34 @@ class FakeApi implements AuthApi {
   }
 }
 
-Future<void> open(WidgetTester tester, AppChannel channel, FakeApi api, FakeStore store) async {
+// Exercise the native cleanup branch without performing real network I/O.
+class NativeLogoutApi extends TandoAuthApi {
+  final fixture = FakeApi('CUSTOMER');
+  final FakeStore store;
+  NativeLogoutApi(this.store, {this.revokeFails = false});
+  final bool revokeFails;
+  final deviceTokens = <String?>[];
+  final logoutTokens = <String?>[];
+  final clearedAtRevoke = <bool>[];
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    if (path == '/api/v1/me/devices/revoke') {
+      clearedAtRevoke.add(store.token == null);
+      deviceTokens.add(token);
+      if (revokeFails) throw const AuthFailure('invalid_field', 400, 'rotated.signed');
+      return const AuthReply({'ok': true}, token: 'rotated.signed');
+    }
+    if (path == '/api/v1/auth/logout') {
+      logoutTokens.add(token);
+      return const AuthReply({'ok': true});
+    }
+    return fixture.call(path, method: method, body: body, token: token);
+  }
+}
+
+Future<void> open(WidgetTester tester, AppChannel channel, AuthApi api, FakeStore store) async {
   await tester.pumpWidget(TandoApp(channel: channel, authApi: api, sessionStore: store, updatesEnabled: false));
   await tester.pumpAndSettle();
 }
@@ -325,11 +357,36 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(checks(), before + 1);
+    expect(api.sessionTokens, ['test.signed', 'test.signed'],
+      reason: 'Both session checks must use the saved credential.');
     expect(api.expiredRejections, 1, reason: 'The fake provider must actually reject the resumed session.');
     expect(store.clears, 1, reason: 'Visible gate messages: ${tester.widgetList<Text>(find.byType(Text)).map((w) => w.data).whereType<String>().join(" | ")}');
     expect(store.token, isNull);
     expect(find.byType(NavigationBar), findsNothing);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
   });
+
+  for (final revokeFails in [false, true]) {
+    testWidgets('logout signs out the renewed token without restoring local storage: revokeFails=$revokeFails', (tester) async {
+      const push = MethodChannel('vn.tando/push');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(push, (call) async =>
+        call.method == 'installationId' ? 'fixture-installation' : null);
+      addTearDown(() => messenger.setMockMethodCallHandler(push, null));
+      final store = FakeStore('test.signed');
+      final api = NativeLogoutApi(store, revokeFails: revokeFails);
+      await open(tester, AppChannel.customer, api, store);
+      await logoutCustomer(tester);
+      expect(api.deviceTokens, ['test.signed']);
+      expect(api.clearedAtRevoke, [true]);
+      expect(api.logoutTokens, ['rotated.signed']);
+      expect(store.token, isNull);
+      expect(store.clears, 1);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
 
 }

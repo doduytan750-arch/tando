@@ -23,14 +23,27 @@ class PushDevice {
     try{return await _native.invokeMethod<bool>('permission')==true;}
     catch(_){return false;}
   }
-  static Future<void> revoke(AuthApi api,String session) async {
+  /// Cleanup is intentionally outside the closed login scope. Keep a renewal
+  /// in memory for the subsequent provider sign-out; never persist it again.
+  static Future<String> revoke(AuthApi api,String session) async {
+    String latest(String? value) => value != null && validSessionToken(value) ? value : session;
     try {
-      final id=await _native.invokeMethod<String>('installationId');
+      final id=await _native.invokeMethod<String>('installationId').timeout(const Duration(seconds:5));
       if(id!=null) {
-        await api.call('/api/v1/me/devices/revoke',method:'POST',
-          body:{'installationId':id},token:session).timeout(const Duration(seconds:5));
+        // The underlying HTTP transport already has a bounded deadline.
+        // An earlier outer timeout could discard a successful renewal.
+        final reply=await api.call('/api/v1/me/devices/revoke',method:'POST',
+          body:{'installationId':id},token:session);
+        return latest(reply.token);
       }
-    }catch(_){/* native session clear already invalidated the local recipient */}
+    } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        return latest(error.renewedToken);
+      }
+    } catch (_) {
+      // Native session clear already invalidated the local recipient.
+    }
+    return session;
   }
 }
 

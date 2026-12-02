@@ -237,7 +237,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _wipe() async {
+  Future<String?> _wipe() async {
     final scope = _scope;
     final stored = _token;
     _scope = null;
@@ -247,8 +247,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     await scope?.close();
     final token = scope?.currentToken ?? stored;
     await widget.store.clear();
-    if (token != null && supportsNativeAuth(widget.api)) await PushDevice.revoke(widget.api, token);
     _mustClear = false;
+    if (token != null && supportsNativeAuth(widget.api)) {
+      return PushDevice.revoke(widget.api, token);
+    }
+    return token;
   }
 
   Future<void> _restore() async {
@@ -298,13 +301,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _message = message;
     });
     _removeResumeOverlay();
+    String? signOutToken;
     try {
-      await _wipe();
+      signOutToken = await _wipe();
       _locked = false;
     } catch (error) {
       _message = authMessage(error);
     } finally {
-      await _revoke(scope?.currentToken ?? token);
+      await _revoke(signOutToken ?? scope?.currentToken ?? token);
       if (mounted) setState(() => _busy = false);
     }
   }
