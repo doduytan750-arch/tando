@@ -125,7 +125,7 @@ void main() {
     await tapVisible(tester, find.text('Xuất bản'));
     expect(find.text('Xuất bản trang chủ?'), findsOneWidget);
     expect(api.published, isNull);
-    await tapVisible(tester, find.widgetWithText(FilledButton, 'Xuất bản'));
+    await tapVisible(tester, find.descendant(of: find.byType(AlertDialog), matching: find.text('Xuất bản')));
     expect(api.publishedRevision, 2);
     expect(api.published!.enabled('hero'), isTrue);
     await tapVisible(tester, find.text('Ngừng xuất bản'));
@@ -168,12 +168,33 @@ void main() {
     expect(api.methods, contains('GET /api/v1/admin/catalog/groups'));
   });
 
+  testWidgets('banner upload adds only to local draft until save', (tester) async {
+    final api = HomeFixture();
+    await openPanel(tester, api);
+    await tapVisible(tester, find.text('Banner trang chủ'));
+    await tester.scrollUntilVisible(find.text('Thêm mục'), 150);
+    await tapVisible(tester, find.text('Thêm mục'));
+    await tester.enterText(find.byType(TextFormField).first, 'Banner thử');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tapVisible(tester, find.text('Chọn ảnh'));
+    expect(find.text('Đổi ảnh'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Lưu mục vào nháp'), 150);
+    await tapVisible(tester, find.text('Lưu mục vào nháp'));
+    expect(api.draft.banners, isEmpty);
+    await tester.scrollUntilVisible(find.text('Lưu nháp'), -150);
+    await tapVisible(tester, find.text('Lưu nháp'));
+    expect(api.draft.banners.single['imageKey'], fixtureImage);
+    expect(api.draft.banners.single['title'], 'Banner thử');
+    expect(api.published, isNull);
+  });
+
   testWidgets('homepage settings fit 320px with large text', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final api = HomeFixture();
     await tester.pumpWidget(MaterialApp(builder: (context, child) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.8)), child: child!),
+      data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)), child: child!),
       home: HomeAdminPanel(api: api, token: 'fixture.signed', sessionError: (_) => fail('session'))));
     await tester.pumpAndSettle();
     final heading = find.text('Banner trang chủ');
