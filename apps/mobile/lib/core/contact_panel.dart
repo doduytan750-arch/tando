@@ -60,7 +60,7 @@ class _ContactSettingsState extends State<ContactSettings> with RetainedReads<Co
     if(!mounted)return;
     setState(()=>editing=false);
     if(result!=null){
-      setState(()=>savedValue=result);
+      setState((){savedValue=result;error=null;});
       tandoToast(context,'Đã lưu số liên hệ.');
       await load();
     }
@@ -71,8 +71,16 @@ class _ContactSettingsState extends State<ContactSettings> with RetainedReads<Co
     ListTile(
       leading:const Icon(Icons.support_agent_outlined),
       title:const Text('Liên hệ hỗ trợ'),
-      subtitle:Text(error??(loaded?(savedValue.isEmpty?'Chưa thiết lập':savedValue):'Đang tải…')),
+      // A confirmed PUT or a previous successful GET remains visible if
+      // a subsequent read fails. Do not confuse a refresh error with a save failure.
+      subtitle:loaded?Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(savedValue.isEmpty?'Chưa thiết lập':savedValue),
+        if(error!=null)Text('Chưa tải lại được: $error',
+          style:Theme.of(context).textTheme.bodySmall),
+      ]):Text(error??'Đang tải…'),
       trailing:busy?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
+        loaded&&error!=null?IconButton(tooltip:'Tải lại số liên hệ',icon:const Icon(Icons.refresh),
+          onPressed:retainedBusy?null:(){refreshReads(retainedApi,retainedDomains);load();}):
         Icon(loaded?Icons.chevron_right:Icons.refresh),
       onTap:retainedBusy?null:loaded?edit:(){
         refreshReads(retainedApi,retainedDomains);load();

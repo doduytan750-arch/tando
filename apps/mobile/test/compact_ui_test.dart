@@ -7,7 +7,7 @@ import 'package:tando/core/auth_api.dart';
 class ContactFixture implements AuthApi {
   String phone='0900000000';
   int writes=0,reads=0;
-  bool reject=false;
+  bool reject=false,rejectReads=false;
   @override
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
     expect(path,'/api/v1/admin/settings/contact');
@@ -16,7 +16,10 @@ class ContactFixture implements AuthApi {
       writes++;
       if(reject)throw const AuthFailure('unavailable',503);
       phone=body!['phone'] as String;
-    }else{reads++;}
+    }else{
+      reads++;
+      if(rejectReads)throw const AuthFailure('unavailable',503);
+    }
     return AuthReply({'phone':phone});
   }
 }
@@ -81,4 +84,28 @@ void main(){
     expect(find.byType(AlertDialog),findsNothing);expect(find.byType(TextField),findsNothing);
     expect(find.text('0922222222'),findsOneWidget);expect(api.phone,'0922222222');
   });
+  testWidgets('confirmed contact save stays visible when follow-up GET fails',(tester)async{
+    final api=ContactFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:ContactSettings(
+      api:api,token:'fixture.signed',sessionError:(_)=>fail('session')))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Liên hệ hỗ trợ'));await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField),'0933333333');
+    api.rejectReads=true;
+    await tester.tap(find.text('Lưu số liên hệ'));await tester.pumpAndSettle();
+    expect(api.phone,'0933333333');
+    expect(api.writes,1);
+    expect(api.reads,2);
+    expect(find.byType(AlertDialog),findsNothing);
+    expect(find.text('0933333333'),findsOneWidget);
+    expect(find.textContaining('Chưa tải lại được:'),findsOneWidget);
+    expect(find.text('0900000000'),findsNothing);
+    api.rejectReads=false;
+    await tester.tap(find.byTooltip('Tải lại số liên hệ'));await tester.pumpAndSettle();
+    expect(api.reads,3);
+    expect(api.writes,1);
+    expect(find.text('0933333333'),findsOneWidget);
+    expect(find.textContaining('Chưa tải lại được:'),findsNothing);
+  });
+
 }
