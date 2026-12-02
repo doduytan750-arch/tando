@@ -95,7 +95,8 @@ function orderSummary(o:{id:string;code:string;status:string;totalVnd:bigint;cre
 export function orderDetail(o:FullOrder) {
   const s=snapshot(o);
   return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
-    progress:o.history.map(h=>({status:h.toStatus,previous:h.fromStatus,note:h.note,createdAt:h.createdAt.toISOString()})),
+    progress:o.history.map(h=>({status:h.toStatus,previous:h.fromStatus,
+      note:h.toStatus==="CANCELLED"?h.note:null,createdAt:h.createdAt.toISOString()})),
     invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,

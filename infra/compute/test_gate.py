@@ -64,6 +64,30 @@ class ProductionGateTests(unittest.TestCase):
         gate.verify_main_ci(SHA, get)
         self.assertEqual(pages, [1, 2])
 
+    def test_intake_release_requires_actual_completed_migration(self):
+        def get(path, fail=False):
+            if "/git/ref/" in path:
+                return {"object":{"sha":SHA}}
+            if "/actions/runs?" in path:
+                base={"head_sha":SHA,"head_branch":"main","status":"completed","conclusion":"success"}
+                return {"workflow_runs":[
+                    {**base,"id":1,"path":".github/workflows/ci.yml","event":"push"},
+                    {**base,"id":2,"path":".github/workflows/api-production.yml","event":"issue_comment"},
+                    {**base,"id":3,"path":".github/workflows/turso-production.yml","event":"issue_comment"},
+                ]}
+            if "/actions/runs/1/jobs?" in path:
+                return {"jobs":[{"name":n,"status":"completed","conclusion":"success"} for n in gate.CHECKS]}
+            if "/actions/runs/2/jobs?" in path:
+                return {"jobs":[{"name":"deploy","status":"completed","conclusion":"success","steps":[
+                    {"name":"Require actual deployment and read-only smoke","status":"completed","conclusion":"success"}]}]}
+            if "/actions/runs/3/jobs?" in path:
+                return {"jobs":[{"name":"database","status":"completed","conclusion":"success","steps":[
+                    {"name":"Verify deployed intake API after migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
+            raise AssertionError(path)
+        gate.verify_intake_rollout(SHA,get)
+        with self.assertRaisesRegex(RuntimeError,"successful intake migration"):
+            gate.verify_intake_rollout(SHA,lambda p:get(p,True))
+
     def test_release_gates(self):
         def fake_get(path, failure=None):
             if "/permission" in path:

@@ -63,6 +63,13 @@ class SmokeTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaisesRegex(RuntimeError, "/api/v1/admin/catalog/groups"):
                 self.check({**BASE, **CATALOG, "/api/v1/admin/catalog/groups": response}, True)
 
+    def test_intake_smoke_rejects_old_api(self):
+        from unittest.mock import patch
+        fixture=Fixture(BASE)
+        with patch.object(smoke.urllib.request,"build_opener",return_value=fixture), patch.object(smoke.time,"sleep"):
+            with self.assertRaisesRegex(RuntimeError,"/api/v1/admin/orders"):
+                smoke.verify(ORIGIN,intake=True)
+
     def test_invalid_origin_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "verified Prisma HTTPS"):
             smoke.verify("https://example.invalid", catalog=True)

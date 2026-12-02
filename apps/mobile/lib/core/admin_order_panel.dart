@@ -89,8 +89,9 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
     catch(e){fail(e);}
     finally{if(mounted)setState(()=>busy=false);}
     if(!mounted||detail==null)return;
+    final order=detail;
     await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>_AdminOrderDialog(
-      initial:detail!,client:widget.client,sessionError:widget.sessionError));
+      initial:order,client:widget.client,sessionError:widget.sessionError));
     if(mounted)await load();
   }
   @override
@@ -232,7 +233,7 @@ class _ReasonDialogState extends State<_ReasonDialog>{
   Widget build(BuildContext context)=>AlertDialog(
     title:Text(widget.status=='CANCELLED'?'Hủy đơn hàng':orderStatus(widget.status)),
     content:TextField(controller:reason,maxLength:500,maxLines:3,onChanged:(_)=>setState((){}),
-      decoration:const InputDecoration(labelText:'Lý do / ghi chú (bắt buộc)')),
+      decoration:InputDecoration(labelText:widget.status=='CANCELLED'?'Lý do hủy (khách nhìn thấy)':'Ghi chú nội bộ (bắt buộc)')),
     actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Quay lại')),
       FilledButton(onPressed:reason.text.trim().isEmpty?null:()=>Navigator.pop(context,reason.text.trim()),child:const Text('Xác nhận'))],
   );
