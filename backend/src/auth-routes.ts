@@ -4,6 +4,7 @@ import { orderingRoutes } from "./ordering-routes";
 import { catalogRoutes } from "./catalog-routes";
 import { adminOrderRoutes } from "./admin-order-routes";
 import { notificationRoutes } from "./notification-routes";
+import { crmRoutes } from "./crm-routes";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, publicAccount, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, sessionToken, setClientSession } from "./neon-auth";
@@ -47,8 +48,10 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
   const ordering = orderingRoutes(db, neon);
   const adminOrders = adminOrderRoutes(db, neon);
   const notifications = notificationRoutes(db, neon);
+  const crm = crmRoutes(db, neon);
   return async (req: IncomingMessage, res: ServerResponse, send: Send): Promise<boolean> => {
     const route = req.url?.split("?")[0] ?? "";
+    if (route.startsWith("/api/v1/admin/customers/") || route.startsWith("/api/v1/admin/reports/")) return crm(req,res,send);
     if (route === "/api/v1/admin/orders" || route.startsWith("/api/v1/admin/orders/")) return adminOrders(req,res,send);
     if (route.startsWith("/api/v1/me/notifications") || route.startsWith("/api/v1/me/devices/")) return notifications(req,res,send);
     if (route.startsWith("/api/v1/catalog/") || route.startsWith("/api/v1/admin/catalog/"))
