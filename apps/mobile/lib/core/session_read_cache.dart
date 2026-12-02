@@ -53,7 +53,8 @@ Set<ReadDomain> _writeDomains(String path, String method, Map<String, Object?>? 
   if (method == 'GET' || _readPolicy(path, method, body) != null) return {};
   if (path == '/api/v1/admin/catalog/prices/import' && body?['mode'] == 'preview') return {};
   if (path.startsWith('/api/v1/admin/catalog/')) {
-    return {ReadDomain.groups, ReadDomain.products, ReadDomain.cart, ReadDomain.history};
+    // Reports group and label historical sales using the current catalog.
+    return {ReadDomain.groups, ReadDomain.products, ReadDomain.cart, ReadDomain.history, ReadDomain.reports};
   }
   if (path.startsWith('/api/v1/admin/customers/')) {
     return {ReadDomain.crm, ReadDomain.orders, ReadDomain.history, ReadDomain.reports};

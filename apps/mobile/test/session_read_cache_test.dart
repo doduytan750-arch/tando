@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/admin_order_panel.dart';
+import 'package:tando/core/crm_panel.dart';
 import 'package:tando/core/retained_tabs.dart';
 
 class _Store implements SessionStore {
@@ -71,6 +73,80 @@ class _RetainedProbeState extends State<_RetainedProbe> with RetainedReads<_Reta
 }
 
 void main(){
+  test('catalog saves invalidate report cache and notify retained reports', () async {
+    final api = _Transport(), session = _session(api, now: () => Duration.zero);
+    const path = '/api/v1/admin/reports/sales';
+    var label = 'Original';
+    var reads = 0;
+    api.respond = (p, method, body) async {
+      if (p == path) {
+        reads++;
+        return AuthReply({'label': label});
+      }
+      if (body?['mode'] != 'preview') label = body!['name'] as String;
+      return const AuthReply({});
+    };
+    Future<AuthReply> report() => session.call(path, method: 'POST',
+      body: {'dimension': 'GROUP', 'offset': 0}, token: session.handle);
+    expect((await report()).data['label'], 'Original');
+    expect((await report()).data['label'], 'Original');
+    expect(reads, 1);
+    for (final (path, name) in [
+      ('/api/v1/admin/catalog/groups/g1', 'Renamed group'),
+      ('/api/v1/admin/catalog/products/p1', 'Renamed product'),
+    ]) {
+      final changed = session.readChanges.first;
+      final revision = session.readRevision(ReadDomain.reports);
+      await session.call(path, method: 'PATCH', body: {'name': name}, token: session.handle);
+      expect(await changed, contains(ReadDomain.reports));
+      expect(session.readRevision(ReadDomain.reports), greaterThan(revision));
+      expect((await report()).data['label'], name);
+      expect((await report()).data['label'], name);
+    }
+    expect(reads, 3);
+    await session.call('/api/v1/admin/catalog/prices/import', method: 'POST',
+      body: {'mode': 'preview'}, token: session.handle);
+    expect((await report()).data['label'], 'Renamed product');
+    expect(reads, 3);
+    await session.close();
+  });
+
+  testWidgets('report pull refresh bypasses RAM cache and retains page offset', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = _Transport(), session = _session(api, now: () => Duration.zero);
+    final offsets = <int>[];
+    api.respond = (path, method, body) async {
+      expect(path, '/api/v1/admin/reports/sales');
+      final offset = body!['offset'] as int;
+      offsets.add(offset);
+      return AuthReply({
+        'totalVnd': '10000', 'lineTotalVnd': '10000', 'groupedTotalVnd': '10000',
+        'reconciled': true, 'completedOrders': 1,
+        'rows': [{'label': 'Page $offset', 'totalVnd': '10000'}],
+        'nextOffset': offset == 0 ? 20 : null,
+        'from': '2026-12-01T17:00:00.000Z', 'to': '2026-12-02T17:00:00.000Z',
+      });
+    };
+    await tester.pumpWidget(MaterialApp(home: AdminSalesPage(
+      client: AdminOrderClient(session, session.handle), sessionError: (_) => fail('session'))));
+    await tester.pumpAndSettle();
+    expect(offsets, [0]);
+    await tester.tap(find.text('Trang sau'));
+    await tester.pumpAndSettle();
+    expect(offsets, [0, 20]);
+    expect(find.text('Page 20'), findsOneWidget);
+    // show() drives the same onRefresh callback as a pull gesture.
+    unawaited(tester.state<RefreshIndicatorState>(find.byType(RefreshIndicator)).show());
+    await tester.pumpAndSettle();
+    expect(offsets, [0, 20, 20]);
+    expect(find.text('Page 20'), findsOneWidget);
+    expect(find.text('Page 0'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await session.close();
+  });
+
+
   testWidgets('resume refreshes expired visible reads, not fresh or hidden pages', (tester) async {
     var clock = Duration.zero;
     final api = _Transport(), session = _session(api, now: () => clock);

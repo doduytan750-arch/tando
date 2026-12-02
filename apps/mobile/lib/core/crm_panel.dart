@@ -429,7 +429,7 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
   @override
   Widget build(BuildContext context){
     final r=report;
-    final body=RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    final body=RefreshIndicator(onRefresh:refresh,child:ListView(
       padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
         const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
         DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
