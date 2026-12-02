@@ -260,12 +260,8 @@ class _OrdersPanelState extends State<OrdersPanel> {
           subtitle:Text('${asText(item['sku'])} · ${item['quantity']} ${asText(item['unit'])} × ${money(item['unitPriceVnd'])}'),
           trailing:Text(money(item['lineTotalVnd']))),
         Text('Tổng: ${money(detail['totalVnd'])}'),
-        if (detail['progress'] is List) ...[
-          const Divider(), const Text('Tiến độ đơn hàng', style: TextStyle(fontWeight: FontWeight.bold)),
-          for (final event in rows(detail['progress'])) ListTile(contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.history), title: Text(event['status'] == event['previous'] ? 'Đã chỉnh sửa đơn' : orderStatus(event['status'])),
-            subtitle: Text([orderTime(event['createdAt']), asText(event['note'])].where((x) => x.isNotEmpty).join('\n'))),
-        ],
+        if (detail['progress'] is List) _OrderProgress(client:widget.client,orderId:itemId(detail),
+          initial:rows(detail['progress']),cursor:detail['progressNextCursor'] as String?,sessionError:widget.sessionError),
         const Text('Mua lại chỉ thêm vào giỏ theo giá hiện hành; sản phẩm ngừng bán sẽ được bỏ qua.'),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Đóng')),
@@ -304,4 +300,53 @@ class _OrdersPanelState extends State<OrdersPanel> {
       TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
     ],
   ));
+}
+
+class _OrderProgress extends StatefulWidget {
+  const _OrderProgress({required this.client,required this.orderId,required this.initial,
+    required this.cursor,required this.sessionError});
+  final OrderingClient client;
+  final String orderId;
+  final List<Map<String,dynamic>> initial;
+  final String? cursor;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_OrderProgress> createState()=>_OrderProgressState();
+}
+class _OrderProgressState extends State<_OrderProgress>{
+  late final events=List<Map<String,dynamic>>.of(widget.initial);
+  late String? cursor=widget.cursor;
+  bool busy=false;
+  String? error;
+  Future<void> more()async{
+    final current=cursor;
+    if(busy||current==null)return;
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await widget.client.call('orders/${widget.orderId}/progress',method:'POST',body:{'cursor':current});
+      final page=rows(reply.data['progress']);
+      final next=reply.data['progressNextCursor'] as String?;
+      if(!mounted)return;
+      setState((){
+        final known=events.map((e)=>e['id']).toSet();
+        events.addAll(page.where((e)=>known.add(e['id'])));
+        cursor=next;
+      });
+    }catch(e){
+      if(mounted){
+        setState(()=>error=authMessage(e));
+        if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+      }
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    const Divider(),const Text('Tiến độ đơn hàng',style:TextStyle(fontWeight:FontWeight.bold)),
+    for(final event in events)ListTile(contentPadding:EdgeInsets.zero,
+      leading:const Icon(Icons.history),title:Text(event['status']==event['previous']?'Đã chỉnh sửa đơn':orderStatus(event['status'])),
+      subtitle:Text([orderTime(event['createdAt']),asText(event['note'])].where((x)=>x.isNotEmpty).join('\n'))),
+    if(busy)const LinearProgressIndicator(),
+    if(error!=null)Text(error!),
+    if(cursor!=null)TextButton(onPressed:busy?null:more,child:const Text('Xem tiến độ cũ hơn')),
+  ]);
 }

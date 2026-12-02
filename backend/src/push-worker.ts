@@ -69,18 +69,26 @@ export function createFcmSender(raw:string|undefined,request:typeof fetch=fetch)
 // outbox. Newly registered devices do not receive historical notification spam.
 export async function enqueuePush(db:PrismaClient,now=new Date()){
   const cutoff=new Date(now.getTime()-7*day).toISOString();
-  const time=now.toISOString();
-  await db.$executeRaw`INSERT OR IGNORE INTO "push_deliveries"
-    ("notificationId","deviceId","state","attempts","nextAttemptAt")
-    SELECT n."id",d."id",'PENDING',0,${time}
+  // Select eligible pairs using normalized timestamps, but write dates via Prisma.
+  // Raw ISO text can compare differently from the adapter's DateTime representation.
+  const pairs=await db.$queryRaw<{notificationId:string;deviceId:string}[]>`SELECT n."id" AS "notificationId",d."id" AS "deviceId"
     FROM "notifications" n
     JOIN "users" u ON u."id"=n."userId" AND u."active"=1
     JOIN "device_tokens" d ON d."userId"=n."userId" AND d."active"=1 AND d."channel"=u."role"
     WHERE n."kind" IN ('ORDER_NEW','ORDER_EDIT','ORDER_STATUS') AND n."readAt" IS NULL
-      AND julianday(n."createdAt")>=julianday(${cutoff})
-      AND julianday(d."updatedAt")<=julianday(n."createdAt")
+      AND (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)>=julianday(${cutoff})
+      AND (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)
+        <= (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)
       AND NOT EXISTS (SELECT 1 FROM "push_deliveries" p WHERE p."notificationId"=n."id" AND p."deviceId"=d."id")
     ORDER BY n."createdAt",n."id",d."id" LIMIT 100`;
+  for(const pair of pairs){
+    try{
+      await db.pushDelivery.upsert({where:{notificationId_deviceId:pair},create:{...pair,nextAttemptAt:now},update:{}});
+    }catch(error){
+      // Concurrent workers may race on this composite primary key. Never reset a claimed or sent delivery.
+      if(!(error&&typeof error==='object'&&'code' in error&&error.code==='P2002'))throw error;
+    }
+  }
 }
 export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date()){
   await enqueuePush(db,now);

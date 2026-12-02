@@ -104,6 +104,8 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
     assert.equal(await db.notification.count({where:{userId:other.id,orderId:id}}),0);
     // Device delivery is persisted after the business commit. A network error
     // leaves the entry pending; retry accepts the same notification ID once.
+    const registered=await db.deviceToken.findUniqueOrThrow({where:{id:adminDevice}});
+    assert.ok(notice.createdAt.getTime()>=registered.updatedAt.getTime(),"notification and registration must use the same timestamp precision");
     const attempts:PushMessage[]=[];
     await deliverPushBatch(db,async message=>{attempts.push(message);return message.token===adminToken?"retry":"accepted";});
     const adminDelivery=await db.pushDelivery.findUniqueOrThrow({where:{notificationId_deviceId:{notificationId:notice.id,deviceId:adminDevice}}});
@@ -124,6 +126,21 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
     assert.equal((await db.deviceToken.findUniqueOrThrow({where:{id:buyerDevice}})).active,true);
     await call("me/devices/revoke","buyer","POST",{installationId:buyerDevice});
     assert.equal((await db.deviceToken.findUniqueOrThrow({where:{id:buyerDevice}})).active,false);
+    // More than one page of synthetic edits: the original placement remains reachable.
+    await db.orderStatusHistory.createMany({data:Array.from({length:35},(_,i)=>({
+      orderId:id,actorId:admin.id,fromStatus:"NEW" as const,toStatus:"NEW" as const,
+      createdAt:new Date(Date.now()+1000+i),note:"internal only"}))});
+    const full=(await call("me/orders/"+id,"buyer")).data.order;
+    assert.equal(full.progress.length,30);assert.ok(full.progressNextCursor);
+    assert.equal((await call("me/orders/"+id+"/progress","other","POST",{cursor:full.progressNextCursor})).status,404);
+    assert.equal((await call("me/orders/"+id+"/progress","buyer","POST",{cursor:"missing"})).status,400);
+    const older=await call("me/orders/"+id+"/progress","buyer","POST",{cursor:full.progressNextCursor});
+    assert.equal(older.status,200);assert.equal(older.data.progressNextCursor,null);
+    const all=[...full.progress,...older.data.progress];
+    assert.equal(all.length,await db.orderStatusHistory.count({where:{orderId:id}}));
+    assert.equal(new Set(all.map((h:{id:string})=>h.id)).size,all.length);
+    assert.ok(all.some(h=>h.previous===null&&h.status==="NEW"));
+    assert.ok(all.every(h=>h.note!=="internal only"));
   }finally{
     await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
     await db.$disconnect();

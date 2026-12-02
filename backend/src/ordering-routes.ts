@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { OrderStatusHistory, Prisma, PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
@@ -83,7 +83,9 @@ export async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
 function checkVersion(cart:Cart,expected:string|null) {
   if(cart.version!==expected) bad("cart_changed");
 }
-export const orderInclude={items:{orderBy:{id:"asc"}},checkout:true,history:{orderBy:[{createdAt:"desc"},{id:"desc"}],take:30}} satisfies Prisma.OrderInclude;
+const progressSize=30;
+const progressSort=[{createdAt:"desc" as const},{id:"desc" as const}];
+export const orderInclude={items:{orderBy:{id:"asc"}},checkout:true,history:{orderBy:progressSort,take:progressSize+1}} satisfies Prisma.OrderInclude;
 type FullOrder=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
 export type Snapshot={addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
 export function snapshot(order:FullOrder):Snapshot|null {
@@ -92,11 +94,16 @@ export function snapshot(order:FullOrder):Snapshot|null {
 function orderSummary(o:{id:string;code:string;status:string;totalVnd:bigint;createdAt:Date}) {
   return {id:o.id,code:o.code,status:o.status,totalVnd:Number(o.totalVnd),createdAt:o.createdAt.toISOString()};
 }
+function progressPage(history:OrderStatusHistory[]) {
+  const page=history.slice(0,progressSize);
+  return {progress:page.map(h=>({id:h.id,status:h.toStatus,previous:h.fromStatus,
+    note:h.toStatus==="CANCELLED"?h.note:null,createdAt:h.createdAt.toISOString()})),
+    progressNextCursor:history.length>progressSize?page.at(-1)!.id:null};
+}
 export function orderDetail(o:FullOrder) {
   const s=snapshot(o);
   return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
-    progress:o.history.map(h=>({status:h.toStatus,previous:h.fromStatus,
-      note:h.toStatus==="CANCELLED"?h.note:null,createdAt:h.createdAt.toISOString()})),
+    ...progressPage(o.history),
     invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,
@@ -141,7 +148,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
           nameSnapshot:l.variantName?l.name+" · "+l.variantName:l.name,unitSnapshot:l.unit,quantity:l.quantity,
           unitPriceVnd:BigInt(l.unitPriceVnd),lineTotalVnd:BigInt(l.unitPriceVnd)*BigInt(l.quantity)}))},
         checkout:{create:{requestHash:hash,snapshotJson:JSON.stringify(details)}},
-        history:{create:{actorId:userId,toStatus:"NEW"}}},include:orderInclude});
+        history:{create:{actorId:userId,toStatus:"NEW",createdAt:new Date()}}},include:orderInclude});
       await saveCart(tx,customerId,cart,[]);
       await notifyNewOrder(tx,o.id);
       return o;
@@ -156,7 +163,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
 export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
-    const detail=/^\/api\/v1\/me\/orders\/([A-Za-z0-9_-]{1,100})(\/reorder)?$/.exec(route);
+    const detail=/^\/api\/v1\/me\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(reorder|progress))?$/.exec(route);
     const cartRoute=route==="/api/v1/me/cart";
     const checkoutRoute=route==="/api/v1/me/cart/checkout";
     const searchRoute=route==="/api/v1/me/orders/search";
@@ -203,6 +210,15 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
         const o=await db.order.findFirst({where:{id,customerId},include:orderInclude});
         if(!o) throw new ApiError(404,"not_found");
         send(res,200,{order:orderDetail(o)});
+      } else if(detail[2]==="progress") {
+        const b=await json(req);keys(b,["cursor"]);const cursor=identifier(b.cursor);
+        const owned=await db.order.findFirst({where:{id,customerId},select:{id:true}});
+        if(!owned)throw new ApiError(404,"not_found");
+        const anchor=await db.orderStatusHistory.findFirst({where:{id:cursor,orderId:id},select:{id:true}});
+        if(!anchor)return bad("invalid_field");
+        const page=await db.orderStatusHistory.findMany({where:{orderId:id},orderBy:progressSort,
+          cursor:{id:anchor.id},skip:1,take:progressSize+1});
+        send(res,200,progressPage(page));
       } else {
         const b=await json(req);keys(b,["version"]);const expected=version(b.version);
         const result=await db.$transaction(async tx=>{

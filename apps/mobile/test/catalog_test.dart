@@ -62,7 +62,9 @@ void main() {
       admin:true,api:api,token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure'),
     ))));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton,'Thêm sản phẩm'));
+    final addProduct=find.text('Thêm sản phẩm');
+    expect(addProduct,findsOneWidget);
+    await tester.tap(addProduct);
     await tester.pumpAndSettle();
     expect(find.text('Chưa có danh mục. Tạo danh mục mới để lưu sản phẩm.'),findsOneWidget);
     Finder input(String label)=>find.byWidgetPredicate((w)=>w is TextField&&w.decoration?.labelText==label);
@@ -73,15 +75,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(input('Tên danh mục'),findsOneWidget);
     await tester.enterText(input('Tên danh mục'),'Danh mục thử');
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton,'Lưu'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog),findsOneWidget);
-    expect(find.text('Danh mục thử'),findsOneWidget);
+    expect(tester.state<FormFieldState<String>>(find.byType(DropdownButtonFormField<String>)).value,'new-group');
     expect(tester.widget<TextField>(input('Tên sản phẩm')).controller!.text,'Sản phẩm thử');
     for(final entry in {'Mã SKU sản phẩm':'SKU-TEST','Đơn vị tính':'Chai','Giá mặc định (đ)':'12000'}.entries){
       await tester.ensureVisible(input(entry.key));
       await tester.enterText(input(entry.key),entry.value);
     }
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton,'Lưu sản phẩm'));
     await tester.pumpAndSettle();
     expect(api.saved?['groupId'],'new-group');

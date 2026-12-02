@@ -14,7 +14,7 @@ export async function notifyNewOrder(tx:Tx,orderId:string) {
   // No FCM network call may hold up checkout, or run before commit.
   for(const admin of admins) await tx.notification.create({data:{
     userId:admin.id,kind:"ORDER_NEW",title:"Đơn hàng mới",body:"Có đơn hàng mới cần xử lý.",
-    dedupeKey:"order-new:"+orderId,orderId
+    dedupeKey:"order-new:"+orderId,orderId,createdAt:new Date()
   }});
 }
 export async function notifyOrderChange(tx:Tx,userId:string,orderId:string,eventId:string,edited:boolean,status:string) {
@@ -22,7 +22,7 @@ export async function notifyOrderChange(tx:Tx,userId:string,orderId:string,event
   await tx.notification.create({data:{userId,orderId,kind:edited?"ORDER_EDIT":"ORDER_STATUS",
     title:edited?"Đơn hàng đã được chỉnh sửa":"Cập nhật đơn hàng",
     body:edited?"Vui lòng xem lại chi tiết đơn hàng.":labels[status]??"Đã cập nhật",
-    dedupeKey:"order-event:"+eventId}});
+    dedupeKey:"order-event:"+eventId,createdAt:new Date()}});
 }
 export function notificationRoutes(db:PrismaClient,neon:NeonAuth) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{

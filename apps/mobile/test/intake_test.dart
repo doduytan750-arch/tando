@@ -58,7 +58,11 @@ void main(){
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last,'Đã kiểm tra');
-    await tester.tap(find.widgetWithText(FilledButton,'Xác nhận'));
+    await tester.pumpAndSettle();
+    final submit=find.widgetWithText(FilledButton,'Xác nhận');
+    expect(tester.widget<FilledButton>(submit).onPressed,isNotNull);
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
     await tester.pumpAndSettle();
     expect(api.order['status'],'CONFIRMED');
     expect(find.widgetWithText(FilledButton,'Đang giao'),findsOneWidget);
