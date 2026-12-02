@@ -70,9 +70,11 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   keys(b,["query","filter","offset"]);
   const query=field(b,"query",100,0),skip=offset(b.offset);
   const filter=choice(b.filter,["ALL","STALE","NEVER"] as const);
+  const ready=await directSalesReady(tx);
   const where:Prisma.CustomerWhereInput={
     AND:[crmCustomer,...(query?[{OR:[{code:{contains:query}},{name:{contains:query}},{storeName:{contains:query}},
       {phone:{contains:query}},{user:{email:{contains:query.toLowerCase()}}},
+      ...(ready?[{activation:{email:{contains:query.toLowerCase()}}}]:[]),
       {addresses:{some:{OR:[{phone:{contains:query}},{recipient:{contains:query}},{address:{contains:query}}]}}}]}]:[])],
     ...(filter==="STALE"?{orders:{some:completed,none:{status:"COMPLETED",completedAt:{gte:staleBefore(now)}}}}:
       filter==="NEVER"?{orders:{none:completed}}:{})
@@ -80,7 +82,7 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   const data=await tx.customer.findMany({where,select:customerSelect,orderBy:[{name:"asc"},{id:"asc"}],skip,take:pageSize+1});
   const page=data.slice(0,pageSize);
   const stats=await customerStats(tx,page.map(c=>c.id),now);
-  const pending=await directSalesReady(tx)?await tx.customerActivation.findMany({where:{customerId:{in:page.map(c=>c.id)}},select:{customerId:true,email:true,expiresAt:true}}):[];
+  const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:page.map(c=>c.id)}},select:{customerId:true,email:true,expiresAt:true}}):[];
   return {customers:page.map(c=>({...customerInfo(c),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
     nextOffset:data.length>pageSize?skip+pageSize:null,staleBefore:staleBefore(now)};
 }

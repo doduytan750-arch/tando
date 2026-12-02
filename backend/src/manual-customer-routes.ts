@@ -73,11 +73,16 @@ export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
             }
           }
         }
-        if(data&&address!==null){
+        if(data&&b.address!==undefined){
           const old=await tx.customerAddress.findFirst({where:{customerId,isDefault:true},orderBy:{id:"asc"}});
-          const fields={label:"Địa chỉ chính",recipient:data.name,phone:data.phone??"",address,isDefault:true};
-          if(old)await tx.customerAddress.update({where:{id:old.id},data:fields});
-          else await tx.customerAddress.create({data:{customerId,...fields}});
+          if(address===null){if(old)await tx.customerAddress.delete({where:{id:old.id}});}
+          else{
+            const fields={label:"Địa chỉ chính",recipient:data.name,phone:data.phone??"",address,isDefault:true};
+            if(old){
+              if(old.address!==address)await tx.addressLocation.deleteMany({where:{addressId:old.id}});
+              await tx.customerAddress.update({where:{id:old.id},data:fields});
+            }else await tx.customerAddress.create({data:{customerId,...fields}});
+          }
         }
         const current=await profile(tx,customerId);
         await tx.customerChange.create({data:{id:operationId,customerId,actorId:actor.id,kind:action,requestHash:hash,

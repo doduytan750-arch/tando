@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {test} from "node:test";
+import {randomUUID} from "node:crypto";
+import {createDb} from "../src/db";
+import {readConfig} from "../src/config";
+import {createApi} from "../src/server";
+import {createAuthRoutes} from "../src/auth-routes";
+import {NeonAuth} from "../src/neon-auth";
+test("LOT 07A manual customers, admin orders and verified enrollment keep one history",async()=>{
+  const config=readConfig(process.env);assert.ok(config.url.startsWith("file:"));
+  const db=createDb(config),prefix="LOT07A";
+  const provider=new NeonAuth({baseUrl:"https://ep-example.neonauth.c-2.us-east-2.aws.neon.tech/neondb/auth",origin:"https://app.example.invalid"},async(_url,init)=>{
+    const name=new Headers(init?.headers).get("cookie")?.split("=")[1]?.split(".")[0];
+    if(!name||!["admin","invited","unverified","other"].includes(name))return Response.json(null);
+    const key=name==="unverified"?"invited":name;
+    return Response.json({user:{id:prefix+key,email:key+"@lot07a.example.invalid",name:key,emailVerified:name!=="unverified"},
+      session:{userId:prefix+key,expiresAt:new Date(Date.now()+60000).toISOString()}});
+  });
+  const server=createApi(async()=>{},createAuthRoutes(db,provider));
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+  const root="http://127.0.0.1:"+addr.port+"/api/v1/";
+  async function call(path:string,who:string,body?:object){
+    const response=await fetch(root+path,{method:body?"POST":"GET",headers:{"X-Tando-Client":"android",Authorization:"Bearer "+who+".signed",
+      ...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    return {status:response.status,data:await response.json()};
+  }
+  try{
+    const admin=await db.user.create({data:{authSubject:prefix+"admin",email:"admin@lot07a.example.invalid",role:"ADMIN"}});
+    const group=await db.productGroup.create({data:{name:prefix}});
+    const product=await db.product.create({data:{groupId:group.id,sku:prefix+"-P",name:"Fixture",unit:"Cai",priceVnd:5000n,
+      variants:{create:{sku:prefix+"-V",value1:"A",priceVnd:6000n}}},include:{variants:true}});
+    const create={operationId:randomUUID(),name:"LOT07A Fixture",storeName:"",phone:"",notes:"",address:""};
+    assert.equal((await call("admin/customers/create","other",create)).status,403);
+    const other=await db.user.findUniqueOrThrow({where:{authSubject:prefix+"other"},include:{customer:true}});
+    const result=await call("admin/customers/create","admin",create);assert.equal(result.status,200);
+    const customer=result.data.customer,id=customer.id;
+    assert.equal(customer.code,null);assert.equal(customer.userId,null);
+    assert.equal((await call("admin/customers/create","admin",create)).data.customer.id,id);
+    assert.equal(await db.customerChange.count({where:{customerId:id}}),1);
+    const edit=await call("admin/customers/"+id+"/edit","admin",{...create,operationId:randomUUID(),revision:customer.updatedAt,name:"LOT07A Renamed",address:"Synthetic"});
+    assert.equal(edit.status,200);assert.equal(edit.data.customer.name,"LOT07A Renamed");
+    const order={operationId:randomUUID(),customerId:id,addressId:null,recipient:"Fixture",phone:"",address:"",invoice:false,notes:"",
+      items:[{itemId:null,productId:product.id,variantId:product.variants[0]!.id,quantity:2,unitPriceVnd:7000}]};
+    assert.equal((await call("admin/orders/create","other",order)).status,403);
+    const direct=await call("admin/orders/create","admin",order);assert.equal(direct.status,200);
+    const o=direct.data.order;assert.equal(o.totalVnd,14000);assert.equal(o.source,"ADMIN");
+    assert.equal((await call("admin/orders/create","admin",order)).data.order.id,o.id);
+    assert.equal((await call("admin/orders/create","admin",{...order,notes:"changed"})).status,400);
+    assert.equal(await db.order.count({where:{customerId:id}}),1);
+    assert.equal(await db.notification.count({where:{orderId:o.id}}),0);
+    let rev=o.revision;
+    for(const status of ["CONFIRMED","DELIVERING","COMPLETED"]){
+      const changed=await call("admin/orders/"+o.id+"/status","admin",{operationId:randomUUID(),revision:rev,status,reason:"fixture"});
+      assert.equal(changed.status,200);rev=changed.data.order.revision;
+    }
+    assert.equal((await call("admin/customers/"+id,"admin")).data.customer.lifetimeVnd,"14000");
+    const reserved=await call("admin/customers/"+id+"/activation","admin",{operationId:randomUUID(),email:"invited@lot07a.example.invalid"});
+    assert.equal(reserved.status,200);
+    assert.equal((await call("admin/customers/"+id,"admin")).data.customer.accountState,"PENDING");
+    assert.equal((await call("me","unverified")).status,403);
+    assert.equal((await db.customer.findUniqueOrThrow({where:{id}})).code,null);
+    assert.equal((await call("me","invited")).status,200);
+    const linked=await db.customer.findUniqueOrThrow({where:{id}});
+    assert.ok(linked.code?.startsWith("KH-"));assert.ok(linked.userId);
+    assert.equal(await db.customerActivation.count({where:{customerId:id}}),0);
+    assert.equal((await call("me/profile","invited")).data.profile.id,id);
+    assert.equal((await call("me/orders/"+o.id,"invited")).data.order.totalVnd,14000);
+    assert.equal((await call("me/orders/"+o.id,"other")).status,404);
+    assert.equal((await call("me/profile","other")).data.profile.id,other.customer!.id);
+    assert.equal((await call("me","invited")).status,200);
+    assert.equal(await db.customerChange.count({where:{customerId:id,kind:"ACTIVATE"}}),1);
+    assert.equal((await call("admin/customers/"+id,"admin")).data.customer.lifetimeVnd,"14000");
+    assert.equal(await db.orderStatusHistory.count({where:{orderId:o.id,actorId:admin.id}}),4);
+    const newOrder=await call("admin/orders/create","admin",{...order,operationId:randomUUID()});assert.equal(newOrder.status,200);
+    assert.equal(await db.notification.count({where:{orderId:newOrder.data.order.id,userId:linked.userId!}}),1);
+    const second=await call("admin/customers/create","admin",{...create,operationId:randomUUID()});
+    assert.equal(second.status,200);
+    assert.equal((await call("admin/customers/"+second.data.customer.id+"/activation","admin",{operationId:randomUUID(),email:"invited@lot07a.example.invalid"})).status,409);
+  }finally{server.close();await once(server,"close");await db.$disconnect();}
+});
