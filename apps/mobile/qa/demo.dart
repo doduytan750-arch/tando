@@ -121,6 +121,18 @@ class OfflineApi implements AuthApi {
       return const AuthReply({'products': [], 'nextOffset': null});
     }
     _require(!_admin, 'forbidden', 403);
+    if (path == '/api/v1/me/home' && method == 'GET') {
+      return AuthReply({'revision': null, 'serverTime': DateTime.fromMillisecondsSinceEpoch(DateTime.now().millisecondsSinceEpoch, isUtc: true).toIso8601String(),
+        'refreshAfterSeconds': 15, 'nextChangeAt': null, 'blocks': [], 'heroSlideSeconds': 5,
+        'banners': [], 'promotions': [], 'featuredProducts': [], 'featuredCategories': [], 'popup': null});
+    }
+    if (path == '/api/v1/me/orders/search' && method == 'POST') {
+      return const AuthReply({'orders': [], 'nextOffset': null});
+    }
+    if (path == '/api/v1/me/orders/purchased-products' && method == 'POST') {
+      return const AuthReply({'products': [], 'nextOffset': null});
+    }
+    if (path == '/api/v1/me/contact' && method == 'GET') return const AuthReply({'phone': ''});
     if (path == '/api/v1/me/invoice') {
       if (method == 'PUT') {
         _invoice = Map<String, dynamic>.of(body ?? {});

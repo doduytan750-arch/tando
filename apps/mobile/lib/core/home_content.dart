@@ -256,9 +256,10 @@ class HomeAdminClient {
 
 /// Server projection contains only published, currently eligible content.
 class CustomerHomeSnapshot {
-  CustomerHomeSnapshot._(this.serverTime, this.refreshAfter, this.blocks,
+  CustomerHomeSnapshot._(this.serverTime, this.nextChangeAt, this.refreshAfter, this.blocks,
     this.slideSeconds, this.banners, this.promotions, this.products, this.categories, this.popup);
   final DateTime serverTime;
+  final DateTime? nextChangeAt;
   final Duration refreshAfter;
   final List<String> blocks;
   final int slideSeconds;
@@ -298,7 +299,10 @@ class CustomerHomeSnapshot {
     for (final item in [...banners, ...promotions, if (popup != null) popup]) {
       if (!activeAt(item, serverTime)) return _invalid('Lịch hiển thị không đồng nhất.');
     }
-    return CustomerHomeSnapshot._(serverTime,
+    final change = _utc(m['nextChangeAt']);
+    final nextChange = change == null ? null : DateTime.parse(change);
+    if (nextChange != null && !nextChange.isAfter(serverTime)) return _invalid('Lịch làm mới không hợp lệ.');
+    return CustomerHomeSnapshot._(serverTime, nextChange,
       Duration(seconds: _integer(m['refreshAfterSeconds'], 1, 300)), blocks,
       _integer(m['heroSlideSeconds'], 2, 60), banners, promotions, products, categories, popup);
   }

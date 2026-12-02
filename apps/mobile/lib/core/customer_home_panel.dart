@@ -151,6 +151,11 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
         _snapshot = snapshot;
         _stamp = sentAt;
         _nextFetch = _elapsed + snapshot.refreshAfter;
+        final boundary = snapshot.nextChangeAt;
+        if (boundary != null) {
+          final due = sentAt + boundary.difference(snapshot.serverTime);
+          if (due < _nextFetch) _nextFetch = due;
+        }
         _retry = const Duration(seconds: 15);
         _error = null;
         _syncPopup();
@@ -385,7 +390,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
   });
 
   Future<void> _promotion(HomeMap item) => _runAction(() async {
-    if (!_active([item]).isNotEmpty) return;
+    if (_active([item]).isEmpty) return;
     await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: Text(asText(item['title'])),
@@ -503,8 +508,10 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
   @override
   Widget build(BuildContext context) {
     final campaign = _visible ? _popup : null;
-    return Stack(fit: StackFit.expand, children: [
-      ExcludeSemantics(excluding: campaign != null, child: RefreshIndicator(
+    return PopScope(canPop: campaign == null, onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _popup != null) _dismiss();
+    }, child: Stack(fit: StackFit.expand, children: [
+      ExcludeSemantics(excluding: campaign != null, child: ExcludeFocus(excluding: campaign != null, child: RefreshIndicator(
         onRefresh: () => _refresh(manual: true),
         child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
           if (_loading && _snapshot == null) const LinearProgressIndicator(),
@@ -534,11 +541,12 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
           if (_personalError != null) Padding(padding: const EdgeInsets.all(8), child: Text(_personalError!)),
           Card(child: ListTile(leading: const Icon(Icons.support_agent_outlined),
             title: const Text('Liên hệ hỗ trợ'), subtitle: const Text('Gọi điện hoặc Zalo'),
-            trailing: ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError))),
+            trailing: ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError,
+              tooltip: 'Gọi điện hoặc Zalo'))),
         ]),
-      )),
+      ))),
       if (campaign != null) _overlay(campaign),
-    ]);
+    ]));
   }
 
   @override

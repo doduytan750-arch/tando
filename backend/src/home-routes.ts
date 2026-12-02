@@ -119,7 +119,21 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
     const popup=candidate?{...candidate,action:action(candidate.action),
       buttonLabel:action(candidate.action).type==="none"?"":candidate.buttonLabel}:null;
     const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:popup?1:0};
+    // A bounded schedule hint contains no unpublished content or other account data.
+    // The customer can refresh at a start/end/cooldown boundary before the usual TTL.
+    const scheduled=[
+      ...(enabledBlock(content,"hero")?content.banners:[]),
+      ...(enabledBlock(content,"promotions")?content.promotions:[]),
+      ...(enabledBlock(content,"popup")?content.popups:[]),
+    ].filter(item=>item.enabled);
+    const boundaries=scheduled.flatMap(item=>[item.startAt,item.endAt].flatMap(value=>value===null?[]:[Date.parse(value)]));
+    for(const item of candidates){
+      const at=dismissed.get(item.id);
+      if(at!==undefined)boundaries.push(at+item.cooldownSeconds*1000);
+    }
+    const next=Math.min(...boundaries.filter(at=>at>finalNow));
     return {revision:shared.revision,serverTime:new Date(finalNow).toISOString(),refreshAfterSeconds:TTL/1000,
+      nextChangeAt:Number.isFinite(next)?new Date(next).toISOString():null,
       blocks:content.blocks.filter(b=>b.enabled&&counts[b.kind]>0).map(b=>b.kind),
       heroSlideSeconds:content.heroSlideSeconds,banners,promotions,featuredProducts,featuredCategories,popup};
   }

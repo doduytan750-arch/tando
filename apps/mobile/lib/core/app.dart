@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'contact_panel.dart';
 import 'home_admin_panel.dart';
+import 'customer_home_panel.dart';
 import 'ui_feedback.dart';
 import 'account_panel.dart';
 import 'admin_order_panel.dart';
@@ -186,15 +187,9 @@ class _FoundationShellState extends State<_FoundationShell> {
                     ]),
                   ])
                 : LazyPageStack(index:cartOpen?5:selected,pages:[
-                    Center(child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        FilledButton.icon(onPressed:()=>setState(()=>selected=1),
-                          icon:const Icon(Icons.storefront_outlined),label:const Text('Xem sản phẩm')),
-                        OutlinedButton.icon(onPressed:()=>setState(()=>selected=2),
-                          icon:const Icon(Icons.flash_on_outlined),label:const Text('Mua nhanh')),
-                      ]),
-                    )),
+                    CustomerHomePanel(key:ObjectKey(widget.api),api:widget.api,token:widget.token,
+                      sessionError:widget.sessionError,openCatalog:()=>setState(()=>selected=1),
+                      openQuick:()=>setState(()=>selected=2),openOrders:openOrders,openOrder:openNotifiedOrder,openCart:openCart),
                     for(final quick in [false,true])
                       CatalogPanel(admin:false,quick:quick,api:widget.api,token:widget.token,
                         sessionError:widget.sessionError,onAdd:(items)async{

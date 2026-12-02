@@ -75,6 +75,15 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.equal((await call("orders/"+order.id+"/reorder","b","POST",{version:null})).status,404);
     assert.equal((await call("orders","b")).data.orders.length,0);
     assert.equal((await call("orders","a")).data.orders.length,1);
+    assert.deepEqual((await call("orders/search","a","POST",{offset:0,status:"DELIVERING"})).data.orders,[]);
+    await db.order.update({where:{id:order.id},data:{status:"DELIVERING"}});
+    const delivery=await call("orders/search","a","POST",{offset:0,status:"DELIVERING"});
+    assert.equal(delivery.status,200);
+    assert.deepEqual(delivery.data.orders.map((o:{id:string})=>o.id),[order.id]);
+    assert.deepEqual((await call("orders/search","b","POST",{offset:0,status:"DELIVERING"})).data.orders,[]);
+    assert.equal((await call("orders/search","a","POST",{offset:0,status:"COMPLETED"})).status,400);
+    assert.equal((await call("orders/search","a","POST",{offset:0})).data.orders.length,1);
+    await db.order.update({where:{id:order.id},data:{status:"NEW"}});
     await db.product.update({where:{id:plain.id},data:{priceVnd:250n,name:"Renamed"}});
     await db.productVariant.update({where:{id:v2.id},data:{active:false}});
     await call("invoice","a","PUT",{legalName:"Different",billingAddress:"Different"});
