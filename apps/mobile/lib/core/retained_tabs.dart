@@ -70,6 +70,8 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
   Duration? _loadedAt;
   Map<ReadDomain,int> _revisions = {};
   Map<ReadDomain,int> _startedRevisions = {};
+  Map<ReadDomain,int> _expiryRevisions = {};
+  Map<ReadDomain,int> _startedExpiryRevisions = {};
   Duration? _startedAt;
 
   bool get retainedVisible => _visible;
@@ -79,7 +81,8 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
     if (api is! SessionManager) return false;
     final at = _loadedAt;
     return at == null || api.readTime - at >= retainedTtl ||
-      retainedDomains.any((domain) => _revisions[domain] != api.readRevision(domain) || api.hasExpiredRead(domain));
+      retainedDomains.any((domain) => _revisions[domain] != api.readRevision(domain) ||
+        _expiryRevisions[domain] != api.readExpiryRevision(domain));
   }
 
   void retainedReadStarted() {
@@ -87,6 +90,7 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
     if (api is SessionManager) {
       _startedAt = api.readTime;
       _startedRevisions = {for (final d in retainedDomains) d: api.readRevision(d)};
+      _startedExpiryRevisions = {for (final d in retainedDomains) d: api.readExpiryRevision(d)};
     }
   }
 
@@ -101,6 +105,7 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
   void retainedReadSucceeded() {
     _loadedAt = _startedAt;
     _revisions = _startedRevisions;
+    _expiryRevisions = _startedExpiryRevisions;
   }
 
   void retainedFinished() {

@@ -73,6 +73,58 @@ class _RetainedProbeState extends State<_RetainedProbe> with RetainedReads<_Reta
 }
 
 void main(){
+  test('expired filter keys are pruned once without invalidating fresh keys', () async {
+    var clock = Duration.zero;
+    final api = _Transport(), session = _session(api, now: () => clock);
+    const path = '/api/v1/catalog/products/search';
+    Future<AuthReply> read(String query) => session.call(path, method: 'POST',
+      body: {'query': query}, token: session.handle);
+    await read('old');
+    final before = session.readExpiryRevision(ReadDomain.products);
+    clock = const Duration(minutes: 4);
+    await read('current');
+    clock = const Duration(minutes: 5);
+    final expired = session.readExpiryRevision(ReadDomain.products);
+    expect(expired, before + 1);
+    expect(session.readExpiryRevision(ReadDomain.products), expired);
+    await read('current');
+    expect(api.calls.length, 2);
+    expect(session.readExpiryRevision(ReadDomain.products), expired);
+    await read('old');
+    expect(api.calls.length, 3);
+    expect(session.readExpiryRevision(ReadDomain.products), expired);
+    expect(session.readRevision(ReadDomain.products), 0);
+    await session.close();
+  });
+
+  testWidgets('retained page notices expiry already pruned by another read', (tester) async {
+    var clock = Duration.zero;
+    final api = _Transport(), session = _session(api, now: () => clock);
+    const profile = '/api/v1/me/profile', addresses = '/api/v1/me/addresses';
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await session.call(profile, token: session.handle);
+    clock = const Duration(minutes: 4);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: _RetainedProbe(
+      session: session, path: profile))));
+    await tester.pumpAndSettle();
+    expect(api.calls, ['GET $profile']);
+    clock = const Duration(minutes: 5);
+    await session.call(addresses, token: session.handle);
+    expect(api.calls, ['GET $profile', 'GET $addresses']);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(api.calls, ['GET $profile', 'GET $addresses', 'GET $profile']);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(api.calls, ['GET $profile', 'GET $addresses', 'GET $profile']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await session.close();
+  });
+
+
   test('catalog saves invalidate report cache and notify retained reports', () async {
     final api = _Transport(), session = _session(api, now: () => Duration.zero);
     const path = '/api/v1/admin/reports/sales';
@@ -136,8 +188,11 @@ void main(){
     await tester.pumpAndSettle();
     expect(offsets, [0, 20]);
     expect(find.text('Page 20'), findsOneWidget);
-    // show() drives the same onRefresh callback as a pull gesture.
-    unawaited(tester.state<RefreshIndicatorState>(find.byType(RefreshIndicator)).show());
+    // Exercise the pull gesture's actual handler without depending on the
+    // RefreshIndicator entrance animation or the fake test clock.
+    final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+    await tester.pump();
+    await refresh;
     await tester.pumpAndSettle();
     expect(offsets, [0, 20, 20]);
     expect(find.text('Page 20'), findsOneWidget);

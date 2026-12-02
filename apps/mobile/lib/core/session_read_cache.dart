@@ -109,13 +109,25 @@ class _SessionReadCache {
       : clock = now ?? (() { final watch = Stopwatch()..start(); return () => watch.elapsed; })();
   final Duration Function() clock;
   final revisions = <ReadDomain, int>{};
+  final _expiryRevisions = <ReadDomain, int>{};
   final changes = StreamController<Set<ReadDomain>>.broadcast();
   final _entries = <String, _CachedRead>{};
   final _flights = <String, _ReadFlight>{};
   final _writes = <ReadDomain, Set<Completer<void>>>{};
   bool _cleared = false;
 
-  bool hasExpired(ReadDomain domain) => _entries.values.any((e) => e.domain == domain && clock() >= e.expires);
+  // Expire old filter/page keys once. A separate monotonic counter lets every
+  // retained page notice that expiry even if another page pruned the key first.
+  // Do not invalidate fresh entries or advance the mutation race fence.
+  int expiryRevision(ReadDomain domain) {
+    final now = clock();
+    final before = _entries.length;
+    _entries.removeWhere((_, entry) => entry.domain == domain && now >= entry.expires);
+    if (_entries.length != before) {
+      _expiryRevisions[domain] = (_expiryRevisions[domain] ?? 0) + 1;
+    }
+    return _expiryRevisions[domain] ?? 0;
+  }
 
   void invalidate(Set<ReadDomain> domains, {bool notify = true}) {
     for (final domain in domains) {
@@ -165,6 +177,7 @@ class _SessionReadCache {
         if (writes.isNotEmpty) continue;
       }
       final revision = revisions[domain] ?? 0;
+      expiryRevision(domain);
       final entry = _entries.remove(key);
       if (entry != null && clock() < entry.expires) {
         _entries[key] = entry;
