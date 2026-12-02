@@ -1,0 +1,351 @@
+import 'package:flutter/material.dart';
+import 'admin_order_panel.dart';
+import 'auth_api.dart';
+import 'catalog_panel.dart' show row, rows, itemId, asText;
+import 'ordering_panel.dart' show orderTime, orderStatus;
+
+String crmMoney(Object? value) {
+  // Totals may exceed JavaScript's safe integer range. Never round money.
+  if (value is! String || !RegExp(r'^[0-9]+$').hasMatch(value)) return '—';
+  final parts = <String>[];
+  for (var end = value.length; end > 0; end -= 3) {
+    parts.insert(0, value.substring(end < 3 ? 0 : end - 3, end));
+  }
+  return parts.join('.') + 'đ';
+}
+DateTime vietnamToday() {
+  final now = DateTime.now().toUtc().add(const Duration(hours: 7));
+  return DateTime(now.year, now.month, now.day);
+}
+String crmDate(DateTime date) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return date.year.toString().padLeft(4, '0') + '-' + two(date.month) + '-' + two(date.day);
+}
+String _last(Object? value) => value == null ? 'Chưa mua' : orderTime(value);
+String _customerName(Map<String,dynamic> c) {
+  final store = asText(c['storeName']);
+  return store.isEmpty ? asText(c['name']) : store + ' · ' + asText(c['name']);
+}
+Widget _error(String? error) => error == null ? const SizedBox.shrink() :
+  Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(error));
+void _session(Object error, ValueChanged<AuthFailure> handler) {
+  if (error is AuthFailure && error.invalidSession) handler(error);
+}
+
+class AdminCrmPanel extends StatefulWidget {
+  const AdminCrmPanel({super.key,required this.client,required this.sessionError,required this.openOrder});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final ValueChanged<String> openOrder;
+  @override
+  State<AdminCrmPanel> createState()=>_AdminCrmPanelState();
+}
+class _AdminCrmPanelState extends State<AdminCrmPanel> {
+  final query=TextEditingController();
+  String filter='ALL',appliedQuery='';
+  List<Map<String,dynamic>> customers=[];
+  int? next;
+  bool busy=false;
+  String? error;
+  @override
+  void initState(){super.initState();load();}
+  @override
+  void dispose(){query.dispose();super.dispose();}
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    final search=more?appliedQuery:query.text.trim();
+    setState((){busy=true;error=null;if(!more){customers=[];next=null;}});
+    try{
+      final result=await widget.client.call('customers/search',method:'POST',body:{
+        'query':search,'filter':filter,'offset':more?next:0});
+      final list=rows(result.data['customers']);
+      final nextOffset=result.data['nextOffset'] as int?;
+      if(mounted)setState((){
+        appliedQuery=search;customers=more?[...customers,...list]:list;next=nextOffset;
+      });
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> open(Map<String,dynamic> c)async{
+    final orderId=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_CustomerPage(
+      id:itemId(c),client:widget.client,sessionError:widget.sessionError)));
+    if(!mounted)return;
+    if(orderId!=null)widget.openOrder(orderId);
+    else await load();
+  }
+  @override
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
+      Text('Quản lý khách hàng',style:Theme.of(context).textTheme.titleLarge),
+      TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
+        decoration:InputDecoration(labelText:'Tên, mã KH, điện thoại, email, địa chỉ',counterText:'',
+          suffixIcon:IconButton(tooltip:'Tìm khách hàng',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
+      DropdownButtonFormField<String>(key:ValueKey(filter),initialValue:filter,decoration:const InputDecoration(labelText:'Tình trạng mua'),
+        items:const [
+          DropdownMenuItem(value:'ALL',child:Text('Tất cả')),
+          DropdownMenuItem(value:'STALE',child:Text('Lâu chưa mua (trên 30 ngày)')),
+          DropdownMenuItem(value:'NEVER',child:Text('Chưa từng mua')),
+        ],onChanged:busy?null:(v){if(v!=null){setState(()=>filter=v);load();}}),
+      if(busy)const LinearProgressIndicator(),
+      _error(error),
+      if(!busy&&error==null&&customers.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có khách hàng.')),
+      for(final c in customers)Card(child:ListTile(
+        title:Text(_customerName(c)),isThreeLine:true,
+        subtitle:Text(asText(c['code'])+' · '+asText(c['phone'])+'\nMua gần nhất: '+_last(c['lastPurchaseAt'])+
+          '\nTháng: '+crmMoney(c['monthVnd'])+' · Tích lũy: '+crmMoney(c['lifetimeVnd'])+
+          (c['active']==false?'\nTài khoản đã khóa':'')),
+        trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c))),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+    ],
+  ));
+}
+
+class _CustomerPage extends StatefulWidget{
+  const _CustomerPage({required this.id,required this.client,required this.sessionError});
+  final String id;
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_CustomerPage> createState()=>_CustomerPageState();
+}
+class _CustomerPageState extends State<_CustomerPage>{
+  Map<String,dynamic>? customer;
+  bool busy=false;
+  String? error;
+  @override
+  void initState(){super.initState();load();}
+  Future<void> load()async{
+    if(busy)return;
+    setState((){busy=true;error=null;customer=null;});
+    try{
+      final c=row((await widget.client.call('customers/'+widget.id)).data['customer']);
+      if(mounted)setState(()=>customer=c);
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context){
+    final c=customer;
+    return DefaultTabController(length:3,child:Scaffold(
+      appBar:AppBar(title:Text(c==null?'Hồ sơ khách hàng':_customerName(c)),
+        actions:[IconButton(tooltip:'Tải lại hồ sơ',onPressed:busy?null:load,icon:const Icon(Icons.refresh))],
+        bottom:c==null?null:const TabBar(tabs:[Tab(text:'Hồ sơ'),Tab(text:'Đơn hàng'),Tab(text:'SKU đã mua')])),
+      body:c==null?Column(children:[if(busy)const LinearProgressIndicator(),_error(error),
+        if(!busy)TextButton(onPressed:load,child:const Text('Thử lại'))]):
+      TabBarView(children:[
+        ListView(padding:const EdgeInsets.all(12),children:[
+          Text(_customerName(c),style:Theme.of(context).textTheme.titleLarge),
+          Text('Mã KH: '+asText(c['code'])),
+          Text('Điện thoại: '+asText(c['phone'])),
+          Text('Email: '+asText(c['email'])),
+          Text('Tài khoản: '+(c['active']==true?'Đang hoạt động':'Đã khóa')),
+          if(asText(c['notes']).isNotEmpty)Text('Ghi chú: '+asText(c['notes'])),
+          const Divider(),
+          Text('Mua gần nhất: '+_last(c['lastPurchaseAt'])),
+          Text('Đơn hoàn thành: '+asText(c['completedOrders'])),
+          Text('Doanh số tháng: '+crmMoney(c['monthVnd'])),
+          Text('Doanh số tích lũy: '+crmMoney(c['lifetimeVnd'])),
+          const Divider(),
+          Text('Địa chỉ giao hàng',style:Theme.of(context).textTheme.titleMedium),
+          if(rows(c['addresses']).isEmpty)const Text('Chưa có địa chỉ.'),
+          for(final a in rows(c['addresses']))Card(child:ListTile(
+            title:Text(asText(a['label'])+(a['isDefault']==true?' (mặc định)':'')),
+            subtitle:Text(asText(a['recipient'])+' · '+asText(a['phone'])+'\n'+asText(a['address'])))),
+          const Divider(),
+          Text('Thông tin xuất hóa đơn',style:Theme.of(context).textTheme.titleMedium),
+          if(c['invoice']==null)const Text('Chưa có thông tin.'),
+          if(c['invoice']!=null)...[
+            Text('Tên đơn vị: '+asText(row(c['invoice'])['legalName'])),
+            Text('Mã số thuế: '+asText(row(c['invoice'])['taxCode'])),
+            Text('Địa chỉ: '+asText(row(c['invoice'])['billingAddress'])),
+            Text('Email hóa đơn: '+asText(row(c['invoice'])['invoiceEmail'])),
+          ],
+        ]),
+        _CustomerHistory(id:widget.id,kind:'orders',client:widget.client,sessionError:widget.sessionError),
+        _CustomerHistory(id:widget.id,kind:'skus',client:widget.client,sessionError:widget.sessionError),
+      ]),
+    ));
+  }
+}
+class _CustomerHistory extends StatefulWidget{
+  const _CustomerHistory({required this.id,required this.kind,required this.client,required this.sessionError});
+  final String id,kind;
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_CustomerHistory> createState()=>_CustomerHistoryState();
+}
+class _CustomerHistoryState extends State<_CustomerHistory>{
+  List<Map<String,dynamic>> entries=[];
+  int? next;
+  bool busy=false;
+  String? error;
+  @override
+  void initState(){super.initState();load();}
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    setState((){busy=true;error=null;if(!more){entries=[];next=null;}});
+    try{
+      final result=await widget.client.call('customers/'+widget.id+'/'+widget.kind,method:'POST',body:{'offset':more?next:0});
+      final list=rows(result.data[widget.kind]);
+      final nextOffset=result.data['nextOffset'] as int?;
+      if(mounted)setState((){entries=more?[...entries,...list]:list;next=nextOffset;});
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
+      Text(widget.kind=='orders'?'Lịch sử tất cả trạng thái đơn':'SKU đã mua — chỉ đơn hoàn thành',
+        style:Theme.of(context).textTheme.titleMedium),
+      if(busy)const LinearProgressIndicator(),
+      _error(error),
+      if(!busy&&error==null&&entries.isEmpty)const Text('Chưa có dữ liệu.'),
+      for(final e in entries)
+        if(widget.kind=='orders')Card(child:ListTile(
+          title:Text(asText(e['code'])+' · '+orderStatus(e['status'])),
+          subtitle:Text('Đặt: '+orderTime(e['createdAt'])+
+            (e['completedAt']!=null?'\nHoàn thành: '+orderTime(e['completedAt']):'')),
+          trailing:const Icon(Icons.chevron_right),
+          onTap:()=>Navigator.of(context).pop(itemId(e))))
+        else Card(child:ListTile(
+          title:Text(asText(e['sku'])+' · '+asText(e['name'])),
+          subtitle:Text('Đã mua: '+asText(e['quantity'])+' '+asText(e['unit'])+'\n'+crmMoney(e['totalVnd'])))),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+    ],
+  ));
+}
+
+const _periods={'DAY':'Ngày','WEEK':'Tuần (thứ hai – chủ nhật)','MONTH':'Tháng','QUARTER':'Quý','YEAR':'Năm'};
+const _dimensions={'TIME':'Thời gian','CUSTOMER':'Khách hàng','PRODUCT':'Sản phẩm','SKU':'SKU / phân loại','GROUP':'Danh mục'};
+
+class SalesOverviewCard extends StatefulWidget {
+  const SalesOverviewCard({super.key,required this.client,required this.sessionError});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<SalesOverviewCard> createState()=>_SalesOverviewCardState();
+}
+class _SalesOverviewCardState extends State<SalesOverviewCard>{
+  Map<String,dynamic>? report;
+  bool busy=false;
+  String? error;
+  @override
+  void initState(){super.initState();load();}
+  Future<void> load()async{
+    if(busy)return;
+    setState((){busy=true;error=null;report=null;});
+    try{
+      final result=await widget.client.call('reports/sales',method:'POST',body:{
+        'period':'MONTH','date':crmDate(vietnamToday()),'dimension':'TIME','offset':0});
+      if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
+      if(mounted)setState(()=>report=result.data);
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> open()async{
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>AdminSalesPage(
+      client:widget.client,sessionError:widget.sessionError)));
+    if(mounted)await load();
+  }
+  @override
+  Widget build(BuildContext context)=>Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
+    crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[const Expanded(child:Text('Doanh số tháng này',style:TextStyle(fontWeight:FontWeight.bold))),
+        IconButton(tooltip:'Tải lại doanh số',onPressed:busy?null:load,icon:const Icon(Icons.refresh))]),
+      if(busy)const LinearProgressIndicator(),
+      _error(error),
+      if(report!=null)...[
+        Text(crmMoney(report!['totalVnd']),style:Theme.of(context).textTheme.headlineSmall),
+        Text(asText(report!['completedOrders'])+' đơn hoàn thành'),
+        if(report!['reconciled']!=true)const Text('Cảnh báo: số liệu chưa khớp.'),
+      ],
+      TextButton.icon(onPressed:open,icon:const Icon(Icons.bar_chart),label:const Text('Báo cáo doanh số')),
+    ],
+  )));
+}
+
+class AdminSalesPage extends StatefulWidget{
+  const AdminSalesPage({super.key,required this.client,required this.sessionError});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<AdminSalesPage> createState()=>_AdminSalesPageState();
+}
+class _AdminSalesPageState extends State<AdminSalesPage>{
+  String period='MONTH',dimension='TIME';
+  DateTime date=vietnamToday();
+  int offset=0;
+  bool busy=false;
+  String? error;
+  Map<String,dynamic>? report;
+  List<Map<String,dynamic>> entries=[];
+  @override
+  void initState(){super.initState();load();}
+  Future<void> load({int pageOffset=0})async{
+    if(busy)return;
+    setState((){busy=true;error=null;report=null;entries=[];offset=pageOffset;});
+    try{
+      final result=await widget.client.call('reports/sales',method:'POST',body:{
+        'period':period,'date':crmDate(date),'dimension':dimension,'offset':pageOffset});
+      final list=rows(result.data['rows']);
+      if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
+      if(mounted)setState((){report=result.data;entries=list;});
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> pickDate()async{
+    final chosen=await showDatePicker(context:context,initialDate:date,firstDate:DateTime(2000),lastDate:DateTime(2099,12,31),
+      helpText:'Chọn ngày thuộc kỳ báo cáo',cancelText:'Hủy',confirmText:'Chọn');
+    if(chosen!=null&&mounted){setState(()=>date=chosen);await load();}
+  }
+  @override
+  Widget build(BuildContext context){
+    final r=report;
+    return Scaffold(appBar:AppBar(title:const Text('Báo cáo doanh số')),body:RefreshIndicator(onRefresh:()=>load(),child:ListView(
+      padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
+        const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
+        DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
+          items:[for(final e in _periods.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
+          onChanged:busy?null:(v){if(v!=null){setState(()=>period=v);load();}}),
+        OutlinedButton.icon(onPressed:busy?null:pickDate,icon:const Icon(Icons.calendar_today),label:Text('Ngày tham chiếu: '+crmDate(date))),
+        DropdownButtonFormField<String>(key:ValueKey(dimension),initialValue:dimension,decoration:const InputDecoration(labelText:'Phân tích theo'),
+          items:[for(final e in _dimensions.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
+          onChanged:busy?null:(v){if(v!=null){setState(()=>dimension=v);load();}}),
+        if(busy)const LinearProgressIndicator(),
+        _error(error),
+        if(r!=null)...[
+          Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text('Từ '+orderTime(r['from'])+' đến trước '+orderTime(r['to'])),
+            Text(crmMoney(r['totalVnd']),style:Theme.of(context).textTheme.headlineSmall),
+            Text(asText(r['completedOrders'])+' đơn hoàn thành'),
+            Text('Tổng mặt hàng: '+crmMoney(r['lineTotalVnd'])),
+            Text('Tổng theo nhóm báo cáo: '+crmMoney(r['groupedTotalVnd'])),
+            Text(r['reconciled']==true?'Đối soát: Khớp':'CẢNH BÁO: Số liệu chưa khớp',
+              style:TextStyle(fontWeight:FontWeight.bold,color:r['reconciled']==true?null:Theme.of(context).colorScheme.error)),
+          ]))),
+          if(dimension=='GROUP'||dimension=='PRODUCT')const Text('Tên và danh mục theo catalog hiện tại; giá trị theo đơn đã lưu.'),
+          if(dimension=='SKU')const Text('SKU và phân loại theo mã SKU lúc đặt; không dùng giá hiện tại.'),
+          if(entries.isEmpty)const Text('Không có doanh số trong kỳ.'),
+          for(final e in entries)Card(child:ListTile(
+            title:Text(asText(e['label'])),
+            subtitle:Text(crmMoney(e['totalVnd'])+
+              (e['orders']!=null?' · '+asText(e['orders'])+' đơn':'')+
+              (dimension=='SKU'&&e['quantity']!=null?' · SL '+asText(e['quantity']):'')))),
+          Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+            TextButton(onPressed:offset==0?null:()=>load(pageOffset:offset-20),child:const Text('Trang trước')),
+            TextButton(onPressed:r['nextOffset'] is int?()=>load(pageOffset:r['nextOffset'] as int):null,child:const Text('Trang sau')),
+          ]),
+        ],
+        TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại báo cáo')),
+      ],
+    )));
+  }
+}
