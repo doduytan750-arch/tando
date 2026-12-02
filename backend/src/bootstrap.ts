@@ -11,8 +11,9 @@ export async function startApi(env: NodeJS.ProcessEnv) {
   const sender = createFcmSender(env.TANDO_FCM_SERVICE_ACCOUNT);
   if(env.NODE_ENV === "production" && !sender) throw new Error("Firebase service credential required");
   const db = createDb(config);
-  const stopPush = sender ? startPushWorker(db,sender) : () => {};
-  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig)) : undefined;
+  const push = sender ? startPushWorker(db,sender) : null;
+  const stopPush = () => push?.stop();
+  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig), () => push?.wake()) : undefined;
   // Verify schema exists without returning any row values to the caller.
   const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; }, routes);
   server.listen(config.port, "0.0.0.0", () => console.log("Tân Đô API listening"));

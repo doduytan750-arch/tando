@@ -46,10 +46,10 @@ function coordinates(body: Record<string, unknown>) {
   return {latitude, longitude};
 }
 
-export function createAuthRoutes(db: PrismaClient, neon: NeonAuth) {
+export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>void=()=>{}) {
   const catalog = catalogRoutes(db, neon);
-  const ordering = orderingRoutes(db, neon);
-  const adminOrders = adminOrderRoutes(db, neon);
+  const ordering = orderingRoutes(db, neon, wakePush);
+  const adminOrders = adminOrderRoutes(db, neon, wakePush);
   const notifications = notificationRoutes(db, neon);
   const crm = crmRoutes(db, neon);
   const manualCustomers = manualCustomerRoutes(db, neon);

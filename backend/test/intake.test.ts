@@ -18,7 +18,8 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
     return Response.json({user:{id:prefix+name,email:name+"@lot06.example.invalid",name,emailVerified:true},
       session:{userId:prefix+name,expiresAt:new Date(Date.now()+60000).toISOString()}});
   });
-  const server=createApi(async()=>{},createAuthRoutes(db,provider));
+  let wakes=0;
+  const server=createApi(async()=>{},createAuthRoutes(db,provider,()=>{wakes++;}));
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const addr=server.address();assert.ok(addr&&typeof addr!=="string");
   const root="http://127.0.0.1:"+addr.port+"/api/v1/";
@@ -108,6 +109,7 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
     assert.ok(notice.createdAt.getTime()>=registered.updatedAt.getTime(),"notification and registration must use the same timestamp precision");
     const attempts:PushMessage[]=[];
     await deliverPushBatch(db,async message=>{attempts.push(message);return message.token===adminToken?"retry":"accepted";});
+    assert.ok(wakes>0,"successful order mutations wake the durable worker");
     const adminDelivery=await db.pushDelivery.findUniqueOrThrow({where:{notificationId_deviceId:{notificationId:notice.id,deviceId:adminDevice}}});
     assert.equal(adminDelivery.state,"PENDING");assert.equal(adminDelivery.attempts,1);
     assert.ok(attempts.some(x=>x.notificationId===notice.id&&x.recipientId===admin.id&&x.channel==="ADMIN"));

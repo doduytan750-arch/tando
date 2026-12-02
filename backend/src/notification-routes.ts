@@ -12,10 +12,12 @@ export async function notifyNewOrder(tx:Tx,orderId:string) {
   const admins=await tx.user.findMany({where:{role:"ADMIN",active:true},select:{id:true}});
   // This durable inbox entry is committed in the same transaction as the order.
   // No FCM network call may hold up checkout, or run before commit.
-  for(const admin of admins) await tx.notification.create({data:{
+  if(!admins.length)return;
+  const createdAt=new Date();
+  await tx.notification.createMany({data:admins.map(admin=>({
     userId:admin.id,kind:"ORDER_NEW",title:"Đơn hàng mới",body:"Có đơn hàng mới cần xử lý.",
-    dedupeKey:"order-new:"+orderId,orderId,createdAt:new Date()
-  }});
+    dedupeKey:"order-new:"+orderId,orderId,createdAt
+  }))});
 }
 export async function notifyOrderChange(tx:Tx,userId:string,orderId:string,eventId:string,edited:boolean,status:string) {
   const labels:Record<string,string>={CONFIRMED:"Đã xác nhận",DELIVERING:"Đang giao hàng",COMPLETED:"Hoàn thành",CANCELLED:"Đã hủy"};
@@ -65,7 +67,9 @@ export function notificationRoutes(db:PrismaClient,neon:NeonAuth) {
         const deviceToken=field(b,"token",4096,16,false);
         if(!/^[A-Za-z0-9_:.~+-]+$/.test(deviceToken))throw new ApiError(400,"invalid_field");
         await db.$transaction(async tx=>{
-          const [old,other]=await Promise.all([tx.deviceToken.findUnique({where:{id}}),tx.deviceToken.findUnique({where:{token:deviceToken}})]);
+          const matches=await tx.deviceToken.findMany({where:{OR:[{id},{token:deviceToken}]},
+            select:{id:true,userId:true,token:true,active:true,channel:true}});
+          const old=matches.find(d=>d.id===id),other=matches.find(d=>d.token===deviceToken);
           if(other&&other.id!==id)throw new ApiError(400,"device_conflict");
           if(old?.userId===user.id&&old.token===deviceToken&&old.active&&old.channel===user.role)return;
           // An installation is a high-entropy UUID and FCM token held by the device.
