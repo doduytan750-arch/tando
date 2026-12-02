@@ -46,6 +46,19 @@ class TursoGateTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 turso_gate.authorize(modified, event)
 
+    def test_provider_recovery_is_exact_owner_only(self):
+        cmd = "/turso migrate-ordering " + SHA + " provider-recovery"
+        env, event = self.owner(cmd)
+        self.assertEqual(turso_gate.authorize(env, event)[0], "migrate-ordering-provider-recovery")
+        for body in [cmd + "\n", "/turso migrate-ordering " + HEAD + " provider-recovery",
+                     "/turso migrate-catalog " + SHA + " provider-recovery", "/turso initialize " + SHA + " provider-recovery"]:
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(body))
+        with self.assertRaises(RuntimeError):
+            turso_gate.authorize({**env, "GITHUB_ACTOR_ID": "1"}, event)
+        with self.assertRaises(RuntimeError):
+            turso_gate.authorize({**env, "GITHUB_RUN_ATTEMPT": "2"}, event)
+
     def test_reject_other_actor_and_rerun(self):
         e = copy.deepcopy(EVENT)
         e["comment"]["body"] = "/turso inspect " + SHA

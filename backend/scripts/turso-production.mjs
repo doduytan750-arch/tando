@@ -362,7 +362,7 @@ export async function rehearseOrderingRecovery(client, plan = reviewedPlan()) {
   console.log("LOT 05 empty business baseline and transactional rollback verified; no physical backup claimed.");
 }
 
-export async function migrateOrdering(client, plan = reviewedPlan(), {emptyRecovery = false} = {}) {
+export async function migrateOrdering(client, plan = reviewedPlan(), {emptyRecovery = false, providerRecovery = null} = {}) {
   if (emptyRecovery) await rehearseOrderingRecovery(client, plan);
   const extension = orderingPlan();
   const tx = await client.transaction("write");
@@ -374,6 +374,14 @@ export async function migrateOrdering(client, plan = reviewedPlan(), {emptyRecov
     if (!before.ordering) {
       // Recheck under the actual migration lock to close the rehearsal/write race.
       if (emptyRecovery) await requireEmptyOrderingBaseline(tx, plan);
+      if (providerRecovery) {
+        const age = Date.now() - providerRecovery.branchedAt;
+        if (!Number.isFinite(age) || age < -60000 || age > 300000)
+          throw new Refusal("Recovery branch is no longer a fresh pre-migration snapshot.");
+        const actual = await orderingBaselineCounts(tx, plan);
+        if (JSON.stringify(actual) !== JSON.stringify(providerRecovery.counts))
+          throw new Refusal("Production row counts changed after recovery snapshot; no migration applied.");
+      }
       await applyOrderingSchema(tx, extension);
     }
     await requireOrderingReadback(tx, plan);
@@ -562,6 +570,88 @@ export async function probeHttp(token, request = fetch, protocol = "v2") {
   } catch (error) { return safeDiagnostic(error); }
 }
 
+// Only aggregate counts are read; never return or log business row values.
+// The counts are an additional completeness/concurrency check, not a data hash.
+// The provider's parent identity and branch timestamp establish snapshot origin.
+async function orderingBaselineCounts(client, plan) {
+  const tables = [...plan.schema, ...catalogPlan().schema].filter(x => x.type === "table");
+  const result = await client.batch(tables.map(x => 'SELECT count(*) AS n FROM "' + x.name + '"'));
+  if (result.length !== tables.length || result.some(x =>
+      x.rows.length !== 1 || !/^\d+$/.test(String(x.rows[0].n))))
+    throw new Refusal("Recovery table-count verification failed.");
+  return result.map(x => String(x.rows[0].n));
+}
+
+export async function createOrderingRecovery(raw, runId, plan = reviewedPlan(), request = fetch, clientFactory = createClient) {
+  if (typeof runId !== "string" || !/^[1-9][0-9]{0,19}$/.test(runId))
+    throw new Refusal("Fresh GitHub production run ID required for recovery branch.");
+  const credential = credentialParts(raw).value;
+  const collection = "/v1/organizations/tando/databases";
+  const name = "tan-do-lot05-recovery-" + runId;
+  const path = collection + "/" + name;
+  async function call(endpoint, method = "GET", body) {
+    const response = await request(PLATFORM_URL + endpoint, {
+      method, redirect: "error", signal: AbortSignal.timeout(20000),
+      headers: {Authorization: "Bearer " + credential, Accept: "application/json",
+        ...(body ? {"Content-Type": "application/json"} : {})},
+      ...(body ? {body:JSON.stringify(body)} : {}),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Refusal("Turso recovery Platform API refused request (HTTP_" + response.status + "). A platform credential with database-create permission or independently verified recovery is required.");
+    }
+    try { return await response.json(); }
+    catch { throw new Refusal("Turso recovery Platform API returned an invalid response."); }
+  }
+  const source = (await call(DATABASE_PATH))?.database;
+  if (source?.Name !== "tan-do" || source.Hostname !== new URL(TARGET).hostname ||
+      typeof source.DbId !== "string" || !source.DbId ||
+      typeof source.group !== "string" || !/^[a-z0-9-]{1,64}$/.test(source.group) ||
+      source.block_reads === true || source.block_writes === true)
+    throw new Refusal("Recovery source does not match the fixed production database.");
+  const started = Date.now();
+  // One new provider-native snapshot in the existing group, never overwrite,
+  // delete, upload a dump or point production traffic to this branch.
+  console.log("Creating private Turso recovery branch: " + name);
+  const created = (await call(collection, "POST", {
+    name, group:source.group, seed:{type:"database",name:"tan-do"},
+  }))?.database;
+  const branch = (await call(path))?.database;
+  const host = branch?.Hostname;
+  const allowedHosts = [name + "-tando.turso.io", name + "-tando.aws-ap-southeast-1.turso.io"];
+  const branchedAt = Date.parse(branch?.parent?.branched_at);
+  if (created?.Name !== name || branch?.Name !== name || !branch.DbId ||
+      created.DbId !== branch.DbId || branch.DbId === source.DbId ||
+      created.Hostname !== host || !allowedHosts.includes(host) || branch.group !== source.group ||
+      branch.parent?.id !== source.DbId || branch.parent?.name !== "tan-do" ||
+      branch.block_reads === true || !Number.isFinite(branchedAt) ||
+      branchedAt < started - 60000 || branchedAt > Date.now() + 60000)
+    throw new Refusal("Recovery branch identity, parent or snapshot time could not be verified; production unchanged.");
+  const token = (await call(path + "/auth/tokens?expiration=1h&authorization=read-only", "POST"))?.jwt;
+  if (!databaseJwtShape(token) || token.length > 4096)
+    throw new Refusal("Recovery branch read-only token invalid.");
+  const backup = clientFactory({url:"https://" + host,authToken:token});
+  let counts;
+  try {
+    const state = await inspect(backup, plan);
+    const fk = await backup.execute("PRAGMA foreign_key_check");
+    if (state.state !== "INITIALIZED" || state.catalog !== true || state.ordering || fk.rows.length !== 0)
+      throw new Refusal("Recovery branch schema, receipts or foreign keys invalid; production unchanged.");
+    counts = await orderingBaselineCounts(backup, plan);
+  } finally { backup.close(); }
+  console.log("Verified Turso recovery branch: " + name + "; snapshot UTC " + new Date(branchedAt).toISOString());
+  return {name,branchedAt,counts};
+}
+
+export async function migrateOrderingWithProviderRecovery(client, raw, runId, plan = reviewedPlan(), request = fetch, clientFactory = createClient) {
+  const state = await inspect(client,plan);
+  if (state.state !== "INITIALIZED" || state.catalog !== true)
+    throw new Refusal("Provider recovery requires verified original catalog schema and receipts.");
+  if (state.ordering) return migrateOrdering(client,plan);
+  const recovery = await createOrderingRecovery(raw,runId,plan,request,clientFactory);
+  return migrateOrdering(client,plan,{providerRecovery:recovery});
+}
+
 export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   // A single owner command can finish first-time initialization or stop
   // cleanly on an already-initialized database; no repeated DDL on retry.
@@ -576,13 +666,14 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-ordering") return migrateOrdering(client, plan);
   if (mode === "migrate-ordering-empty-recovery") return migrateOrdering(client, plan, {emptyRecovery:true});
+  if (mode === "migrate-ordering-provider-recovery") return migrateOrderingWithProviderRecovery(client, process.env.TURSO_MIGRATION_TOKEN, process.env.GITHUB_RUN_ID, plan);
   if (mode === "inspect" || before.state === "INITIALIZED") return before;
   return initialize(client, plan);
 }
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);

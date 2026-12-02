@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { orderingPlan, migrateOrdering, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -378,6 +378,56 @@ test("empty ordering recovery rehearses and rolls back DDL, refuses business row
   assert.equal((await migrateOrdering(db,plan,{emptyRecovery:true})).ordering,true);
   assert.equal(Number((await db.execute('SELECT count(*) AS n FROM users')).rows[0].n),1);
 }));
+
+test("provider recovery requires a fresh parent-verified readable fork and matching source counts before DDL", async()=>local(async source=>local(async backup=>{
+  const plan=grantPlan();
+  for (const db of [source,backup]) {
+    await initialize(db,plan);
+    await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+    await migrateCatalog(db,plan);
+    await db.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g','Synthetic group',CURRENT_TIMESTAMP)");
+  }
+  const runId="123456", name="tan-do-lot05-recovery-"+runId;
+  const collection="https://api.turso.tech/v1/organizations/tando/databases";
+  const host=name+"-tando.aws-ap-southeast-1.turso.io";
+  const raw="turso_pat_"+ "x".repeat(20);
+  const created={Name:name,DbId:"backup-id",Hostname:host};
+  const calls=[];
+  const mock=(failure)=>async(url,opts)=>{
+    assert.equal(opts.headers.Authorization,"Bearer "+raw);
+    assert.equal(opts.redirect,"error");
+    calls.push([url,opts.method]);
+    if (url===collection+"/tan-do" && opts.method==="GET")
+      return Response.json({database:{Name:"tan-do",DbId:"source-id",Hostname:new URL(TARGET).hostname,group:"default"}});
+    if (url===collection && opts.method==="POST") {
+      assert.deepEqual(JSON.parse(opts.body),{name,group:"default",seed:{type:"database",name:"tan-do"}});
+      return failure==="permission"?new Response("denied",{status:403}):Response.json({database:created});
+    }
+    if (url===collection+"/"+name && opts.method==="GET")
+      return Response.json({database:{...created,group:"default",parent:{
+        id:failure==="parent"?"other":"source-id",name:"tan-do",branched_at:new Date().toISOString()}}});
+    if (url===collection+"/"+name+"/auth/tokens?expiration=1h&authorization=read-only" && opts.method==="POST")
+      return Response.json({jwt:"aaa.bbb.ccc"});
+    throw new Error("Unexpected mocked URL");
+  };
+  const factory=opts=>{
+    assert.deepEqual(opts,{url:"https://"+host,authToken:"aaa.bbb.ccc"});
+    return {execute:(...a)=>backup.execute(...a),batch:(...a)=>backup.batch(...a),close:()=>{}};
+  };
+  for (const failure of ["permission","parent"]) {
+    await assert.rejects(migrateOrderingWithProviderRecovery(source,raw,runId,plan,mock(failure),factory));
+    assert.equal((await inspect(source,plan)).ordering,undefined);
+  }
+  await source.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g2','New group',CURRENT_TIMESTAMP)");
+  await assert.rejects(migrateOrderingWithProviderRecovery(source,raw,runId,plan,mock(),factory),/row counts changed/);
+  assert.equal((await inspect(source,plan)).ordering,undefined);
+  await source.execute("DELETE FROM product_groups WHERE id='g2'");
+  assert.equal((await migrateOrderingWithProviderRecovery(source,raw,runId,plan,mock(),factory)).ordering,true);
+  assert.equal((await inspect(backup,plan)).ordering,undefined);
+  const n=calls.length;
+  assert.equal((await migrateOrderingWithProviderRecovery(source,raw,runId,plan,mock(),factory)).ordering,true);
+  assert.equal(calls.length,n);
+})));
 
 test("ordering migration requires catalog receipt, preserves existing data and rejects tampering", async()=>local(async db=>{
   const plan=grantPlan();

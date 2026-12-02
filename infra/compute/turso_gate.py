@@ -38,6 +38,11 @@ def authorize(env, event):
         mode = "migrate-ordering-empty-recovery"
         args = gate.event_authorization(env, event, command="/turso migrate-ordering",
                                         require_sha=True, suffix=" verify-empty-recovery")
+    elif body == "/turso migrate-ordering " + sha + " provider-recovery":
+        # Creates and verifies a fresh, private Turso recovery branch before any DDL.
+        mode = "migrate-ordering-provider-recovery"
+        args = gate.event_authorization(env, event, command="/turso migrate-ordering",
+                                        require_sha=True, suffix=" provider-recovery")
     else:
         raise RuntimeError("exact Turso command and current main SHA required")
     return mode, args
