@@ -208,7 +208,7 @@ class _CustomerHistoryState extends State<_CustomerHistory>{
       for(final e in entries)
         if(widget.kind=='orders')Card(child:ListTile(
           title:Text(asText(e['code'])+' · '+orderStatus(e['status'])),
-          subtitle:Text('Đặt: '+orderTime(e['createdAt'])+
+          subtitle:Text(crmMoney(e['totalVnd'])+' · Đặt: '+orderTime(e['createdAt'])+
             (e['completedAt']!=null?'\nHoàn thành: '+orderTime(e['completedAt']):'')),
           trailing:const Icon(Icons.chevron_right),
           onTap:()=>Navigator.of(context).pop(itemId(e))))

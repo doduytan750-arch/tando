@@ -153,7 +153,8 @@ async function report(tx:Tx,b:Record<string,unknown>){
       }
     }
   }else{
-    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot"],where:{order:where},_sum:{lineTotalVnd:true,quantity:true}});
+    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot","nameSnapshot"],where:{order:where},_sum:{lineTotalVnd:true,quantity:true},
+      orderBy:[{skuSnapshot:"asc"},{nameSnapshot:"asc"},{productId:"asc"}]});
     // Catalog classification is explicitly current; historical SKU and price
     // remain the order snapshots. Missing catalog rows are retained, not dropped.
     const ids=[...new Set(groups.flatMap(x=>x.productId?[x.productId]:[]))];
@@ -168,7 +169,7 @@ async function report(tx:Tx,b:Record<string,unknown>){
       const sku=x.skuSnapshot,amount=x._sum.lineTotalVnd??0n,quantity=x._sum.quantity??0;
       if(dimension==="GROUP")add(grouped,p?.group.id??"unknown",p?.group.name??"Không xác định danh mục",amount,quantity,null);
       else if(dimension==="PRODUCT")add(grouped,p?.id??"sku:"+sku,p?p.name+" · "+p.sku:"SKU "+sku+" (không xác định SP)",amount,quantity,null);
-      else add(grouped,sku,sku+(p?" · "+p.name+(sku===p.sku?" (thường)":" (phân loại)"):""),amount,quantity,null);
+      else add(grouped,sku,sku+" · "+x.nameSnapshot+(p&&sku!==p.sku?" (phân loại)":""),amount,quantity,null);
     }
   }
   const all=[...grouped.values()];
