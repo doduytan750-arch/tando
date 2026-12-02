@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'admin_order_panel.dart';
 import 'auth_api.dart';
+import 'manual_customer.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ordering_panel.dart' show orderTime, orderStatus;
 
@@ -76,10 +77,15 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
     if(orderId!=null){widget.openOrder(orderId);}
     else {await load();}
   }
+  Future<void> addCustomer()async{
+    final result=await editManualCustomer(context,widget.client,widget.sessionError);
+    if(mounted&&result!=null)await load();
+  }
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
     padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
       Text('Quản lý khách hàng',style:Theme.of(context).textTheme.titleLarge),
+      FilledButton.icon(onPressed:busy?null:addCustomer,icon:const Icon(Icons.person_add),label:const Text('Thêm khách hàng')),
       TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
         decoration:InputDecoration(labelText:'Tên, mã KH, điện thoại, email, địa chỉ',counterText:'',
           suffixIcon:IconButton(tooltip:'Tìm khách hàng',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
@@ -96,7 +102,7 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
         title:Text(_customerName(c)),isThreeLine:true,
         subtitle:Text('${asText(c['code'])} · ${asText(c['phone'])}\nMua gần nhất: ${_last(c['lastPurchaseAt'])}'
           '\nTháng: ${crmMoney(c['monthVnd'])} · Tích lũy: ${crmMoney(c['lifetimeVnd'])}'
-          '${c['active']==false?'\nTài khoản đã khóa':''}'),
+          '\n${customerAccountLabel(c)}'),
         trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c))),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
@@ -140,10 +146,21 @@ class _CustomerPageState extends State<_CustomerPage>{
       TabBarView(children:[
         ListView(padding:const EdgeInsets.all(12),children:[
           Text(_customerName(c),style:Theme.of(context).textTheme.titleLarge),
-          Text('Mã KH: ${asText(c['code'])}'),
+          if(c['code']!=null)Text('Mã KH: ${asText(c['code'])}'),
           Text('Điện thoại: ${asText(c['phone'])}'),
           Text('Email: ${asText(c['email'])}'),
-          Text('Tài khoản: ${c['active']==true?'Đang hoạt động':'Đã khóa'}'),
+          Text('Tài khoản: ${customerAccountLabel(c)}'),
+          if(c['activationEmail']!=null)Text('Email chờ xác minh: ${asText(c['activationEmail'])}'),
+          if(manualCustomer(c))Wrap(spacing:8,children:[
+            OutlinedButton.icon(onPressed:busy?null:()async{
+              final changed=await editManualCustomer(context,widget.client,widget.sessionError,initial:c);
+              if(mounted&&changed!=null)await load();
+            },icon:const Icon(Icons.edit),label:const Text('Sửa hồ sơ')),
+            FilledButton.icon(onPressed:busy?null:()async{
+              final changed=await activateManualCustomer(context,widget.client,widget.sessionError,c);
+              if(mounted&&changed==true)await load();
+            },icon:const Icon(Icons.person_add),label:Text(c['accountState']=='PENDING'?'Quản lý kích hoạt':'Tạo tài khoản')),
+          ]),
           if(asText(c['notes']).isNotEmpty)Text('Ghi chú: ${asText(c['notes'])}'),
           const Divider(),
           Text('Mua gần nhất: ${_last(c['lastPurchaseAt'])}'),

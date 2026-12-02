@@ -1,27 +1,12 @@
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'admin_client.dart';
+import 'manual_customer.dart';
+export 'admin_client.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
-
-String operationId() {
-  final random = Random.secure();
-  final bytes = List.generate(16, (_) => random.nextInt(256));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  final h = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  return '${h.substring(0,8)}-${h.substring(8,12)}-${h.substring(12,16)}-${h.substring(16,20)}-${h.substring(20)}';
-}
-
-class AdminOrderClient {
-  const AdminOrderClient(this.api,this.token);
-  final AuthApi api;
-  final String token;
-  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body}) =>
-    api.call('/api/v1/admin/$path',method:method,body:body,token:token);
-}
 
 const _statuses = ['NEW','CONFIRMED','DELIVERING','COMPLETED','CANCELLED'];
 List<String> nextOrderStatuses(Object? status) => switch(status) {

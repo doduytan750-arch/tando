@@ -7,13 +7,18 @@ class AuthFailure implements Exception {
   final String code;
   final int status;
 
-  bool get invalidSession => status == 401 || status == 403 || status == 409;
+  bool get invalidSession => status == 401 || status == 403 || code == 'account_conflict';
   String get message => switch (code) {
     'not_configured' => 'Chưa cấu hình máy chủ Tân Đô.',
     'email_not_verified' => 'Vui lòng xác thực email bằng mã OTP.',
     'unauthorized' || 'auth_rejected' => 'Thông tin không hợp lệ hoặc phiên đã hết hạn.',
     'wrong_role' || 'forbidden' => 'Tài khoản không có quyền sử dụng ứng dụng này.',
     'account_unavailable' || 'account_conflict' => 'Tài khoản không khả dụng. Liên hệ quản trị.',
+    'email_in_use' => 'Email đã thuộc tài khoản hoặc hồ sơ khác.',
+    'activation_expired' => 'Yêu cầu kích hoạt đã hết hạn. Liên hệ quản trị để mở lại.',
+    'customer_already_linked' => 'Khách đã có tài khoản. Tải lại hồ sơ.',
+    'customer_changed' || 'customer_conflict' => 'Hồ sơ đã thay đổi hoặc yêu cầu bị trùng. Tải lại dữ liệu.',
+    'direct_sales_not_ready' => 'Chưa sẵn sàng bán hàng trực tiếp. Vui lòng thử lại.',
     'try_later' => 'Thao tác quá nhiều. Hãy thử lại sau.',
     'invalid_field' || 'invalid_email' || 'invalid_otp' || 'invalid_coordinates' ||
       'invalid_sku' || 'invalid_group' || 'invalid_variants' || 'invalid_image' => 'Kiểm tra lại thông tin nhập.',
