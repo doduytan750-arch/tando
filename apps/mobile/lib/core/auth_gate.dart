@@ -374,11 +374,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                   try {
                     await widget.api.call('/api/v1/auth/resend-verification', method: 'POST',
                         body: {'email': _email.text.trim()});
-                    if (mounted) {
+                    if (context.mounted) {
                       tandoToast(context, 'Nếu tài khoản hợp lệ, mã xác thực đã được gửi.');
                     }
                   } catch (error) {
-                    if (mounted) {
+                    if (context.mounted) {
                       tandoToast(context, authMessage(error), error: true);
                     }
                   } finally {
