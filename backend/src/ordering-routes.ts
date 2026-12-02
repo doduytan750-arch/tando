@@ -160,6 +160,31 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
     throw error;
   }
 }
+// Purchased SKUs are grouped across completed orders only, scoped to the
+// authenticated customer. Re-add is an ordinary cart operation at today's price.
+async function purchasedProducts(db:PrismaClient,customerId:string,offset:number) {
+  return db.$transaction(async tx=>{
+    const page=await tx.orderItem.groupBy({by:["productId","skuSnapshot"],
+      where:{order:{customerId,status:"COMPLETED",completedAt:{not:null}}},
+      _sum:{quantity:true},_max:{nameSnapshot:true,unitSnapshot:true},
+      orderBy:[{skuSnapshot:"asc"},{productId:"asc"}],skip:offset,take:31});
+    const ids=[...new Set(page.flatMap(v=>v.productId?[v.productId]:[]))];
+    const products=await tx.product.findMany({where:{id:{in:ids}},include:{group:true,variants:true}});
+    return {products:page.slice(0,30).map(v=>{
+      const p=products.find(p=>p.id===v.productId);
+      const variants=p?.variants.filter(x=>x.sku===v.skuSnapshot)??[];
+      const variant=variants.length===1?variants[0]:undefined;
+      const exact=!!p&&(p.variants.length?!!variant:p.sku===v.skuSnapshot);
+      const price=variant?.priceVnd??p?.priceVnd;
+      const available=exact&&!!p?.active&&p.group.active&&
+        (p.variants.length===0||!!variant?.active)&&price!==undefined&&price>=0n&&price<=1_000_000_000_000n;
+      return {productId:v.productId,variantId:variant?.id??null,sku:v.skuSnapshot,
+        name:exact?p!.name:v._max.nameSnapshot,unit:exact?p!.unit:v._max.unitSnapshot,
+        variantName:variant?[variant.value1,variant.value2].filter(Boolean).join(" · "):"",
+        quantity:v._sum.quantity??0,available,priceVnd:available?Number(price):null};
+    }),nextOffset:page.length>30?offset+30:null};
+  });
+}
 export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
@@ -168,7 +193,8 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
     const checkoutRoute=route==="/api/v1/me/cart/checkout";
     const searchRoute=route==="/api/v1/me/orders/search";
     const listRoute=route==="/api/v1/me/orders";
-    if(!cartRoute&&!checkoutRoute&&!searchRoute&&!listRoute&&!detail) return false;
+    const purchasedRoute=route==="/api/v1/me/orders/purchased-products";
+    if(!cartRoute&&!checkoutRoute&&!searchRoute&&!listRoute&&!detail&&!purchasedRoute) return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
@@ -178,7 +204,7 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
     if(!customer) throw new ApiError(403,"account_unavailable");
     const customerId=customer.id;
     const method=req.method??"";
-    const allowed=cartRoute?["GET","PUT"]:checkoutRoute||searchRoute||detail?.[2]?["POST"]:["GET"];
+    const allowed=cartRoute?["GET","PUT"]:checkoutRoute||searchRoute||purchasedRoute||detail?.[2]?["POST"]:["GET"];
     if(!allowed.includes(method)){res.setHeader("Allow",allowed.join(", "));throw new ApiError(405,"method_not_allowed");}
     if(cartRoute){
       if(method==="GET") send(res,200,{cart:present(await readCart(db,customerId))});
@@ -195,6 +221,10 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth) {
     } else if(checkoutRoute){
       const order=await checkout(db,customerId,user.id,await json(req));
       send(res,200,{order:orderDetail(order)});
+    } else if(purchasedRoute){
+      const b=await json(req);keys(b,["offset"]);
+      if(typeof b.offset!=="number"||!Number.isSafeInteger(b.offset)||b.offset<0||b.offset>1000000) return bad();
+      send(res,200,await purchasedProducts(db,customerId,b.offset));
     } else if(searchRoute||listRoute){
       let offset=0;
       if(searchRoute){const b=await json(req);keys(b,["offset"]);
