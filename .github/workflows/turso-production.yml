@@ -59,6 +59,11 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering
+      - name: Verify deployed API supports intake before migration
+        if: needs.gate.outputs.mode == 'migrate-intake'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake
       - name: Recheck exact main and owner immediately before database operation
         id: recheck
         env:
@@ -71,7 +76,7 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery|migrate-intake) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify deployed API after initialization
         if: steps.recheck.outputs.mode == 'initialize' || steps.recheck.outputs.mode == 'initialize-empty'
@@ -83,6 +88,11 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog
+      - name: Verify deployed intake API after migration
+        if: steps.recheck.outputs.mode == 'migrate-intake'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake
       - name: Verify deployed ordering API after migration
         if: steps.recheck.outputs.mode == 'migrate-ordering' || steps.recheck.outputs.mode == 'migrate-ordering-empty-recovery' || steps.recheck.outputs.mode == 'migrate-ordering-provider-recovery'
         env:

@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Per-install, per-package encryption. No backup, no plaintext preferences. */
-internal class AuthSession(context: Context, private val channel: MethodChannel) {
+internal class AuthSession(private val context: Context, private val channel: MethodChannel) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "tando-auth-v1"))
     private val alias = "tando-auth-session-v1"
     private val aad = context.packageName.toByteArray(Charsets.UTF_8)
@@ -83,6 +83,7 @@ internal class AuthSession(context: Context, private val channel: MethodChannel)
     }
 
     private fun write(token: String) {
+        PushState.invalidate(context)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         cipher.updateAAD(aad)
@@ -101,9 +102,11 @@ internal class AuthSession(context: Context, private val channel: MethodChannel)
 
     private fun clear() {
         // Invalidate the encryption key first, even if deleting ciphertext fails.
-        val store = keyStore()
-        if (store.containsAlias(alias)) store.deleteEntry(alias)
-        file.delete()
-        check(!file.baseFile.exists())
+        try { PushState.invalidate(context) } finally {
+            val store = keyStore()
+            if (store.containsAlias(alias)) store.deleteEntry(alias)
+            file.delete()
+            check(!file.baseFile.exists())
+        }
     }
 }

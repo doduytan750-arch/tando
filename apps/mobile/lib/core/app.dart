@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'account_panel.dart';
+import 'admin_order_panel.dart';
+import 'notification_panel.dart';
 import 'auth_api.dart';
 import 'auth_gate.dart';
 import 'brand_logo.dart';
@@ -69,10 +71,16 @@ class _FoundationShell extends StatefulWidget {
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
   bool cartOpen = false;
+  String? targetOrderId;
+  int orderSerial = 0;
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
   void openCart() => setState(() => cartOpen = true);
   void openAccount() => setState(() { cartOpen = false; selected = 3; });
-  void openOrders() => setState(() { cartOpen = false; selected = 2; });
+  void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 2; targetOrderId = null; });
+  void openNotifiedOrder(String id) => setState(() {
+    cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 2;
+    targetOrderId = id; orderSerial++;
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -93,9 +101,6 @@ class _FoundationShellState extends State<_FoundationShell> {
           ];
     final accountIndex = admin ? 4 : 3;
     final productsIndex = admin ? 3 : 1;
-    void comingSoon(String message) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-    }
     return Scaffold(
       appBar: AppBar(
         leading: cartOpen ? IconButton(tooltip: 'Quay lại', icon: const Icon(Icons.arrow_back),
@@ -105,14 +110,14 @@ class _FoundationShellState extends State<_FoundationShell> {
         ),
         title: Text(cartOpen ? 'Giỏ hàng' : admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
         actions: [
+          NotificationBell(key: ValueKey(widget.account.id), api: widget.api, account: widget.account,
+            token: widget.token, sessionError: widget.sessionError, openOrder: openNotifiedOrder),
           if (admin) ...[
             if (widget.checkUpdate != null)
               IconButton(tooltip: 'Kiểm tra cập nhật', icon: const Icon(Icons.system_update_outlined),
                 onPressed: widget.checkUpdate),
             IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
           ] else ...[
-            IconButton(tooltip: 'Thông báo', icon: const Icon(Icons.notifications_none),
-              onPressed: () => comingSoon('Thông báo sẽ có ở phần tiếp nhận và xử lý đơn.')),
             IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
               onPressed: cartOpen ? null : openCart),
           ],
@@ -127,7 +132,12 @@ class _FoundationShellState extends State<_FoundationShell> {
                 ? CartPanel(client: ordering, sessionError: widget.sessionError,
                     openAccount: openAccount, openOrders: openOrders)
                 : !admin && selected == 2
-                ? OrdersPanel(client: ordering, sessionError: widget.sessionError, openCart: openCart)
+                ? OrdersPanel(key: ValueKey('customer:$orderSerial'), client: ordering, sessionError: widget.sessionError,
+                    openCart: openCart, initialOrderId: targetOrderId)
+                : admin && (selected == 0 || selected == 1)
+                ? AdminOrdersPanel(key: ValueKey('admin:$selected:$orderSerial'), client: AdminOrderClient(widget.api,widget.token),
+                    sessionError: widget.sessionError, overview: selected == 0, openOrders: openOrders,
+                    initialOrderId: selected == 1 ? targetOrderId : null)
                 : selected == accountIndex
                 ? (admin
                     ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -171,7 +181,7 @@ class _FoundationShellState extends State<_FoundationShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selected,
-        onDestinationSelected: (index) => setState(() { selected = index; cartOpen = false; }),
+        onDestinationSelected: (index) => setState(() { selected = index; cartOpen = false; targetOrderId = null; }),
         destinations: [
           for (final tab in tabs)
             NavigationDestination(icon: Icon(tab.$2), label: tab.$1),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'brand_logo.dart';
+import 'notification_panel.dart';
 
 typedef AuthenticatedBuilder = Widget Function(
   AuthAccount account, String token, AuthApi api, VoidCallback logout,
@@ -131,10 +132,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   }
 
   Future<void> _wipe() async {
+    final tokenForDeviceRevocation = _token;
     _account = null;
     _token = null;
     _mustClear = true;
+    final token = tokenForDeviceRevocation;
     await widget.store.clear();
+    if (token != null && widget.api is TandoAuthApi) await PushDevice.revoke(widget.api, token);
     _mustClear = false;
   }
 

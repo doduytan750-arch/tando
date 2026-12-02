@@ -1,0 +1,181 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'auth_api.dart';
+import 'catalog_panel.dart';
+import 'ordering_panel.dart';
+
+/// FCM tokens never enter logs or session storage. Native binding is accepted
+/// only if the encrypted login generation is still the one that requested it.
+class PushDevice {
+  static const _native=MethodChannel('vn.tando/push');
+  static Future<Map<String,dynamic>?> registration() async {
+    try { return await _native.invokeMapMethod<String,dynamic>('registration').timeout(const Duration(seconds:15)); }
+    catch (_) {return null;}
+  }
+  static Future<bool> bind(String generation,String userId) async {
+    try{return await _native.invokeMethod<bool>('bind',{'generation':generation,'userId':userId})==true;}
+    catch(_){return false;}
+  }
+  static Future<bool> permission() async {
+    try{return await _native.invokeMethod<bool>('permission')==true;}
+    catch(_){return false;}
+  }
+  static Future<void> revoke(AuthApi api,String session) async {
+    try {
+      final id=await _native.invokeMethod<String>('installationId');
+      if(id!=null) {
+        await api.call('/api/v1/me/devices/revoke',method:'POST',
+          body:{'installationId':id},token:session).timeout(const Duration(seconds:5));
+      }
+    }catch(_){/* native session clear already invalidated the local recipient */}
+  }
+}
+
+class NotificationBell extends StatefulWidget {
+  const NotificationBell({super.key,required this.api,required this.account,required this.token,
+    required this.sessionError,required this.openOrder});
+  final AuthApi api;
+  final AuthAccount account;
+  final String token;
+  final ValueChanged<AuthFailure> sessionError;
+  final ValueChanged<String> openOrder;
+  @override
+  State<NotificationBell> createState()=>_NotificationBellState();
+}
+class _NotificationBellState extends State<NotificationBell> with WidgetsBindingObserver {
+  int unread=0;
+  bool loading=false,registering=false;
+  String? registeredToken,registeredGeneration;
+  Timer? timer;
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})=>
+    widget.api.call('/api/v1/me/$path',method:method,body:body,token:widget.token);
+  @override
+  void initState(){
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)refresh();});
+    if(widget.api is TandoAuthApi) {
+      timer=Timer.periodic(const Duration(seconds:30),(_){
+        if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
+      });
+    }
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state){if(state==AppLifecycleState.resumed)refresh();}
+  @override
+  void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  Future<bool> register()async{
+    if(registering||widget.api is! TandoAuthApi)return false;
+    registering=true;
+    try{
+      final value=await PushDevice.registration();
+      if(!mounted||value==null)return false;
+      final id=value['installationId'],token=value['token'],generation=value['generation'];
+      if(id is! String||token is! String||generation is! String)return false;
+      if(registeredToken!=token||registeredGeneration!=generation){
+        await call('devices/register',method:'POST',body:{'installationId':id,'token':token});
+        if(!mounted||!await PushDevice.bind(generation,widget.account.id))return false;
+        registeredToken=token;registeredGeneration=generation;
+      }
+      return true;
+    }catch(e){
+      if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+      return false;
+    }finally{registering=false;}
+  }
+  Future<void> refresh()async{
+    if(loading||!mounted)return;
+    loading=true;
+    try{
+      final reply=await call('notifications');
+      if(mounted&&reply.data['unread'] is int)setState(()=>unread=reply.data['unread'] as int);
+    }catch(e){if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
+    finally{loading=false;}
+    if(mounted)await register();
+  }
+  Future<String> enablePush()async{
+    if(widget.api is! TandoAuthApi)return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
+    if(!await PushDevice.permission())return 'Chưa cấp quyền thông báo. Kiểm tra quyền trong Cài đặt Android.';
+    return await register()?'Đã đăng ký thiết bị nhận thông báo.':'Chưa đăng ký được Firebase. Thử lại hoặc kiểm tra cấu hình.';
+  }
+  Future<void> open()async{
+    final id=await showDialog<String>(context:context,builder:(_)=>_InboxDialog(
+      api:widget.api,token:widget.token,sessionError:widget.sessionError,enablePush:enablePush));
+    if(!mounted)return;
+    if(id!=null)widget.openOrder(id);
+    await refresh();
+  }
+  @override
+  Widget build(BuildContext context)=>IconButton(tooltip:'Thông báo',onPressed:open,
+    icon:Badge(isLabelVisible:unread>0,label:Text(unread>99?'99+':'$unread'),child:const Icon(Icons.notifications_none)));
+}
+
+class _InboxDialog extends StatefulWidget{
+  const _InboxDialog({required this.api,required this.token,required this.sessionError,required this.enablePush});
+  final AuthApi api;
+  final String token;
+  final ValueChanged<AuthFailure> sessionError;
+  final Future<String> Function() enablePush;
+  @override
+  State<_InboxDialog> createState()=>_InboxDialogState();
+}
+class _InboxDialogState extends State<_InboxDialog>{
+  List<Map<String,dynamic>> items=[];
+  int? next;
+  bool busy=false;
+  String? error,message;
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})=>
+    widget.api.call('/api/v1/me/$path',method:method,body:body,token:widget.token);
+  @override
+  void initState(){super.initState();load();}
+  void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await call('notifications/search',method:'POST',body:{'offset':more?next:0});
+      final data=rows(reply.data['notifications']);
+      if(mounted)setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;});
+    }catch(e){fail(e);}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> read(Map<String,dynamic>? item)async{
+    if(busy)return;
+    setState((){busy=true;error=null;});
+    try{
+      await call(item==null?'notifications/read-all':'notifications/read',method:'POST',
+        body:item==null?{}:{'id':itemId(item)});
+      if(!mounted)return;
+      final id=item?['orderId'];
+      if(id is String&&RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)){Navigator.pop(context,id);return;}
+    }catch(e){fail(e);return;}
+    finally{if(mounted)setState(()=>busy=false);}
+    if(mounted)await load();
+  }
+  Future<void> enable()async{
+    if(busy)return;
+    setState((){busy=true;message=null;});
+    final value=await widget.enablePush();
+    if(mounted)setState((){busy=false;message=value;});
+  }
+  @override
+  Widget build(BuildContext context)=>AlertDialog(title:const Text('Thông báo'),
+    content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Wrap(spacing:8,children:[
+        TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy')),
+        TextButton(onPressed:busy?null:()=>read(null),child:const Text('Đọc tất cả')),
+      ]),
+      if(message!=null)Text(message!),
+      if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
+      if(!busy&&error==null&&items.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Chưa có thông báo.')),
+      for(final item in items)ListTile(contentPadding:EdgeInsets.zero,
+        leading:Icon(item['readAt']==null?Icons.mark_email_unread_outlined:Icons.mark_email_read_outlined),
+        title:Text(asText(item['title']),style:TextStyle(fontWeight:item['readAt']==null?FontWeight.bold:FontWeight.normal)),
+        subtitle:Text('${item['body']}\n${orderTime(item['createdAt'])}'),onTap:busy?null:()=>read(item)),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+    ]))),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
+  );
+}

@@ -24,6 +24,7 @@ try {
       TURSO_AUTH_TOKEN: token,
       NEON_AUTH_BASE_URL: input.neonAuthUrl,
       TANDO_AUTH_ORIGIN: input.authOrigin,
+      TANDO_FCM_SERVICE_ACCOUNT: input.fcmServiceAccount.expose(),
     }),
   );
 } catch {

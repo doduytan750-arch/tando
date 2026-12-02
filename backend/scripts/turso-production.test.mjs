@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -377,6 +377,22 @@ test("empty ordering recovery rehearses and rolls back DDL, refuses business row
   assert.equal((await migrateOrdering(db,plan,{emptyRecovery:true})).ordering,true);
   assert.equal((await migrateOrdering(db,plan,{emptyRecovery:true})).ordering,true);
   assert.equal(Number((await db.execute('SELECT count(*) AS n FROM users')).rows[0].n),1);
+}));
+
+test("intake migration requires ordering receipts, preserves existing data and rejects altered receipts", async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan); await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan); await migrateCatalog(db,plan);
+  await assert.rejects(migrateIntake(db,plan),/verified LOT 05/);
+  await migrateOrdering(db,plan);
+  await db.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g','Synthetic group',CURRENT_TIMESTAMP)");
+  const before=await inspect(db,plan);
+  assert.equal(intakePlan().schema.length,4);
+  const after=await migrateIntake(db,plan);
+  assert.equal(after.objects,before.objects+4);assert.equal(after.intake,true);
+  assert.deepEqual(await migrateIntake(db,plan),after);
+  assert.equal(Number((await db.execute('SELECT count(*) AS n FROM product_groups')).rows[0].n),1);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202000000_intake'");
+  await assert.rejects(migrateIntake(db,plan));
 }));
 
 test("provider recovery requires a fresh parent-verified readable fork and matching source counts before DDL", async()=>local(async source=>local(async backup=>{

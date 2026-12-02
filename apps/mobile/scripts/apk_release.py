@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import sys
 import urllib.parse
 import urllib.request
 
@@ -242,6 +243,8 @@ def api_origin():
 def publish(ch,directory):
     api=api_origin()
     name,code=version()
+    if code >= 5:
+        subprocess.run([sys.executable, str(ROOT / "scripts/configure_firebase.py"), ch], cwd=ROOT, check=True)
     minimum=int(os.environ["MIN_SUPPORTED_VERSION_CODE"])
     notes=os.environ["RELEASE_NOTES"]
     require(0<minimum<=code and 0<len(notes)<=2000,"invalid release notes/min version")
@@ -252,6 +255,7 @@ def publish(ch,directory):
     env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
     env.pop("GH_TOKEN",None)
     env.pop("GITHUB_TOKEN",None)
+    env.pop("TANDO_FIREBASE_ANDROID_CONFIG",None)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
                     "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"

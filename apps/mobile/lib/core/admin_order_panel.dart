@@ -1,0 +1,414 @@
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'auth_api.dart';
+import 'catalog_panel.dart';
+import 'catalog_panel.dart' as catalog show itemId;
+import 'ordering_panel.dart';
+
+String operationId() {
+  final random = Random.secure();
+  final bytes = List.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  final h = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0,8)}-${h.substring(8,12)}-${h.substring(12,16)}-${h.substring(16,20)}-${h.substring(20)}';
+}
+
+class AdminOrderClient {
+  const AdminOrderClient(this.api,this.token);
+  final AuthApi api;
+  final String token;
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body}) =>
+    api.call('/api/v1/admin/$path',method:method,body:body,token:token);
+}
+
+const _statuses = ['NEW','CONFIRMED','DELIVERING','COMPLETED','CANCELLED'];
+List<String> nextOrderStatuses(Object? status) => switch(status) {
+  'NEW' => ['CONFIRMED','CANCELLED'],
+  'CONFIRMED' => ['DELIVERING','CANCELLED'],
+  'DELIVERING' => ['COMPLETED','CANCELLED'],
+  _ => [],
+};
+
+class AdminOrdersPanel extends StatefulWidget {
+  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.overview=false,this.openOrders});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final String? initialOrderId;
+  final bool overview;
+  final VoidCallback? openOrders;
+  @override
+  State<AdminOrdersPanel> createState()=>_AdminOrdersPanelState();
+}
+class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
+  final query=TextEditingController();
+  List<Map<String,dynamic>> orders=[];
+  String? status,error;
+  String appliedQuery='';
+  int? next;
+  int? newCount;
+  bool busy=false;
+  @override
+  void initState(){
+    super.initState();
+    if(widget.overview) status='NEW';
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if(!mounted)return;
+      await load();
+      if(mounted&&widget.initialOrderId!=null)await open(widget.initialOrderId!);
+    });
+  }
+  @override
+  void dispose(){query.dispose();super.dispose();}
+  void fail(Object e){
+    if(!mounted)return;
+    setState(()=>error=authMessage(e));
+    if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+  }
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    setState((){busy=true;error=null;});
+    try{
+      final filter=more?appliedQuery:query.text.trim();
+      final result=await widget.client.call('orders/search',method:'POST',body:{
+        'query':filter,'status':status,'offset':more?next:0,
+      });
+      final items=rows(result.data['orders']);
+      if(!mounted)return;
+      setState((){
+        appliedQuery=filter;orders=more?[...orders,...items]:items;
+        next=result.data['nextOffset'] as int?;newCount=result.data['newCount'] as int?;
+      });
+    }catch(e){fail(e);}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> open(String id)async{
+    if(busy)return;
+    setState((){busy=true;error=null;});
+    Map<String,dynamic>? detail;
+    try{detail=row((await widget.client.call('orders/$id')).data['order']);}
+    catch(e){fail(e);}
+    finally{if(mounted)setState(()=>busy=false);}
+    if(!mounted||detail==null)return;
+    final order=detail;
+    await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>_AdminOrderDialog(
+      initial:order,client:widget.client,sessionError:widget.sessionError));
+    if(mounted)await load();
+  }
+  @override
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+      Text(widget.overview?'Tổng quan đơn hàng':'Tiếp nhận đơn hàng',style:Theme.of(context).textTheme.titleLarge),
+      Card(child:ListTile(leading:const Icon(Icons.receipt_long),title:const Text('Đơn mới chờ xác nhận'),
+        trailing:Text(newCount?.toString()??'—',style:Theme.of(context).textTheme.headlineSmall),
+        onTap:widget.overview?widget.openOrders:busy?null:(){setState(()=>status='NEW');load();})),
+      if(!widget.overview)...[
+        TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
+          decoration:InputDecoration(labelText:'Tìm mã đơn, khách hàng, số điện thoại',counterText:'',
+            suffixIcon:IconButton(tooltip:'Tìm đơn',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
+        DropdownButtonFormField<String>(key:ValueKey(status),initialValue:status??'',decoration:const InputDecoration(labelText:'Trạng thái'),
+          items:[const DropdownMenuItem(value:'',child:Text('Tất cả')),for(final s in _statuses)DropdownMenuItem(value:s,child:Text(orderStatus(s)))],
+          onChanged:busy?null:(v){setState(()=>status=v==''?null:v);load();}),
+      ],
+      if(busy)const LinearProgressIndicator(),
+      if(error!=null)Text(error!),
+      if(!busy&&error==null&&orders.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có đơn hàng.')),
+      for(final order in orders)Card(child:ListTile(
+        title:Text(asText(order['recipient']),style:const TextStyle(fontWeight:FontWeight.w600)),
+        subtitle:Text('${orderStatus(order['status'])} · ${orderTime(order['createdAt'])}\n${asText(order['code'])}'),
+        trailing:Text(money(order['totalVnd'])),onTap:busy?null:()=>open(itemId(order)))),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+    ],
+  ));
+}
+
+class _AdminOrderDialog extends StatefulWidget{
+  const _AdminOrderDialog({required this.initial,required this.client,required this.sessionError});
+  final Map<String,dynamic> initial;
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_AdminOrderDialog> createState()=>_AdminOrderDialogState();
+}
+class _AdminOrderDialogState extends State<_AdminOrderDialog>{
+  late Map<String,dynamic> detail=widget.initial;
+  bool busy=false;
+  String? error,pendingAction;
+  Map<String,Object?>? pending;
+  String get id=>itemId(detail);
+  bool get locked=>busy||pending!=null;
+  void fail(Object e){
+    if(!mounted)return;
+    setState(()=>error=authMessage(e));
+    if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+  }
+  Future<void> refresh()async{
+    if(busy)return;
+    setState((){busy=true;error=null;});
+    try{
+      final fresh=row((await widget.client.call('orders/$id')).data['order']);
+      if(mounted)setState((){detail=fresh;pending=null;pendingAction=null;});
+    }catch(e){fail(e);}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> sendPending()async{
+    if(busy||pending==null||pendingAction==null)return;
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await widget.client.call('orders/$id/$pendingAction',method:'POST',body:pending);
+      if(mounted)setState((){detail={...detail,...row(reply.data['order'])};pending=null;pendingAction=null;});
+    }catch(e){
+      // Keep the identical idempotency key/body after an uncertain response.
+      if(e is AuthFailure&&e.status>=400&&e.status<500){pending=null;pendingAction=null;}
+      fail(e);
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> change(String action,Map<String,Object?> body)async{
+    if(locked)return;
+    setState((){
+      pendingAction=action;pending={'operationId':operationId(),'revision':detail['revision'],...body};
+    });
+    await sendPending();
+  }
+  Future<void> status(String value)async{
+    final reason=await showDialog<String>(context:context,barrierDismissible:false,builder:(_)=>_ReasonDialog(status:value));
+    if(mounted&&reason!=null)await change('status',{'status':value,'reason':reason});
+  }
+  Future<void> edit()async{
+    final result=await showDialog<Map<String,Object?>>(context:context,barrierDismissible:false,builder:(_)=>_OrderEditDialog(
+      items:rows(detail['items']),client:widget.client,sessionError:widget.sessionError));
+    if(mounted&&result!=null)await change('edit',result);
+  }
+  @override
+  Widget build(BuildContext context){
+    final bill=detail['invoice']==null?null:row(detail['invoice']);
+    final customer=detail['customer']==null?null:row(detail['customer']);
+    return PopScope(canPop:!busy,child:AlertDialog(
+      title:Text(asText(detail['code'])),
+      content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(orderStatus(detail['status']),style:Theme.of(context).textTheme.titleLarge),
+        Text('Ngày đặt: ${orderTime(detail['createdAt'])}'),
+        if(customer!=null)Text('Khách: ${asText(customer['name'])} · ${asText(customer['storeName'])}'),
+        Text('Người nhận: ${asText(detail['recipient'])} · ${asText(detail['phone'])}\n${asText(detail['address'])}'),
+        if(detail['latitude']!=null&&detail['longitude']!=null)Text('GPS: ${detail['latitude']}, ${detail['longitude']}'),
+        if(bill!=null)Text('Hóa đơn: ${[bill['legalName'],bill['taxCode'],bill['billingAddress'],bill['invoiceEmail']].whereType<String>().join(' · ')}'),
+        if(asText(detail['notes']).isNotEmpty)Text('Ghi chú: ${detail['notes']}'),
+        const Divider(),
+        for(final i in rows(detail['items']))ListTile(contentPadding:EdgeInsets.zero,title:Text(asText(i['name'])),
+          subtitle:Text('${i['sku']} · ${i['quantity']} ${i['unit']} × ${money(i['unitPriceVnd'])}'),trailing:Text(money(i['lineTotalVnd']))),
+        Text('Tổng: ${money(detail['totalVnd'])}',style:Theme.of(context).textTheme.titleLarge),
+        const Divider(),
+        Wrap(spacing:8,runSpacing:6,children:[
+          if(['NEW','CONFIRMED'].contains(detail['status']))OutlinedButton.icon(onPressed:locked?null:edit,
+            icon:const Icon(Icons.edit),label:const Text('Chỉnh sửa đơn')),
+          for(final s in nextOrderStatuses(detail['status']))
+            s=='CANCELLED'?OutlinedButton(onPressed:locked?null:()=>status(s),child:const Text('Hủy đơn')):
+              FilledButton(onPressed:locked?null:()=>status(s),child:Text(orderStatus(s))),
+          OutlinedButton(onPressed:busy?null:()=>showDialog<void>(context:context,builder:(_)=>_AuditDialog(
+            client:widget.client,id:id,sessionError:widget.sessionError)),child:const Text('Lịch sử chỉnh sửa')),
+        ]),
+        if(busy)const LinearProgressIndicator(),
+        if(error!=null)Text(error!),
+        if(pending!=null)...[
+          const Text('Chưa rõ máy chủ đã lưu hay chưa. Gửi lại cùng yêu cầu hoặc tải lại đơn để kiểm tra.'),
+          TextButton(onPressed:busy?null:sendPending,child:const Text('Thử lại yêu cầu')),
+        ],
+        TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại đơn')),
+      ]))),
+      actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Đóng'))],
+    ));
+  }
+}
+class _ReasonDialog extends StatefulWidget{
+  const _ReasonDialog({required this.status});
+  final String status;
+  @override
+  State<_ReasonDialog> createState()=>_ReasonDialogState();
+}
+class _ReasonDialogState extends State<_ReasonDialog>{
+  final reason=TextEditingController();
+  @override
+  void dispose(){reason.dispose();super.dispose();}
+  @override
+  Widget build(BuildContext context)=>AlertDialog(
+    title:Text(widget.status=='CANCELLED'?'Hủy đơn hàng':orderStatus(widget.status)),
+    content:TextField(controller:reason,maxLength:500,maxLines:3,onChanged:(_)=>setState((){}),
+      decoration:InputDecoration(labelText:widget.status=='CANCELLED'?'Lý do hủy (khách nhìn thấy)':'Ghi chú nội bộ (bắt buộc)')),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Quay lại')),
+      FilledButton(onPressed:reason.text.trim().isEmpty?null:()=>Navigator.pop(context,reason.text.trim()),child:const Text('Xác nhận'))],
+  );
+}
+class _LineDraft{
+  _LineDraft(this.itemId,this.productId,this.variantId,this.sku,this.name,this.unit,int quantity,int price)
+    :quantity=TextEditingController(text:'$quantity'),price=TextEditingController(text:'$price');
+  factory _LineDraft.existing(Map<String,dynamic> x)=>_LineDraft(catalog.itemId(x),x['productId'] as String?,x['variantId'] as String?,
+    asText(x['sku']),asText(x['name']),asText(x['unit']),x['quantity'] as int,x['unitPriceVnd'] as int);
+  final String? itemId,productId,variantId;
+  final String sku,name,unit;
+  final TextEditingController quantity,price;
+  int? get q=>int.tryParse(quantity.text.trim());
+  int? get p=>int.tryParse(price.text.trim());
+  bool get valid=>q!=null&&q!>=1&&q!<=999&&p!=null&&p!>=0&&p!<=1000000000000;
+  Map<String,Object?> data()=>{'itemId':itemId,'productId':productId,'variantId':variantId,'quantity':q,'unitPriceVnd':p};
+  void dispose(){quantity.dispose();price.dispose();}
+}
+class _OrderEditDialog extends StatefulWidget{
+  const _OrderEditDialog({required this.items,required this.client,required this.sessionError});
+  final List<Map<String,dynamic>> items;
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_OrderEditDialog> createState()=>_OrderEditDialogState();
+}
+class _OrderEditDialogState extends State<_OrderEditDialog>{
+  late final lines=widget.items.map(_LineDraft.existing).toList();
+  final reason=TextEditingController();
+  bool get valid=>lines.isNotEmpty&&lines.every((x)=>x.valid)&&reason.text.trim().isNotEmpty&&total<=9007199254740991;
+  int get total=>lines.fold(0,(sum,x)=>sum+(x.valid?x.q!*x.p!:0));
+  @override
+  void dispose(){reason.dispose();for(final x in lines){x.dispose();}super.dispose();}
+  Future<void> add()async{
+    final picked=await showDialog<_LineDraft>(context:context,builder:(_)=>_OrderProductPicker(client:widget.client,sessionError:widget.sessionError));
+    if(picked==null)return;
+    if(!mounted){picked.dispose();return;}
+    if(lines.any((x)=>x.productId==picked.productId&&x.variantId==picked.variantId)){
+      picked.dispose();ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Mặt hàng đã có trong đơn. Sửa số lượng tại dòng hiện có.')));return;
+    }
+    setState(()=>lines.add(picked));
+  }
+  @override
+  Widget build(BuildContext context)=>AlertDialog(title:const Text('Chỉnh sửa đơn hàng'),
+    content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      for(final x in lines)Card(key:ObjectKey(x),child:Padding(padding:const EdgeInsets.all(8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(children:[Expanded(child:Text('${x.name}\n${x.sku} · ${x.unit}')),
+          IconButton(tooltip:'Bỏ mặt hàng',onPressed:(){setState(()=>lines.remove(x));WidgetsBinding.instance.addPostFrameCallback((_)=>x.dispose());},icon:const Icon(Icons.delete_outline))]),
+        Row(children:[
+          Expanded(child:TextField(controller:x.quantity,keyboardType:TextInputType.number,onChanged:(_)=>setState((){}),
+            decoration:const InputDecoration(labelText:'Số lượng'))),
+          const SizedBox(width:8),
+          Expanded(child:TextField(controller:x.price,keyboardType:TextInputType.number,onChanged:(_)=>setState((){}),
+            decoration:const InputDecoration(labelText:'Đơn giá (đ)'))),
+        ]),
+        if(x.valid)Text('Thành tiền: ${money(x.q!*x.p!)}'),
+      ]))),
+      TextButton.icon(onPressed:lines.length>=40?null:add,icon:const Icon(Icons.add),label:const Text('Thêm mặt hàng')),
+      Text('Tổng mới: ${money(total)}',style:Theme.of(context).textTheme.titleLarge),
+      TextField(controller:reason,maxLength:500,maxLines:3,onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Lý do chỉnh sửa (bắt buộc)')),
+    ]))),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Hủy')),
+      FilledButton(onPressed:valid?()=>Navigator.pop(context,{'reason':reason.text.trim(),'items':lines.map((x)=>x.data()).toList()}):null,child:const Text('Lưu thay đổi'))],
+  );
+}
+class _OrderProductPicker extends StatefulWidget{
+  const _OrderProductPicker({required this.client,required this.sessionError});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_OrderProductPicker> createState()=>_OrderProductPickerState();
+}
+class _OrderProductPickerState extends State<_OrderProductPicker>{
+  final query=TextEditingController();
+  List<Map<String,dynamic>> products=[];
+  Map<String,dynamic>? detail;
+  int? next;
+  String applied='';
+  String? error;
+  bool busy=false;
+  @override
+  void initState(){super.initState();load();}
+  @override
+  void dispose(){query.dispose();super.dispose();}
+  void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    setState((){busy=true;error=null;detail=null;});
+    try{
+      final search=more?applied:query.text.trim();
+      final reply=await widget.client.call('catalog/products/search',method:'POST',body:{'query':search,'groupId':null,'offset':more?next:0});
+      final data=rows(reply.data['products']).where((x)=>x['active']==true).toList();
+      if(mounted)setState((){products=more?[...products,...data]:data;applied=search;next=reply.data['nextOffset'] as int?;});
+    }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
+  }
+  Future<void> open(Map<String,dynamic> p)async{
+    setState((){busy=true;error=null;});
+    try{
+      final result=row((await widget.client.call('catalog/products/${itemId(p)}')).data['product']);
+      if(mounted)setState(()=>detail=result);
+    }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
+  }
+  void select(Map<String,dynamic> p,Map<String,dynamic>? v){
+    Navigator.pop(context,_LineDraft(null,itemId(p),v==null?null:itemId(v),asText(v?['sku']??p['sku']),
+      v==null?asText(p['name']):'${p['name']} · ${[v['value1'],v['value2']].whereType<String>().where((x)=>x.isNotEmpty).join(' · ')}',
+      asText(p['unit']),1,(v?['priceVnd']??p['priceVnd']) as int));
+  }
+  @override
+  Widget build(BuildContext context){
+    final p=detail;
+    final variants=p==null? <Map<String,dynamic>>[]:rows(p['variants']??[]);
+    return AlertDialog(title:Text(p==null?'Chọn sản phẩm':asText(p['name'])),
+      content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        if(p==null)...[
+          TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm tên/SKU',counterText:'',
+            suffixIcon:IconButton(onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
+          for(final x in products)ListTile(title:Text(asText(x['name'])),subtitle:Text(asText(x['sku'])),onTap:busy?null:()=>open(x)),
+          if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+        ]else if(variants.isEmpty&&p['active']==true)
+          ListTile(title:Text(asText(p['name'])),trailing:Text(money(p['priceVnd'])),onTap:()=>select(p,null))
+        else for(final v in variants.where((x)=>x['active']==true&&p['active']==true))
+          ListTile(title:Text('${v['value1']} ${asText(v['value2'])}'),subtitle:Text(asText(v['sku'])),
+            trailing:Text(money(v['priceVnd']??p['priceVnd'])),onTap:()=>select(p,v)),
+        if(p!=null)TextButton(onPressed:busy?null:()=>setState(()=>detail=null),child:const Text('Chọn sản phẩm khác')),
+        if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
+    );
+  }
+}
+
+class _AuditDialog extends StatefulWidget{
+  const _AuditDialog({required this.client,required this.id,required this.sessionError});
+  final AdminOrderClient client;
+  final String id;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_AuditDialog> createState()=>_AuditDialogState();
+}
+class _AuditDialogState extends State<_AuditDialog>{
+  List<Map<String,dynamic>> events=[];
+  int? next;
+  String? error;
+  bool busy=false;
+  @override
+  void initState(){super.initState();load();}
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null))return;
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await widget.client.call('orders/${widget.id}/audit',method:'POST',body:{'offset':more?next:0});
+      final data=rows(reply.data['audit']);
+      if(mounted)setState((){events=more?[...events,...data]:data;next=reply.data['nextOffset'] as int?;});
+    }catch(e){if(mounted){setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  Widget snapshotView(String label,Object? raw){
+    final data=row(raw);
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('$label: ${orderStatus(data['status'])} · ${money(data['totalVnd'])}',style:const TextStyle(fontWeight:FontWeight.bold)),
+      for(final i in rows(data['items']))Text('${i['sku']} · ${i['name']} — ${i['quantity']} × ${money(i['unitPriceVnd'])}'),
+    ]);
+  }
+  @override
+  Widget build(BuildContext context)=>AlertDialog(title:const Text('Lịch sử chỉnh sửa'),
+    content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+      if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
+      if(!busy&&error==null&&events.isEmpty)const Text('Chưa có thao tác xử lý.'),
+      for(final e in events)ExpansionTile(title:Text(e['kind']=='EDIT'?'Chỉnh sửa mặt hàng':'Đổi trạng thái'),
+        subtitle:Text('${orderTime(e['createdAt'])} · ${e['actor']}\n${e['reason']}'),children:[
+          snapshotView('Trước',e['before']),const Divider(),snapshotView('Sau',e['after']),
+        ]),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+    ]))),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
+  );
+}

@@ -13,6 +13,7 @@ export default compute({
     neonAuthUrl: field(type("string")),
     authOrigin: field(type("string")),
     initialAdminGrant: secretString(),
+    fcmServiceAccount: secretString(),
   }),
   build: node({
     module: import.meta.url,
