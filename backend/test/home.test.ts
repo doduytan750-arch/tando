@@ -141,7 +141,7 @@ test("main auth router recognizes all homepage endpoints before touching storage
   const address=server.address();assert.ok(address&&typeof address!=="string");
   try{
     for(const path of ["/admin/settings/home","/admin/settings/home/publish","/admin/settings/home/unpublish","/me/home","/me/home/popup/dismiss"]){
-      const response=await fetch("http://127.0.0.1:"+address.port+"/api/v1"+path,{headers:{"X-Tando-Client":"android"}});
+      const response:Response=await fetch("http://127.0.0.1:"+address.port+"/api/v1"+path,{headers:{"X-Tando-Client":"android"}});
       assert.equal(response.status,401);assert.deepEqual(await response.json(),{error:"unauthorized"});
     }
   }finally{server.close();await once(server,"close");await db.$disconnect();}
