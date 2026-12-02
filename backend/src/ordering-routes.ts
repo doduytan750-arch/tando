@@ -87,7 +87,7 @@ const progressSize=30;
 const progressSort=[{createdAt:"desc" as const},{id:"desc" as const}];
 export const orderInclude={items:{orderBy:{id:"asc"}},checkout:true,history:{orderBy:progressSort,take:progressSize+1}} satisfies Prisma.OrderInclude;
 type FullOrder=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
-export type Snapshot={addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
+export type Snapshot={source?:"ADMIN";addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
 export function snapshot(order:FullOrder):Snapshot|null {
   return order.checkout?JSON.parse(order.checkout.snapshotJson) as Snapshot:null;
 }
@@ -104,7 +104,7 @@ export function orderDetail(o:FullOrder) {
   const s=snapshot(o);
   return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
     ...progressPage(o.history),
-    invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
+    source:s?.source??"CUSTOMER",invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,
       sku:i.skuSnapshot,name:i.nameSnapshot,unit:i.unitSnapshot,quantity:i.quantity,

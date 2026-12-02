@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrderStatus, Prisma, PrismaClient } from "@prisma/client";
-import { accountFor, requireRole } from "./accounts";
+import { accountFor, directSalesReady, requireRole } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
-import { field, json, keys } from "./request-fields";
-import { orderDetail, orderInclude, quote, snapshot, type Line } from "./ordering-routes";
+import { field, json, keys, optionalField } from "./request-fields";
+import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
@@ -128,7 +128,7 @@ async function mutate(db:PrismaClient,orderId:string,actorId:string,kind:"EDIT"|
     await tx.orderRevision.create({data:{id:operationId,orderId,actorId,requestHash:hash,kind,reason,
       beforeJson:JSON.stringify(before),afterJson:JSON.stringify(orderAudit(current)),createdAt:now}});
     const customer=await tx.customer.findUniqueOrThrow({where:{id:old.customerId},select:{userId:true}});
-    await notifyOrderChange(tx,customer.userId,orderId,operationId,kind==="EDIT",nextStatus);
+    if(customer.userId)await notifyOrderChange(tx,customer.userId,orderId,operationId,kind==="EDIT",nextStatus);
     return current;
   });}catch(e){
     const committed=await replay(db);
@@ -136,19 +136,72 @@ async function mutate(db:PrismaClient,orderId:string,actorId:string,kind:"EDIT"|
     throw e;
   }
 }
+async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,unknown>){
+  keys(b,["operationId","customerId","addressId","recipient","phone","address","invoice","notes","items"]);
+  const operationId=field(b,"operationId",36,36);
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(operationId))return bad();
+  const customerId=id(b.customerId),addressId=b.addressId===null?null:id(b.addressId);
+  const recipient=field(b,"recipient",120),phone=field(b,"phone",32,0),address=field(b,"address",500,0);
+  const notes=optionalField(b,"notes",1000)??null;
+  if(typeof b.invoice!=="boolean")return bad();
+  const wantsInvoice=b.invoice;
+  const items=drafts(b.items);
+  if(items.some(x=>x.itemId!==null||!x.productId))return bad();
+  const hash=createHash("sha256").update(JSON.stringify(["ADMIN",actorId,customerId,addressId,recipient,phone,address,wantsInvoice,notes,items])).digest("hex");
+  async function replay(tx:Tx){
+    const old=await tx.order.findUnique({where:{id:operationId},include:orderInclude});
+    if(!old)return null;
+    if(old.customerId!==customerId||old.checkout?.requestHash!==hash)return bad("order_conflict");
+    return old;
+  }
+  if(!await directSalesReady(db))throw new ApiError(503,"direct_sales_not_ready");
+  try{return await db.$transaction(async tx=>{
+    const existing=await replay(tx);if(existing)return existing;
+    const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true}});
+    if(!customer)throw new ApiError(404,"not_found");
+    const delivery=addressId?await tx.customerAddress.findFirst({where:{id:addressId,customerId},include:{location:true}}):null;
+    if(addressId&&!delivery)return bad("address_required");
+    const quoted=await quote(tx,items.map(x=>({productId:x.productId!,variantId:x.variantId,quantity:x.quantity})));
+    const lines=quoted.map((line,i)=>({...line,unitPriceVnd:items[i]!.unitPriceVnd}));
+    if(new Set(lines.map(x=>x.sku.toUpperCase())).size!==lines.length)return bad("duplicate_cart_item");
+    const amount=lines.reduce((sum,x)=>sum+BigInt(x.unitPriceVnd)*BigInt(x.quantity),0n);
+    if(amount>BigInt(Number.MAX_SAFE_INTEGER))return bad("cart_limit");
+    const bill=wantsInvoice?await tx.customerInvoice.findUnique({where:{customerId}}):null;
+    if(wantsInvoice&&(!bill?.legalName||!bill.billingAddress))return bad("invoice_required");
+    const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
+    const details:Snapshot={source:"ADMIN",addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
+      longitude:delivery?.location?.longitude??null,invoice,lines};
+    const order=await tx.order.create({data:{id:operationId,customerId,code:"DH-"+randomUUID(),idempotencyKey:operationId,
+      totalVnd:amount,recipient:delivery?.recipient??recipient,phone:delivery?.phone??phone,
+      addressSnapshot:delivery?.address??(address||"Nhận trực tiếp"),notes,
+      items:{create:lines.map(x=>({productId:x.productId,skuSnapshot:x.sku,nameSnapshot:x.variantName?x.name+" · "+x.variantName:x.name,
+        unitSnapshot:x.unit,quantity:x.quantity,unitPriceVnd:BigInt(x.unitPriceVnd),lineTotalVnd:BigInt(x.unitPriceVnd)*BigInt(x.quantity)}))},
+      checkout:{create:{requestHash:hash,snapshotJson:JSON.stringify(details)}},
+      history:{create:{actorId,toStatus:"NEW",note:"Admin tạo đơn trực tiếp"}}},include:orderInclude});
+    if(customer.userId)await tx.notification.create({data:{userId:customer.userId,kind:"ORDER_STATUS",title:"Đơn hàng mới",
+      body:"Nhân viên đã tạo đơn hàng cho bạn.",dedupeKey:"direct-order:"+order.id,orderId:order.id}});
+    return order;
+  },{timeout:15000});}catch(e){
+    const committed=await replay(db);if(committed)return committed;throw e;
+  }
+}
 export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
     const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit))?$/.exec(route);
+    const create=route==="/api/v1/admin/orders/create";
     const search=route==="/api/v1/admin/orders/search";
     const list=route==="/api/v1/admin/orders";
     if(!search&&!list&&!detail)return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
     const actor=await accountFor(db,await neon.identity(token));requireRole(actor,"ADMIN");
-    const method=search||detail?.[2]?"POST":"GET";
+    const method=create||search||detail?.[2]?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
-    if(search||list){
+    if(create){
+      const created=await createDirectOrder(db,actor.id,await json(req));
+      send(res,200,{order:orderDetail(created)});
+    }else if(search||list){
       let offset=0,query="",status:OrderStatus|null=null;
       if(search){
         const b=await json(req);keys(b,["offset","query","status"]);
