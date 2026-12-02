@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
-      - name: Require successful production intake rollout before publishing LOT 06
+      - name: Require exact-main production API and verified intake schema before publishing
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}

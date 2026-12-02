@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'account_panel.dart';
 import 'admin_order_panel.dart';
+import 'crm_panel.dart';
 import 'notification_panel.dart';
 import 'auth_api.dart';
 import 'auth_gate.dart';
@@ -137,7 +138,12 @@ class _FoundationShellState extends State<_FoundationShell> {
                 : admin && (selected == 0 || selected == 1)
                 ? AdminOrdersPanel(key: ValueKey('admin:$selected:$orderSerial'), client: AdminOrderClient(widget.api,widget.token),
                     sessionError: widget.sessionError, overview: selected == 0, openOrders: openOrders,
-                    initialOrderId: selected == 1 ? targetOrderId : null)
+                    initialOrderId: selected == 1 ? targetOrderId : null,
+                    overviewHeader: selected == 0 ? SalesOverviewCard(client: AdminOrderClient(widget.api,widget.token),
+                      sessionError: widget.sessionError) : null)
+                : admin && selected == 2
+                ? AdminCrmPanel(client: AdminOrderClient(widget.api,widget.token),
+                    sessionError: widget.sessionError, openOrder: openNotifiedOrder)
                 : selected == accountIndex
                 ? (admin
                     ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [

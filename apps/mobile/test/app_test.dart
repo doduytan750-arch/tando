@@ -59,6 +59,12 @@ class FakeApi implements AuthApi {
     if (path == '/api/v1/me/notifications' || path == '/api/v1/me/notifications/search') {
       return const AuthReply({'notifications': [], 'unread': 0, 'nextOffset': null});
     }
+    if (path == '/api/v1/admin/reports/sales') {
+      return const AuthReply({'totalVnd':'0','lineTotalVnd':'0','groupedTotalVnd':'0','reconciled':true,'completedOrders':0,'rows':[],'nextOffset':null,'from':'2026-12-01T00:00:00Z','to':'2027-01-01T00:00:00Z'});
+    }
+    if (path == '/api/v1/admin/customers/search') {
+      return const AuthReply({'customers': [], 'nextOffset': null});
+    }
     if (path == '/api/v1/admin/orders/search') {
       return const AuthReply({'orders': [], 'newCount': 0, 'nextOffset': null});
     }

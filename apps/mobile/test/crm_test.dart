@@ -1,0 +1,62 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tando/core/admin_order_panel.dart';
+import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/crm_panel.dart';
+
+class CrmFixture implements AuthApi {
+  final calls=<String>[];
+  Map<String,Object?>? reportBody;
+  final customer=<String,dynamic>{
+    'id':'buyer','code':'KH-QA','name':'Khách mẫu','storeName':'','phone':'000','email':'qa@example.invalid',
+    'lastPurchaseAt':null,'monthVnd':'10000','lifetimeVnd':'20000','completedOrders':2,
+    'active':true,'addresses':<Map<String,dynamic>>[],'invoice':null,
+  };
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    expect(token,'fixture.signed');
+    calls.add(path);
+    if(path.endsWith('/customers/search'))return AuthReply({'customers':[customer],'nextOffset':null});
+    if(path.endsWith('/customers/buyer'))return AuthReply({'customer':customer});
+    if(path.endsWith('/customers/buyer/orders'))return const AuthReply({'orders':[],'nextOffset':null});
+    if(path.endsWith('/customers/buyer/skus'))return const AuthReply({'skus':[],'nextOffset':null});
+    if(path.endsWith('/reports/sales')){
+      reportBody=body;
+      return const AuthReply({'totalVnd':'10000','lineTotalVnd':'9999','groupedTotalVnd':'9999',
+        'reconciled':false,'completedOrders':1,'rows':[],'nextOffset':null,
+        'from':'2026-12-01T17:00:00.000Z','to':'2026-12-02T17:00:00.000Z'});
+    }
+    throw const AuthFailure('not_found',404);
+  }
+}
+void main(){
+  test('report money formatting preserves large VND integers exactly',(){
+    expect(crmMoney('9007199254740993'),'9.007.199.254.740.993đ');
+    expect(crmMoney('0'),'0đ');
+    expect(crmMoney(null),'—');
+    expect(crmDate(DateTime(2026,12,2)),'2026-12-02');
+  });
+  testWidgets('CRM opens profile and SKU history', (tester)async{
+    final api=CrmFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminCrmPanel(
+      client:AdminOrderClient(api,'fixture.signed'),sessionError:(_)=>fail('session'),openOrder:(_)=>fail('order')))));
+    await tester.pumpAndSettle();
+    expect(find.text('Khách mẫu'),findsOneWidget);
+    await tester.tap(find.text('Khách mẫu'));await tester.pumpAndSettle();
+    expect(find.text('Email: qa@example.invalid'),findsOneWidget);
+    await tester.tap(find.text('SKU đã mua'));await tester.pumpAndSettle();
+    expect(api.calls,contains('/api/v1/admin/customers/buyer/skus'));
+  });
+  testWidgets('sales filters are sent to server and reconciliation failure is visible',(tester)async{
+    final api=CrmFixture();
+    await tester.pumpWidget(MaterialApp(home:AdminSalesPage(
+      client:AdminOrderClient(api,'fixture.signed'),sessionError:(_)=>fail('session'))));
+    await tester.pumpAndSettle();
+    expect(api.reportBody?['period'],'MONTH');
+    expect(find.text('CẢNH BÁO: Số liệu chưa khớp'),findsOneWidget);
+    await tester.tap(find.text('Tháng'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Ngày').last);await tester.pumpAndSettle();
+    expect(api.reportBody?['period'],'DAY');
+    expect(api.reportBody?['dimension'],'TIME');
+  });
+}

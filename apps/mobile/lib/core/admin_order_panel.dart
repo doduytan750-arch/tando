@@ -31,12 +31,13 @@ List<String> nextOrderStatuses(Object? status) => switch(status) {
 };
 
 class AdminOrdersPanel extends StatefulWidget {
-  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.overview=false,this.openOrders});
+  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.overview=false,this.openOrders,this.overviewHeader});
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   final String? initialOrderId;
   final bool overview;
   final VoidCallback? openOrders;
+  final Widget? overviewHeader;
   @override
   State<AdminOrdersPanel> createState()=>_AdminOrdersPanelState();
 }
@@ -98,6 +99,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+      if(widget.overviewHeader!=null)widget.overviewHeader!,
       Text(widget.overview?'Tổng quan đơn hàng':'Tiếp nhận đơn hàng',style:Theme.of(context).textTheme.titleLarge),
       Card(child:ListTile(leading:const Icon(Icons.receipt_long),title:const Text('Đơn mới chờ xác nhận'),
         trailing:Text(newCount?.toString()??'—',style:Theme.of(context).textTheme.headlineSmall),
