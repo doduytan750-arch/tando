@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
@@ -154,7 +155,7 @@ async function saveProduct(db:PrismaClient, productId:string|undefined, body:Rec
 // Preview and apply use the same canonical-code lookup across products and
 // variants. A bad or ambiguous row prevents the entire batch from writing.
 async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
-  keys(body,["mode","rows"]);
+  keys(body,["mode","rows","preview"]);
   if(body.mode!=="preview"&&body.mode!=="apply") throw new ApiError(400,"invalid_field");
   if(!Array.isArray(body.rows)||body.rows.length<1||body.rows.length>200)
     throw new ApiError(400,"invalid_field");
@@ -181,8 +182,10 @@ async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
       return {...entry,match,status:match?"OK":found.length?"AMBIGUOUS":"NOT_FOUND"};
     });
     const valid=result.every(v=>v.match!==undefined);
+    const preview=valid?createHash("sha256").update(JSON.stringify(result.map(v=>[v.sku,v.priceVnd,v.match!.kind,v.match!.id,String(v.match!.oldPrice)]))).digest("hex"):null;
     if(body.mode==="apply"){
       if(!valid) throw new ApiError(400,"price_import_invalid");
+      if(body.preview!==preview) throw new ApiError(400,"price_import_changed");
       // Only price fields change; historical order snapshots are untouched.
       for(const v of result){
         const m=v.match!;
@@ -190,7 +193,7 @@ async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
         else await tx.productVariant.update({where:{id:m.id},data:{priceVnd:BigInt(v.priceVnd)}});
       }
     }
-    return {valid,updated:body.mode==="apply"?result.length:0,rows:result.map(({match,...v})=>({
+    return {valid,preview,updated:body.mode==="apply"?result.length:0,rows:result.map(({match,...v})=>({
       ...v,name:match?.name??null,kind:match?.kind??null,oldPriceVnd:match?Number(match.oldPrice):null,
     }))};
   });
