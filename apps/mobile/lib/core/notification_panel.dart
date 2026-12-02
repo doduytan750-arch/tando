@@ -240,8 +240,8 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
         'notifications',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['notifications']);
       retainedReadCheck();
-      if(mounted)setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
-        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
+      if(mounted){setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
+        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});}
     }catch(e){fail(e);}
     finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }

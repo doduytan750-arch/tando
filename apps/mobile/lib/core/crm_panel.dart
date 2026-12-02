@@ -262,8 +262,8 @@ class _CustomerHistoryState extends State<_CustomerHistory> with RetainedReads<_
       final list=rows(result.data[widget.kind]);
       final nextOffset=result.data['nextOffset'] as int?;
       retainedReadCheck();
-      if(mounted)setState((){entries=more?[...entries,...list]:list;next=nextOffset;
-        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
+      if(mounted){setState((){entries=more?[...entries,...list]:list;next=nextOffset;
+        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});}
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
     }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}

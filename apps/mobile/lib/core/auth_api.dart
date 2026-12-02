@@ -446,7 +446,7 @@ class SessionManager implements AuthApi {
   Future<AuthReply> call(String path, {String method = 'GET',
       Map<String, Object?>? body, String? token}) async {
     final policy = _readPolicy(path, method, body);
-    final send = () => request(token, (used) =>
+    Future<AuthReply> send() => request(token, (used) =>
         transport.call(path, method: method, body: body, token: used));
     if (policy != null) {
       // A cache hit must not bypass the existing session barrier, including
