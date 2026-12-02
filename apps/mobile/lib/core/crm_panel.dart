@@ -4,6 +4,7 @@ import 'auth_api.dart';
 import 'manual_customer.dart';
 import 'retained_tabs.dart';
 import 'customer_actions.dart';
+import 'compact_ui.dart';
 import 'sales_filters.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ordering_panel.dart' show orderTime, orderStatus;
@@ -117,12 +118,20 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
       if(busy)const LinearProgressIndicator(),
       _error(error),
       if(!busy&&error==null&&customers.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có khách hàng.')),
-      for(final c in customers)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(
-        title:Text(_customerName(c)),isThreeLine:true,
-        subtitle:Text('${asText(c['code'])} · ${asText(c['phone'])}\nMua gần nhất: ${_last(c['lastPurchaseAt'])}'
-          '\nTháng: ${crmMoney(c['monthVnd'])} · Tích lũy: ${crmMoney(c['lifetimeVnd'])}'
-          '\n${customerAccountLabel(c)}'),
-        trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c)),
+      for(final c in customers)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        ListTile(
+          leading:const CircleAvatar(child:Icon(Icons.person_outline)),
+          title:Text(_customerName(c)),
+          subtitle:Text(customerAccountLabel(c),style:Theme.of(context).textTheme.bodySmall),
+          trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c)),
+        Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            CompactPair(first:SummaryField(label:'Mã khách',value:asText(c['code'])),
+              second:SummaryField(label:'Điện thoại',value:asText(c['phone']))),
+            SummaryField(label:'Mua gần nhất',value:_last(c['lastPurchaseAt'])),
+            CompactPair(first:SummaryField(label:'Doanh số tháng',value:crmMoney(c['monthVnd'])),
+              second:SummaryField(label:'Tích lũy',value:crmMoney(c['lifetimeVnd']))),
+          ])),
         CustomerContactActions(customer:c),
       ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),

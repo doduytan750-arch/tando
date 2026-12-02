@@ -4,6 +4,7 @@ import 'retained_tabs.dart';
 import 'catalog_images.dart';
 import 'price_import.dart';
 import 'ui_feedback.dart';
+import 'compact_ui.dart';
 
 typedef CatalogCall = Future<AuthReply> Function(String path, {String method, Map<String, Object?>? body});
 
@@ -234,7 +235,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             icon: const Icon(Icons.search))),
         onSubmitted: (_) => _load()),
       const SizedBox(height: 8),
-      DropdownButtonFormField<String>(
+      Row(children:[
+        Expanded(child:DropdownButtonFormField<String>(
         key: ValueKey(_group),
         initialValue: _group ?? '',
         isExpanded: true,
@@ -249,17 +251,17 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           setState(() { _group = value == '' ? null : value; _next = null; _products = []; _pages=1; });
           _load();
         },
-      ),
-      if (widget.quick) const Padding(padding: EdgeInsets.only(top: 6), child: Text('Chạm + để thêm 1 sản phẩm; hàng có phân loại sẽ cho chọn loại và số lượng.')),
-      if (widget.admin) Wrap(spacing: 6, children: [
-        TextButton.icon(onPressed: _busy ? null : () => _editGroup(null),
-          icon: const Icon(Icons.create_new_folder_outlined), label: const Text('Thêm danh mục')),
-        if (_group != null) TextButton(onPressed: _busy ? null : () =>
-          _editGroup(_groups.firstWhere((g) => itemId(g) == _group)), child: const Text('Sửa danh mục')),
-        FilledButton.icon(onPressed: _busy ? null : () => _editProduct(null),
-          icon: const Icon(Icons.add), label: const Text('Thêm sản phẩm')),
-        OutlinedButton.icon(onPressed: _busy ? null : _importPrices, icon: const Icon(Icons.upload_file), label: const Text('Nhập file giá')),
+      )),
+        if(widget.admin&&_group!=null)IconButton(tooltip:'Sửa danh mục',
+          onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
+          icon:const Icon(Icons.edit_outlined)),
       ]),
+      if (widget.quick) const Padding(padding: EdgeInsets.only(top: 6), child: Text('Chạm + để thêm 1 sản phẩm; hàng có phân loại sẽ cho chọn loại và số lượng.')),
+      if(widget.admin)Padding(padding:const EdgeInsets.only(top:6),child:CompactCatalogActions(
+        addProduct:_busy?null:()=>_editProduct(null),
+        addGroup:_busy?null:()=>_editGroup(null),
+        importPrices:_busy?null:_importPrices,
+      )),
     ])),
     if (_busy) const LinearProgressIndicator(),
     if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
@@ -330,14 +332,16 @@ class _GroupEditorState extends State<_GroupEditor> {
     contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
     title: Text(widget.group == null ? 'Thêm danh mục' : 'Sửa danh mục'),
-    content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-      TextField(controller: _name, enabled: !_busy, maxLength: 120, decoration: const InputDecoration(labelText: 'Tên danh mục')),
-      TextField(controller: _sort, enabled: !_busy, keyboardType: TextInputType.number,
-        decoration: const InputDecoration(labelText: 'Thứ tự hiển thị')),
+    content: SizedBox(width:420,child:SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      CompactPair(firstFlex:2,secondFlex:1,
+        first:TextField(controller:_name,enabled:!_busy,maxLength:120,
+          decoration:const InputDecoration(labelText:'Tên danh mục',counterText:'')),
+        second:TextField(controller:_sort,enabled:!_busy,keyboardType:TextInputType.number,
+          decoration:const InputDecoration(labelText:'Thứ tự'))),
       SwitchListTile(title: const Text('Đang kinh doanh'), value: _active,
         onChanged: _busy ? null : (v) => setState(() => _active = v)),
       if (_busy) const LinearProgressIndicator(),
-    ])),
+    ]))),
     actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Hủy')),
       FilledButton(onPressed: _busy ? null : _save, child: const Text('Lưu'))],
   ));
@@ -512,25 +516,27 @@ class _ProductEditorState extends State<_ProductEditor> {
         const SizedBox(height: 8),
         _input(_sku, 'Mã sản phẩm', 64, fixed: widget.product != null),
         _input(_name, 'Tên sản phẩm', 160),
-        _input(_unit, 'Đơn vị tính', 40),
-        _input(_price, 'Giá mặc định (đ)', 13, numeric: true),
+        CompactPair(first:_input(_unit, 'Đơn vị tính', 40),
+          second:_input(_price, 'Giá mặc định (đ)', 13, numeric: true)),
         _input(_desc, 'Mô tả', 1000),
         _photo(_imageKey, (key) => _imageKey = key, () => _imageKey = null),
         SwitchListTile(title: const Text('Đang kinh doanh'), value: _active,
           onChanged: _locked ? null : (v) => setState(() => _active = v)),
         const Divider(),
-        const Text('Phân loại là từng lựa chọn bán của một sản phẩm. Mỗi loại có mã riêng (SKU). Ví dụ Siro: mã SP SIRO; loại Dâu: SIRO-DAU; loại Đào: SIRO-DAO. Giá riêng để trống dùng giá chung.'),
+        Text('Phân loại sản phẩm',style:Theme.of(context).textTheme.titleSmall),
+        const Text('Mỗi loại có mã SKU riêng. Giá riêng để trống dùng giá chung.'),
+        const SizedBox(height:8),
         if (_variants.isNotEmpty) ...[
-          _input(_first, 'Thuộc tính 1 (VD: Hương vị)', 40, fixed: _fixedOptions),
-          _input(_second, 'Thuộc tính 2 (VD: Dung tích, không bắt buộc)', 40, fixed: _fixedOptions,
-            change: (_) => setState(() {})),
+          CompactPair(first:_input(_first,'Thuộc tính 1',40,fixed:_fixedOptions),
+            second:_input(_second,'Thuộc tính 2',40,fixed:_fixedOptions,change:(_)=>setState(() {}))),
         ],
         for (final v in _variants) Card(key: ObjectKey(v), child: Padding(padding: const EdgeInsets.all(8),
           child: Column(children: [
-            _input(v.sku, 'Mã phân loại', 64, fixed: v.id != null),
-            _input(v.first, 'Lựa chọn thuộc tính 1 (VD: Dâu)', 60, fixed: v.id != null),
-            if (_two) _input(v.second, 'Lựa chọn thuộc tính 2 (VD: 1 lít)', 60, fixed: v.id != null),
-            _input(v.price, 'Giá loại này (đ) – trống dùng giá chung', 13, numeric: true),
+            CompactPair(first:_input(v.sku,'Mã phân loại',64,fixed:v.id!=null),
+              second:_input(v.price,'Giá riêng (đ)',13,numeric:true)),
+            if(_two)CompactPair(first:_input(v.first,'Lựa chọn 1',60,fixed:v.id!=null),
+              second:_input(v.second,'Lựa chọn 2',60,fixed:v.id!=null))
+            else _input(v.first,'Lựa chọn 1',60,fixed:v.id!=null),
             _photo(v.imageKey, (key) => v.imageKey = key, () => v.imageKey = null),
             SwitchListTile(title: const Text('Đang bán'), value: v.active,
               onChanged: _locked ? null : (value) => setState(() => v.active = value)),
