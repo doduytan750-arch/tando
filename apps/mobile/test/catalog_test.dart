@@ -79,14 +79,23 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton,'Lưu'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog),findsOneWidget);
-    expect(tester.state<FormFieldState<String>>(find.byType(DropdownButtonFormField<String>)).value,'new-group');
+    final productGroup = find.descendant(of: find.byType(AlertDialog),
+      matching: find.byType(DropdownButtonFormField<String>));
+    expect(productGroup, findsOneWidget);
+    expect(tester.state<FormFieldState<String>>(productGroup).value, 'new-group');
     expect(tester.widget<TextField>(input('Tên sản phẩm')).controller!.text,'Sản phẩm thử');
     for(final entry in {'Mã SKU sản phẩm':'SKU-TEST','Đơn vị tính':'Chai','Giá mặc định (đ)':'12000'}.entries){
       await tester.ensureVisible(input(entry.key));
       await tester.enterText(input(entry.key),entry.value);
+      await tester.pumpAndSettle();
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton,'Lưu sản phẩm'));
+    final saveProduct = find.descendant(of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Lưu sản phẩm'));
+    expect(saveProduct, findsOneWidget);
+    await tester.ensureVisible(saveProduct);
+    await tester.tap(saveProduct);
     await tester.pumpAndSettle();
     expect(api.saved?['groupId'],'new-group');
     expect(api.saved?['name'],'Sản phẩm thử');
