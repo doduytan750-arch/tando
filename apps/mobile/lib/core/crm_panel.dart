@@ -404,13 +404,14 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
 }
 
 class AdminOrdersTabs extends StatelessWidget{
-  const AdminOrdersTabs({super.key,required this.client,required this.sessionError,this.initialOrderId});
+  const AdminOrdersTabs({super.key,required this.client,required this.sessionError,this.initialOrderId,this.orderSerial=0});
+  final int orderSerial;
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   final String? initialOrderId;
   @override
-  Widget build(BuildContext context)=>RetainedTabs(labels:const ['Đơn','Doanh số'],pages:[
-    AdminOrdersPanel(client:client,sessionError:sessionError,initialOrderId:initialOrderId),
+  Widget build(BuildContext context)=>RetainedTabs(labels:const ['Đơn','Doanh số'],selectFirstSerial:orderSerial,pages:[
+    AdminOrdersPanel(client:client,sessionError:sessionError,initialOrderId:initialOrderId,orderSerial:orderSerial),
     AdminSalesPage(client:client,sessionError:sessionError,embedded:true),
   ]);
 }

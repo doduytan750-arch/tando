@@ -452,10 +452,14 @@ class SessionManager implements AuthApi {
       // storage rotation and foreground revalidation. Never key on a bearer.
       await credential(token);
       if (invalidated) throw const AuthFailure('session_changed');
-      final reply = await _reads.read(policy, path, method, body, send);
-      await credential(token);
-      if (invalidated) throw const AuthFailure('session_changed');
-      return reply;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final revision = readRevision(policy.$1);
+        final reply = await _reads.read(policy, path, method, body, send);
+        await credential(token);
+        if (invalidated) throw const AuthFailure('session_changed');
+        if (readRevision(policy.$1) == revision) return reply;
+      }
+      throw const AuthFailure('data_changed');
     }
     final domains = _writeDomains(path, method, body);
     if (domains.isEmpty) return send();

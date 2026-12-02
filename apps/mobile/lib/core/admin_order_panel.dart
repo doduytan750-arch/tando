@@ -19,10 +19,11 @@ List<String> nextOrderStatuses(Object? status) => switch(status) {
 };
 
 class AdminOrdersPanel extends StatefulWidget {
-  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.overview=false,this.openOrders,this.overviewHeader});
+  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.orderSerial=0,this.overview=false,this.openOrders,this.overviewHeader});
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   final String? initialOrderId;
+  final int orderSerial;
   final bool overview;
   final VoidCallback? openOrders;
   final Widget? overviewHeader;
@@ -37,14 +38,42 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
   int? next;
   int? newCount;
   bool busy=false;
+  String? _pendingOrder;
+  bool _openingOrder=false;
   @override
   void initState(){
     super.initState();
     if(widget.overview) status='NEW';
+    _pendingOrder=widget.initialOrderId;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if(!mounted)return;
       await load();
-      if(mounted&&widget.initialOrderId!=null)await open(widget.initialOrderId!);
+      _deliverOrder();
+    });
+  }
+  @override
+  void didUpdateWidget(covariant AdminOrdersPanel oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.orderSerial!=widget.orderSerial){
+      _pendingOrder=widget.initialOrderId;
+      WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+    }
+  }
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();
+    if(TickerMode.of(context)) WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+  }
+  void _deliverOrder(){
+    if(!mounted||busy||_openingOrder||!TickerMode.of(context))return;
+    final id=_pendingOrder;
+    if(id==null)return;
+    _pendingOrder=null;
+    _openingOrder=true;
+    refreshReads(widget.client.api,{ReadDomain.orders});
+    open(id).whenComplete((){
+      _openingOrder=false;
+      _deliverOrder();
     });
   }
   @override
@@ -69,7 +98,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
         next=result.data['nextOffset'] as int?;newCount=result.data['newCount'] as int?;
       });
     }catch(e){fail(e);}
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted){setState(()=>busy=false);_deliverOrder();}}
   }
   Future<void> open(String id)async{
     if(busy)return;

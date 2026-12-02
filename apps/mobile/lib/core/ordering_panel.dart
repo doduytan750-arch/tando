@@ -130,6 +130,8 @@ class _CartPanelState extends State<CartPanel> {
       final order = row((await widget.client.call('cart/checkout',method:'POST',body:pending)).data['order']);
       if (!mounted) return;
       pending = null;
+      notes.clear();
+      setState(() {cart=null; wantsInvoice=false; addressId=null;});
       tandoToast(context, 'Đã gửi đơn ${asText(order['code'])}.');
       widget.openOrders();
     } catch (e) {
@@ -206,14 +208,15 @@ class _CartPanelState extends State<CartPanel> {
 
 class CustomerOrdersTabs extends StatelessWidget {
   const CustomerOrdersTabs({super.key,required this.client,required this.sessionError,
-    required this.openCart,this.initialOrderId});
+    required this.openCart,this.initialOrderId,this.orderSerial=0});
+  final int orderSerial;
   final OrderingClient client;
   final ValueChanged<AuthFailure> sessionError;
   final VoidCallback openCart;
   final String? initialOrderId;
   @override
-  Widget build(BuildContext context) => RetainedTabs(labels:const ['Đơn','SP đã mua'],pages:[
-      OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId),
+  Widget build(BuildContext context) => RetainedTabs(labels:const ['Đơn','SP đã mua'],selectFirstSerial:orderSerial,pages:[
+      OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId,orderSerial:orderSerial),
       PurchasedProductsPanel(client:client,sessionError:sessionError,openCart:openCart),
     ]);
 }
@@ -294,7 +297,8 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
 }
 
 class OrdersPanel extends StatefulWidget {
-  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,this.initialOrderId});
+  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,this.initialOrderId,this.orderSerial=0});
+  final int orderSerial;
   final OrderingClient client;
   final ValueChanged<AuthFailure> sessionError;
   final VoidCallback openCart;
@@ -307,12 +311,40 @@ class _OrdersPanelState extends State<OrdersPanel> {
   int? next;
   bool busy = false;
   String? error;
+  String? _pendingOrder;
+  bool _openingOrder = false;
   @override
   void initState() { super.initState();
+    _pendingOrder=widget.initialOrderId;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       await load();
-      if (mounted && widget.initialOrderId != null) await open({'id':widget.initialOrderId});
+      _deliverOrder();
+    });
+  }
+  @override
+  void didUpdateWidget(covariant OrdersPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.orderSerial!=widget.orderSerial){
+      _pendingOrder=widget.initialOrderId;
+      WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+    }
+  }
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();
+    if(TickerMode.of(context)) WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+  }
+  void _deliverOrder(){
+    if(!mounted||busy||_openingOrder||!TickerMode.of(context))return;
+    final id=_pendingOrder;
+    if(id==null)return;
+    _pendingOrder=null;
+    _openingOrder=true;
+    refreshReads(widget.client.api,{ReadDomain.orders});
+    open({'id':id}).whenComplete((){
+      _openingOrder=false;
+      _deliverOrder();
     });
   }
   void fail(Object e) {
@@ -333,7 +365,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
         });
       }
     } catch (e) { fail(e); }
-    finally { if (mounted) setState(() => busy=false); }
+    finally { if (mounted) {setState(() => busy=false); _deliverOrder();} }
   }
   Future<void> open(Map<String,dynamic> summary) async {
     if (busy) return;
