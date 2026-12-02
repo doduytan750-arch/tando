@@ -359,6 +359,7 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
   String? error;
   String? _pendingOrder;
   bool _openingOrder = false;
+  bool _shareDialogOpen = false;
   @override
   void initState() { super.initState();
     _pendingOrder=widget.initialOrderId;
@@ -461,9 +462,12 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
     setState((){busy=true;error=null;});
     try{
       final detail=row((await widget.client.call('orders/${itemId(summary)}')).data['order']);
-      if(mounted)await showOrderShare(context,detail,admin:false);
+      if(mounted){
+        setState(()=>_shareDialogOpen=true);
+        await showOrderShare(context,detail,admin:false);
+      }
     }catch(e){fail(e);}
-    finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
+    finally{if(mounted){setState((){busy=false;_shareDialogOpen=false;});_deliverOrder();retainedFinished();}}
   }
   Future<void> reorder(Map<String,dynamic> order) async {
     if (busy) return;
@@ -497,7 +501,7 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
   @override
   Widget build(BuildContext context) => RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
-      if(busy) const LinearProgressIndicator(),
+      if(busy&&!_shareDialogOpen) const LinearProgressIndicator(),
       if(error != null) Text(error!),
       if(!busy && orders.isEmpty) const Text('Chưa có đơn hàng.'),
       for(final o in orders)Card(child:ListTile(title:Text(asText(o['code'])),

@@ -54,6 +54,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
   bool busy=false;
   String? _pendingOrder;
   bool _openingOrder=false;
+  bool _shareDialogOpen=false;
   @override
   void initState(){
     super.initState();
@@ -136,8 +137,11 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
     setState(()=>busy=true);
     try{
       final order=row((await widget.client.call('orders/$id/export')).data['order']);
-      if(mounted)await showOrderShare(context,order,admin:true);
-    }catch(e){fail(e);}finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
+      if(mounted){
+        setState(()=>_shareDialogOpen=true);
+        await showOrderShare(context,order,admin:true);
+      }
+    }catch(e){fail(e);}finally{if(mounted){setState((){busy=false;_shareDialogOpen=false;});_deliverOrder();retainedFinished();}}
   }
   Future<void> createOrder()async{
     final created=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_DirectOrderPage(client:widget.client,sessionError:widget.sessionError)));
@@ -163,14 +167,18 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
                 child:Text(orderStatus(s),maxLines:1,overflow:TextOverflow.ellipsis))],
             onChanged:busy?null:(v){setState(()=>status=v==''?null:v);load();})),
         const SizedBox(height:12),
-        CompactPair(
-          first:OutlinedButton(onPressed:busy?null:(){setState(()=>status='NEW');load();},
+        CompactPair(crossAxisAlignment:CrossAxisAlignment.center,
+          first:OutlinedButton(key:const ValueKey('orders-new'),
+            style:OutlinedButton.styleFrom(minimumSize:const Size(0,48),padding:const EdgeInsets.symmetric(horizontal:8,vertical:8)),
+            onPressed:busy?null:(){setState(()=>status='NEW');load();},
             child:Text('Đơn mới · ${newCount??"—"}',textAlign:TextAlign.center)),
-          second:FilledButton.icon(onPressed:busy?null:createOrder,icon:const Icon(Icons.add),
+          second:FilledButton.icon(key:const ValueKey('orders-create'),
+            style:FilledButton.styleFrom(minimumSize:const Size(0,48),padding:const EdgeInsets.symmetric(horizontal:8,vertical:8)),
+            onPressed:busy?null:createOrder,icon:const Icon(Icons.add),
             label:const Text('Tạo đơn'))),
         const SizedBox(height:8),
       ],
-      if(busy)const LinearProgressIndicator(),
+      if(busy&&!_shareDialogOpen)const LinearProgressIndicator(),
       if(error!=null)Text(error!),
       if(!busy&&error==null&&orders.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có đơn hàng.')),
       for(final order in orders)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(

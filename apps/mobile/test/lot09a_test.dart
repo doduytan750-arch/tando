@@ -40,6 +40,7 @@ void main(){
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Chia sẻ đơn'));await tester.pumpAndSettle();
     expect(find.text('Chia sẻ đơn hàng'),findsOneWidget);
+    expect(find.byType(LinearProgressIndicator),findsNothing);
     expect(find.text('File PDF'),findsNothing);
     expect(find.text('Mở Zalo khách'),findsNothing);
     await tester.ensureVisible(find.text('Copy text'));
@@ -68,13 +69,14 @@ void main(){
       await tester.pumpAndSettle();
       final query=find.byKey(const ValueKey('orders-query'));
       final status=find.byType(DropdownButtonFormField<String>);
-      final newOrder=find.text('Đơn mới · 1');
-      final create=find.text('Tạo đơn');
+      final newOrder=find.byKey(const ValueKey('orders-new'));
+      final create=find.byKey(const ValueKey('orders-create'));
       expect(query,findsOneWidget);expect(status,findsOneWidget);
       expect(newOrder,findsOneWidget);expect(create,findsOneWidget);
       if(scale==1){
         expect(tester.getTopLeft(query).dy,closeTo(tester.getTopLeft(status).dy,1));
         expect(tester.getCenter(newOrder).dy,closeTo(tester.getCenter(create).dy,1));
+        expect(tester.getRect(newOrder).right,lessThan(tester.getRect(create).left));
       }
       expect(tester.getTopLeft(newOrder).dy,greaterThan(tester.getBottomLeft(query).dy));
       expect(tester.takeException(),isNull);

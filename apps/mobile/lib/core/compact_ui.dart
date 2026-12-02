@@ -3,16 +3,18 @@ import 'package:flutter/material.dart';
 /// Keep related fields together without squeezing inputs at accessibility
 /// text sizes or on a very narrow phone. The order of focus stays unchanged.
 class CompactPair extends StatelessWidget {
-  const CompactPair({super.key,required this.first,required this.second,this.firstFlex=1,this.secondFlex=1});
+  const CompactPair({super.key,required this.first,required this.second,this.firstFlex=1,this.secondFlex=1,
+    this.crossAxisAlignment=CrossAxisAlignment.start});
   final Widget first,second;
   final int firstFlex,secondFlex;
+  final CrossAxisAlignment crossAxisAlignment;
   @override
   Widget build(BuildContext context)=>LayoutBuilder(builder:(context,constraints){
     final scale=MediaQuery.textScalerOf(context).scale(14)/14;
     if(constraints.maxWidth<260*scale){
       return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[first,const SizedBox(height:12),second]);
     }
-    return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    return Row(crossAxisAlignment:crossAxisAlignment,children:[
       Expanded(flex:firstFlex,child:first),const SizedBox(width:10),Expanded(flex:secondFlex,child:second),
     ]);
   });

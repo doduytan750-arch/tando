@@ -515,7 +515,8 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
             ])),
             const Divider(height:1),
             for(final e in entries)...[
-              Padding(padding:const EdgeInsets.symmetric(horizontal:8,vertical:10),child:Row(
+              Padding(key:ValueKey('sales-row:${asText(e['id'])}'),
+                padding:const EdgeInsets.symmetric(horizontal:8,vertical:10),child:Row(
                 crossAxisAlignment:CrossAxisAlignment.start,children:[
                   Expanded(flex:3,child:Text(asText(e['label']))),
                   const SizedBox(width:8),
