@@ -20,6 +20,7 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
   const db = createDb(runtime);
   const subject = (key: string) => "lot03-auth-" + key;
   const revoked: string[] = [];
+  const rejectedRenewals: string[] = [];
   const provider = new NeonAuth(config, async (url, init) => {
     const path = new URL(String(url)).pathname;
     const h = new Headers(init?.headers);
@@ -33,18 +34,24 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
       const token = h.get("cookie");
       if (token === "__Secure-neon-auth.session_token=expired.signed") return Response.json({code: "INVALID_SESSION"}, {status: 401});
       if (token === "__Secure-neon-auth.session_token=unavailable.signed") return Response.json({}, {status: 503});
+      if (token === "__Secure-neon-auth.session_token=rotated.signed") {
+        rejectedRenewals.push(token);
+        return Response.json({ok: true});
+      }
       assert.equal(token, "__Secure-neon-auth.session_token=a.signed");
       revoked.push(token);
       return Response.json({ok: true});
     }
     if (path.endsWith("/get-session")) {
       const key = h.get("cookie")?.split("=")[1]?.split(".")[0];
-      if (!key || !["a","b","admin","unverified","expired","disabled","collision"].includes(key)) return Response.json(null);
+      if (key === "provider-forbidden") return Response.json({code:"ORIGIN_NOT_ALLOWED"}, {status:403});
+      if (key === "malformed") return Response.json({unexpected:true});
+      if (!key || !["a","b","admin","unverified","expired","disabled","collision","renew","rotated"].includes(key)) return Response.json(null);
       return Response.json({
-        user: {id: subject(key), email: (key === "collision" ? "admin" : key) + "@lot03.example.invalid",
+        user: {id: subject(key === "rotated" ? "renew" : key), email: (key === "collision" ? "admin" : key === "rotated" ? "renew" : key) + "@lot03.example.invalid",
           name: key, emailVerified: key !== "unverified", role: "ADMIN"},
-        session: {userId: subject(key), expiresAt: new Date(Date.now() + (key === "expired" ? -1000 : 60000)).toISOString()},
-      });
+        session: {userId: subject(key === "rotated" ? "renew" : key), expiresAt: new Date(Date.now() + (key === "expired" ? -1000 : 60000)).toISOString()},
+      }, key === "renew" ? {headers:{"Set-Cookie":"__Secure-neon-auth.session_token=rotated.signed; Secure; HttpOnly; Max-Age=3600"}} : undefined);
     }
     return Response.json({ok: true});
   });
@@ -66,6 +73,37 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal((await request("/me")).status, 401);
     assert.equal((await request("/me", "fake")).status, 401);
     assert.equal((await request("/me", "expired")).status, 401);
+    assert.equal((await request("/me", "provider-forbidden")).status, 503);
+    assert.equal((await request("/me", "malformed")).status, 503);
+    const refreshed = await request("/me", "renew");
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.headers.get("x-tando-session"), "rotated.signed");
+    const rotated = await request("/me", "rotated");
+    assert.equal(rotated.status, 200);
+    assert.deepEqual(await rotated.json(), await refreshed.json());
+    assert.equal(rotated.headers.get("x-tando-session"), null);
+    const wrongApp = await request("/admin/session", "renew");
+    assert.equal(wrongApp.status, 403);
+    assert.equal(wrongApp.headers.get("x-tando-session"), null);
+    assert.deepEqual(await wrongApp.json(), {error:"wrong_role"});
+    const businessError = await request("/me/profile", "renew", "PATCH", {bad:true});
+    assert.equal(businessError.status, 400);
+    assert.equal(businessError.headers.get("x-tando-session"), "rotated.signed");
+    // The customer is promoted after login, just as Neon renews the session.
+    // The customer endpoint must deny access, suppress the header, and clean
+    // up the rotated provider credential rather than losing track of it.
+    await db.user.update({where:{authSubject:subject("renew")},data:{role:"ADMIN"}});
+    const promoted = await request("/me", "renew");
+    assert.equal(promoted.status, 403);
+    assert.deepEqual(await promoted.json(), {error:"wrong_role"});
+    assert.equal(promoted.headers.get("x-tando-session"), null);
+    assert.equal(promoted.headers.get("set-cookie"), null);
+    assert.deepEqual(rejectedRenewals, [
+      "__Secure-neon-auth.session_token=rotated.signed",
+      "__Secure-neon-auth.session_token=rotated.signed",
+    ]);
+    assert.equal((await request("/me", "admin")).status, 403);
+    await db.user.update({where:{authSubject:subject("renew")},data:{role:"CUSTOMER"}});
     assert.equal((await request("/me", "unverified")).status, 403);
     assert.equal((await request("/me", "disabled")).status, 403);
     assert.equal((await request("/me", "collision")).status, 409);

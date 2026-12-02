@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { accountFor } from "./accounts";
+import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { field, json, keys } from "./request-fields";
 
@@ -34,7 +34,7 @@ export function notificationRoutes(db:PrismaClient,neon:NeonAuth) {
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
-    const user=await accountFor(db,await neon.identity(token));
+    const user=await authenticatedAccount(db, neon, token, req, res);
     const allowed=methods[action]!;
     if(!allowed.includes(req.method??"")){res.setHeader("Allow",allowed.join(", "));throw new ApiError(405,"method_not_allowed");}
     if(action==="notifications"||action==="notifications/search"){

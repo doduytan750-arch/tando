@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrderStatus, Prisma, PrismaClient } from "@prisma/client";
-import { accountFor, directSalesReady, requireRole } from "./accounts";
+import { authenticatedAccount, directSalesReady } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
@@ -196,7 +196,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
     if(!search&&!list&&!detail)return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
-    const actor=await accountFor(db,await neon.identity(token));requireRole(actor,"ADMIN");
+    const actor=await authenticatedAccount(db, neon, token, req, res, "ADMIN");
     const method=create||search||(detail?.[2]&&detail[2]!=="export")?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     if(create){

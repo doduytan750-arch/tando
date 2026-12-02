@@ -23,14 +23,27 @@ class PushDevice {
     try{return await _native.invokeMethod<bool>('permission')==true;}
     catch(_){return false;}
   }
-  static Future<void> revoke(AuthApi api,String session) async {
+  /// Cleanup is intentionally outside the closed login scope. Keep a renewal
+  /// in memory for the subsequent provider sign-out; never persist it again.
+  static Future<String> revoke(AuthApi api,String session) async {
+    String latest(String? value) => value != null && validSessionToken(value) ? value : session;
     try {
-      final id=await _native.invokeMethod<String>('installationId');
+      final id=await _native.invokeMethod<String>('installationId').timeout(const Duration(seconds:5));
       if(id!=null) {
-        await api.call('/api/v1/me/devices/revoke',method:'POST',
-          body:{'installationId':id},token:session).timeout(const Duration(seconds:5));
+        // The underlying HTTP transport already has a bounded deadline.
+        // An earlier outer timeout could discard a successful renewal.
+        final reply=await api.call('/api/v1/me/devices/revoke',method:'POST',
+          body:{'installationId':id},token:session);
+        return latest(reply.token);
       }
-    }catch(_){/* native session clear already invalidated the local recipient */}
+    } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        return latest(error.renewedToken);
+      }
+    } catch (_) {
+      // Native session clear already invalidated the local recipient.
+    }
+    return session;
   }
 }
 
@@ -57,7 +70,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)refresh();});
-    if(widget.api is TandoAuthApi) {
+    if(supportsNativeAuth(widget.api)) {
       timer=Timer.periodic(const Duration(seconds:30),(_){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
       });
@@ -68,7 +81,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   @override
   void dispose(){timer?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<bool> register()async{
-    if(registering||widget.api is! TandoAuthApi)return false;
+    if(registering||!supportsNativeAuth(widget.api))return false;
     registering=true;
     try{
       final value=await PushDevice.registration();
@@ -105,7 +118,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     if(mounted)await register();
   }
   Future<String> enablePush()async{
-    if(widget.api is! TandoAuthApi)return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
+    if(!supportsNativeAuth(widget.api))return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
     if(!await PushDevice.permission())return 'Chưa cấp quyền thông báo. Kiểm tra quyền trong Cài đặt Android.';
     return await register()?'Đã đăng ký thiết bị nhận thông báo.':'Chưa đăng ký được Firebase. Thử lại hoặc kiểm tra cấu hình.';
   }

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
 import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/auth_gate.dart';
 
 class FakeStore implements SessionStore {
   FakeStore([this.token]);
@@ -27,6 +29,8 @@ class FakeApi implements AuthApi {
   String role;
   bool offline = false;
   bool expired = false;
+  int expiredRejections = 0;
+  final sessionTokens = <String?>[];
   bool logoutFails = false;
   final calls = <String>[];
   AuthReply get user => AuthReply({'user': {'id': 'one', 'email': 'test@example.invalid', 'role': role}});
@@ -43,8 +47,15 @@ class FakeApi implements AuthApi {
       return AuthReply(user.data, token: 'test.signed');
     }
     if (path == '/api/v1/me' || path.endsWith('/admin/session')) {
-      expect(token, 'test.signed');
-      if (expired) throw const AuthFailure('unauthorized', 401);
+      // Record credentials instead of calling the test framework matcher from
+      // a lifecycle observer's asynchronous callback. The gate catches thrown
+      // objects, including test matcher failures, as recoverable errors.
+      sessionTokens.add(token);
+      if (expired) {
+        expiredRejections++;
+        throw const AuthFailure('unauthorized', 401);
+      }
+      if (token != 'test.signed') throw const AuthFailure('unauthorized', 401);
       return user;
     }
     if (path.endsWith('/profile')) {
@@ -84,7 +95,50 @@ class FakeApi implements AuthApi {
   }
 }
 
-Future<void> open(WidgetTester tester, AppChannel channel, FakeApi api, FakeStore store) async {
+// Exercise the native cleanup branch without performing real network I/O.
+class NativeLogoutApi extends TandoAuthApi {
+  final fixture = FakeApi('CUSTOMER');
+  final FakeStore store;
+  NativeLogoutApi(this.store, {this.revokeFails = false});
+  final bool revokeFails;
+  final deviceTokens = <String?>[];
+  final logoutTokens = <String?>[];
+  final clearedAtRevoke = <bool>[];
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    if (path == '/api/v1/me/devices/revoke') {
+      clearedAtRevoke.add(store.token == null);
+      deviceTokens.add(token);
+      if (revokeFails) throw const AuthFailure('invalid_field', 400, 'rotated.signed');
+      return const AuthReply({'ok': true}, token: 'rotated.signed');
+    }
+    if (path == '/api/v1/auth/logout') {
+      logoutTokens.add(token);
+      return const AuthReply({'ok': true});
+    }
+    return fixture.call(path, method: method, body: body, token: token);
+  }
+}
+
+class LateLogoutApi extends FakeApi {
+  LateLogoutApi() : super('CUSTOMER');
+  final lateReply = Completer<AuthReply>();
+  final logoutTokens = <String?>[];
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    if (path == '/api/v1/me/notifications') return lateReply.future;
+    if (path == '/api/v1/auth/logout') {
+      logoutTokens.add(token);
+      return const AuthReply({'ok': true});
+    }
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
+
+Future<void> open(WidgetTester tester, AppChannel channel, AuthApi api, FakeStore store) async {
   await tester.pumpWidget(TandoApp(channel: channel, authApi: api, sessionStore: store, updatesEnabled: false));
   await tester.pumpAndSettle();
 }
@@ -115,6 +169,22 @@ Future<void> login(WidgetTester tester) async {
   await tester.enterText(find.byType(TextFormField).at(0), 'test@example.invalid');
   await tester.enterText(find.byType(TextFormField).at(1), 'test-password');
   await tap(tester, find.widgetWithText(FilledButton, 'Đăng nhập'));
+}
+
+
+// Flutter synthesizes these intermediate states on Android. Driving the
+// binding directly must follow the same state machine.
+void backgroundAndResume(WidgetTester tester) {
+  for (final state in [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
 }
 
 void main() {
@@ -263,4 +333,108 @@ void main() {
     expect(store.token, isNull);
     expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
   });
+  testWidgets('background outage retains token and the selected tab draft, then retries', (tester) async {
+    final api = FakeApi('CUSTOMER');
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.customer, api, store);
+    await tap(tester, find.text('Sản phẩm'));
+    await tester.enterText(find.byType(TextField).first, 'draft SKU');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    api.offline = true;
+    backgroundAndResume(tester);
+    await tester.pumpAndSettle();
+    expect(store.token, 'test.signed');
+    expect(store.clears, 0);
+    expect(find.text('Chưa xác nhận được phiên').hitTestable(), findsOneWidget);
+    expect(find.byType(NavigationBar).hitTestable(), findsNothing);
+    api.offline = false;
+    await tap(tester, find.widgetWithText(FilledButton, 'Thử lại').hitTestable());
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+    expect(tester.widget<TextField>(find.byType(TextField).first).controller?.text, 'draft SKU');
+    expect(store.clears, 0);
+  });
+
+  testWidgets('inactive-only focus change does not revalidate; real resume detects revocation', (tester) async {
+    final api = FakeApi('ADMIN');
+    final store = FakeStore('test.signed');
+    await open(tester, AppChannel.admin, api, store);
+    int checks() => api.calls.where((c) => c == 'GET /api/v1/admin/session').length;
+    final before = checks();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(checks(), before);
+    api.expired = true;
+    backgroundAndResume(tester);
+    // A settled frame is not proof that the asynchronous secure-store clear
+    // has completed. Drive the full validation/clear path with a bounded wait.
+    await tester.pump();
+    for (var i = 0; i < 20 && store.token != null; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pumpAndSettle();
+    expect(checks(), before + 1);
+    expect(api.sessionTokens, ['test.signed', 'test.signed'],
+      reason: 'Both session checks must use the saved credential.');
+    expect(api.expiredRejections, 1, reason: 'The fake provider must actually reject the resumed session.');
+    expect(store.clears, 1, reason: 'Visible gate messages: ${tester.widgetList<Text>(find.byType(Text)).map((w) => w.data).whereType<String>().join(" | ")}');
+    expect(store.token, isNull);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+  });
+
+  for (final revokeFails in [false, true]) {
+    testWidgets('logout signs out the renewed token without restoring local storage: revokeFails=$revokeFails', (tester) async {
+      const push = MethodChannel('vn.tando/push');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(push, (call) async =>
+        call.method == 'installationId' ? 'fixture-installation' : null);
+      addTearDown(() => messenger.setMockMethodCallHandler(push, null));
+      final store = FakeStore('test.signed');
+      final api = NativeLogoutApi(store, revokeFails: revokeFails);
+      await open(tester, AppChannel.customer, api, store);
+      await logoutCustomer(tester);
+      expect(api.deviceTokens, ['test.signed']);
+      expect(api.clearedAtRevoke, [true]);
+      expect(api.logoutTokens, ['rotated.signed']);
+      expect(store.token, isNull);
+      expect(store.clears, 1);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Đăng nhập'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('logout clears local credential before draining late provider renewal', (tester) async {
+    final api = LateLogoutApi();
+    final store = FakeStore('test.signed');
+    late AuthApi scopedApi;
+    late String handle;
+    await tester.pumpWidget(MaterialApp(home: AuthGate(
+      admin:false,api:api,store:store,
+      builder: (account, token, scoped, logout, error) {
+        scopedApi = scoped;
+        handle = token;
+        return Scaffold(body: FilledButton(onPressed:logout,child:const Text('Fixture logout')));
+      },
+    )));
+    await tester.pumpAndSettle();
+    final pending = scopedApi.call('/api/v1/me/notifications',token:handle);
+    final checked = expectLater(pending,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','session_changed')));
+    await tester.pump();
+    await tester.tap(find.text('Fixture logout'));
+    await tester.pump();
+    expect(store.token,isNull);
+    expect(store.clears,1);
+    expect(api.logoutTokens,isEmpty);
+    api.lateReply.complete(const AuthReply({'ok':true},token:'late.signed'));
+    await tester.pumpAndSettle();
+    await checked;
+    expect(api.logoutTokens,unorderedEquals(['test.signed','late.signed']));
+    expect(store.token,isNull);
+    expect(find.widgetWithText(FilledButton,'Đăng nhập'),findsOneWidget);
+  });
+
 }

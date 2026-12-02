@@ -1,13 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 
 class AuthFailure implements Exception {
-  const AuthFailure(this.code, [this.status = 0]);
+  const AuthFailure(this.code, [this.status = 0, this.renewedToken]);
   final String code;
   final int status;
 
-  bool get invalidSession => status == 401 || status == 403 || code == 'account_conflict';
+  // Only explicit authentication/account failures end the authenticated session.
+  // Business permission errors (403), outages, rate limits and malformed replies do not.
+  final String? renewedToken;
+  bool get invalidSession => (status == 401 && code == 'unauthorized') ||
+      (status == 403 && const {'wrong_role', 'account_unavailable', 'email_not_verified'}.contains(code)) ||
+      (status == 409 && code == 'account_conflict');
   String get message => switch (code) {
     'not_configured' => 'Chưa cấu hình máy chủ Tân Đô.',
     'email_not_verified' => 'Vui lòng xác thực email bằng mã OTP.',
@@ -44,6 +50,8 @@ class AuthFailure implements Exception {
     'invoice_required' => 'Vui lòng bổ sung tên đơn vị và địa chỉ xuất hóa đơn.',
     'not_found' => 'Không tìm thấy dữ liệu hoặc sản phẩm đã ngừng bán.',
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
+    'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
+    'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     _ => 'Không thể kết nối hoặc xử lý yêu cầu. Hãy thử lại.',
   };
 }
@@ -84,9 +92,19 @@ abstract interface class AuthApi {
 
 /// Android HTTP client. No redirects, no credential logging, no fallback host.
 class TandoAuthApi implements AuthApi {
-  TandoAuthApi({String origin = const String.fromEnvironment('TANDO_API_ORIGIN')})
-      : _origin = parseOrigin(origin);
+  TandoAuthApi({String origin = const String.fromEnvironment('TANDO_API_ORIGIN'),
+    HttpClient Function()? clientFactory})
+      : _origin = parseOrigin(origin), _clientFactory = clientFactory ?? HttpClient.new;
   final Uri? _origin;
+  final HttpClient Function() _clientFactory;
+  HttpClient? _client;
+  bool _closed = false;
+
+  void close() {
+    _closed = true;
+    _client?.close(force: true);
+    _client = null;
+  }
 
   static Uri? parseOrigin(String value) {
     final syntax = RegExp(r'^https://[A-Za-z0-9.-]+(?::443)?/?$');
@@ -120,10 +138,19 @@ class TandoAuthApi implements AuthApi {
     if (token != null && !validSessionToken(token)) {
       throw const AuthFailure('unauthorized', 401);
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    if (_closed) throw const AuthFailure('unavailable');
+    final client = _client ??= (_clientFactory()..connectionTimeout = const Duration(seconds: 10));
+    HttpClientRequest? request;
+    StreamIterator<List<int>>? reader;
+    bool cancelled = false;
     try {
       return await (() async {
         final req = await client.openUrl(method, origin.replace(path: path));
+        request = req;
+        if (cancelled) {
+          req.abort();
+          throw const AuthFailure('unavailable');
+        }
         req.followRedirects = false;
         req.headers.set('X-Tando-Client', 'android');
         req.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -133,8 +160,15 @@ class TandoAuthApi implements AuthApi {
           req.write(jsonEncode(body));
         }
         final res = await req.close();
+        final stream = StreamIterator<List<int>>(res);
+        if (cancelled) {
+          await stream.cancel();
+          throw const AuthFailure('unavailable');
+        }
+        reader = stream;
         final bytes = <int>[];
-        await for (final chunk in res) {
+        while (await stream.moveNext()) {
+          final chunk = stream.current;
           if (bytes.length + chunk.length > 256 * 1024) {
             throw const AuthFailure('invalid_response');
           }
@@ -142,22 +176,30 @@ class TandoAuthApi implements AuthApi {
         }
         final dynamic decoded = jsonDecode(utf8.decode(bytes));
         if (decoded is! Map<String, dynamic>) throw const AuthFailure('invalid_response');
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          final error = decoded['error'];
-          throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode);
-        }
         final signed = res.headers.value('x-tando-session');
         if (signed != null && !validSessionToken(signed)) {
           throw const AuthFailure('invalid_response');
         }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          final error = decoded['error'];
+          throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode,
+            res.statusCode == 401 || res.statusCode == 403 ? null : signed);
+        }
         return AuthReply(decoded, token: signed);
-      })().timeout(const Duration(seconds: 20));
+      })().timeout(const Duration(seconds: 20), onTimeout: () {
+        cancelled = true;
+        request?.abort();
+        throw const AuthFailure('unavailable');
+      });
     } on AuthFailure {
       rethrow;
     } catch (_) {
       throw const AuthFailure('unavailable');
     } finally {
-      client.close(force: true);
+      // Cancel only this response. Keep the shared pool for the next request.
+      cancelled = true;
+      final stream = reader;
+      if (stream != null) unawaited(stream.cancel().catchError((Object _) {}));
     }
   }
 }
@@ -184,6 +226,212 @@ class AndroidSessionStore implements SessionStore {
     await _channel.invokeMethod<void>('write', token);
   }
 
+  Future<void> rotate(String expected, String token) async {
+    if (!validSessionToken(expected) || !validSessionToken(token)) throw const AuthFailure('storage');
+    await _channel.invokeMethod<void>('rotate', {'expected': expected, 'token': token});
+  }
+
   @override
   Future<void> clear() => _channel.invokeMethod<void>('clear');
 }
+
+// Keep the existing Android login generation during renewal, but never permit
+// a stale response to replace a different secure-store credential.
+Future<void> rotateSession(SessionStore store, String expected, String token) async {
+  if (!validSessionToken(token)) throw const AuthFailure('storage');
+  if (store is AndroidSessionStore) {
+    await store.rotate(expected, token);
+  } else {
+    if (await store.read() != expected) throw const AuthFailure('storage');
+    await store.write(token);
+  }
+}
+
+/// One scope per confirmed login. Widgets may hold the original handle across
+/// navigation, dialogs and renewal; only this scope supplies the live credential.
+/// No auth cache, no automatic replay of a business mutation.
+class SessionManager implements AuthApi {
+  SessionManager(this.transport, this.store, this.handle,
+    {required this.onInvalid, required this.onStorageFailure}) : _token = handle;
+  final AuthApi transport;
+  final SessionStore store;
+  final String handle;
+  final void Function(AuthFailure) onInvalid;
+  final void Function() onStorageFailure;
+  String _token;
+  String get currentToken => _token;
+  bool _closed = false;
+  bool _blocked = false;
+  AuthFailure? _rejection;
+  bool get invalidated => _rejection != null;
+  Completer<bool>? _ready;
+  Future<void> _writes = Future<void>.value();
+  final _inFlight = <Completer<void>>{};
+  // Only distinct, not-yet-adopted credentials. These are memory-only sign-out
+  // candidates, never an alternative credential for a business request.
+  final _cleanupRenewals = <String>{};
+  bool _signOutRequested = false;
+
+  void _observeRenewal(String used, String? next) {
+    if (next != null && next != used && next != _token &&
+        validSessionToken(next) && (!_closed || _signOutRequested)) {
+      _cleanupRenewals.add(next);
+    }
+  }
+
+  void pause() {
+    if (_closed || invalidated) return;
+    _blocked = true;
+    _ready ??= Completer<bool>();
+  }
+
+  void allow() {
+    if (_closed || invalidated) return;
+    _blocked = false;
+    _ready?.complete(true);
+    _ready = null;
+  }
+
+  void lock() {
+    _blocked = true;
+    _ready?.complete(false);
+    _ready = null;
+  }
+
+  void _reject(AuthFailure error) {
+    if (_closed || invalidated) return;
+    _rejection = error;
+    lock();
+    onInvalid(error);
+  }
+
+  Future<void> close({bool forSignOut = false}) async {
+    if (forSignOut) _signOutRequested = true;
+    _closed = true;
+    lock();
+    // A native write already in progress must finish before clearing storage.
+    // Network requests do not delay the local clear.
+    await _writes;
+  }
+
+  /// Call after closing the scope and clearing local storage. All dispatched
+  /// transports have their own deadlines (API 20s, image upload 45s).
+  /// No request can start after close; no late credential can reach storage.
+  Future<List<String>> drainSignOutTokens() async {
+    if (!_closed || !_signOutRequested) throw StateError('Scope is not signing out');
+    await Future.wait(_inFlight.map((pending) => pending.future).toList());
+    final tokens = <String>{..._cleanupRenewals.toList().reversed, _token}.toList();
+    _cleanupRenewals.clear();
+    return tokens;
+  }
+
+  Future<String> credential(String? token) async {
+    if (_closed || token != handle) throw const AuthFailure('session_changed');
+    final ready = _ready;
+    if (ready != null && !await ready.future.timeout(const Duration(seconds: 20), onTimeout: () => false)) {
+      throw const AuthFailure('session_check');
+    }
+    await _writes;
+    if (_closed) throw const AuthFailure('session_changed');
+    if (_blocked) throw const AuthFailure('session_check');
+    return _token;
+  }
+
+  Future<void> _renew(String used, String? next) async {
+    if (next == null || next == used || _closed || invalidated) return;
+    final operation = _writes.then((_) async {
+      if (_closed || invalidated || _token != used) return;
+      try {
+        await rotateSession(store, used, next);
+        _token = next;
+        _cleanupRenewals.remove(next);
+      } catch (_) {
+        lock();
+        if (!_closed) onStorageFailure();
+        throw const AuthFailure('storage');
+      }
+    });
+    _writes = operation.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    await operation;
+  }
+
+  Future<AuthReply> request(String? token, Future<AuthReply> Function(String) send) async {
+    final used = await credential(token);
+    if (_closed) throw const AuthFailure('session_changed');
+    if (_blocked) throw const AuthFailure('session_check');
+    final pending = Completer<void>();
+    _inFlight.add(pending);
+    try {
+      final reply = await send(used);
+      _observeRenewal(used, reply.token);
+      if (_closed || invalidated) throw const AuthFailure('session_changed');
+      await _renew(used, reply.token);
+      if (_closed || invalidated) throw const AuthFailure('session_changed');
+      return reply;
+    } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        _observeRenewal(used, error.renewedToken);
+      }
+      if (_closed) throw const AuthFailure('session_changed');
+      // A late rejection from a superseded credential cannot wipe its successor.
+      if (error.invalidSession) {
+        await _writes;
+        if (_closed || used != _token) throw const AuthFailure('session_changed');
+        _reject(error);
+      } else {
+        await _renew(used, error.renewedToken);
+      }
+      rethrow;
+    } finally {
+      _inFlight.remove(pending);
+      pending.complete();
+    }
+  }
+
+  Future<AuthAccount> validate(String path, AuthAccount expected) async {
+    await _writes;
+    if (_closed) throw const AuthFailure('session_changed');
+    final rejection = _rejection;
+    if (rejection != null) throw rejection;
+    final used = _token;
+    if (await store.read() != used) throw const AuthFailure('storage');
+    if (_closed) throw const AuthFailure('session_changed');
+    final pending = Completer<void>();
+    _inFlight.add(pending);
+    try {
+      final reply = await transport.call(path, token: used);
+      _observeRenewal(used, reply.token);
+      if (_closed) throw const AuthFailure('session_changed');
+      final account = AuthAccount.fromReply(reply);
+      if (account.role != expected.role) throw const AuthFailure('wrong_role', 403);
+      if (account.id != expected.id) throw const AuthFailure('unauthorized', 401);
+      await _renew(used, reply.token);
+      if (_closed) throw const AuthFailure('session_changed');
+      final lateRejection = _rejection;
+      if (lateRejection != null) throw lateRejection;
+      return account;
+    } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        _observeRenewal(used, error.renewedToken);
+      }
+      await _writes;
+      if (_closed || used != _token) throw const AuthFailure('session_changed');
+      // Generic role error compatibility is limited to the session endpoint.
+      final failure = error.status == 403 && error.code == 'forbidden'
+          ? const AuthFailure('wrong_role', 403) : error;
+      if (failure.invalidSession) _reject(failure);
+      throw failure;
+    } finally {
+      _inFlight.remove(pending);
+      pending.complete();
+    }
+  }
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) =>
+    request(token, (used) => transport.call(path, method: method, body: body, token: used));
+}
+
+bool supportsNativeAuth(AuthApi api) => api is TandoAuthApi ||
+    (api is SessionManager && api.transport is TandoAuthApi);

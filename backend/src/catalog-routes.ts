@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { accountFor, requireRole } from "./accounts";
+import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
 
@@ -211,7 +211,7 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
-    requireRole(await accountFor(db,await neon.identity(token)),admin?"ADMIN":"CUSTOMER");
+    await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
     const allowed=priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];

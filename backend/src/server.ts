@@ -1,8 +1,9 @@
 import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
-import { ApiError } from "./neon-auth";
+import { ApiError, applySessionRenewal } from "./neon-auth";
 type Routes = (req: IncomingMessage, res: ServerResponse, respond: typeof send) => Promise<boolean>;
 
 function send(res: ServerResponse, status: number, body: Record<string, unknown>) {
+  applySessionRenewal(res, status);
   res.writeHead(status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
   res.end(JSON.stringify(body));
 }

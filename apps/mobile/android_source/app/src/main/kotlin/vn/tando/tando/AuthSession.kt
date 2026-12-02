@@ -32,6 +32,14 @@ internal class AuthSession(private val context: Context, private val channel: Me
                         write(token)
                         result.success(null)
                     }
+                    "rotate" -> {
+                        val expected = call.argument<String>("expected") ?: error("Missing session")
+                        val token = call.argument<String>("token") ?: error("Invalid token")
+                        require(valid.matches(expected) && valid.matches(token))
+                        check(read() == expected)
+                        write(token, newLogin = false)
+                        result.success(null)
+                    }
                     "clear" -> {
                         clear()
                         result.success(null)
@@ -82,8 +90,8 @@ internal class AuthSession(private val context: Context, private val channel: Me
         return token
     }
 
-    private fun write(token: String) {
-        PushState.invalidate(context)
+    private fun write(token: String, newLogin: Boolean = true) {
+        if (newLogin) PushState.invalidate(context)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         cipher.updateAAD(aad)

@@ -16,7 +16,7 @@ import 'retained_tabs.dart';
 
 enum AppChannel { admin, customer }
 
-class TandoApp extends StatelessWidget {
+class TandoApp extends StatefulWidget {
   const TandoApp({super.key, required this.channel, this.authApi, this.sessionStore,
     this.updatesEnabled, this.appBuilder});
   final AppChannel channel;
@@ -26,12 +26,27 @@ class TandoApp extends StatelessWidget {
   final TransitionBuilder? appBuilder;
 
   @override
+  State<TandoApp> createState() => _TandoAppState();
+}
+
+class _TandoAppState extends State<TandoApp> {
+  late final AuthApi _api = widget.authApi ?? TandoAuthApi();
+  late final SessionStore _store = widget.sessionStore ?? AndroidSessionStore();
+
+  @override
+  void dispose() {
+    final api = _api;
+    if (widget.authApi == null && api is TandoAuthApi) api.close();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final admin = channel == AppChannel.admin;
+    final admin = widget.channel == AppChannel.admin;
     return MaterialApp(
       title: admin ? 'Tân Đô Sales' : 'Tân Đô Order',
       debugShowCheckedModeBanner: false,
-      builder: appBuilder,
+      builder: widget.appBuilder,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: admin ? const Color(0xFF17549C) : const Color(0xFF18764C),
@@ -39,13 +54,13 @@ class TandoApp extends StatelessWidget {
         useMaterial3: true,
       ),
       home: UpdateGate(
-        enabled: updatesEnabled,
+        enabled: widget.updatesEnabled,
         builder: (context, check, panel) => AuthGate(
-          admin: admin, api: authApi ?? TandoAuthApi(),
-          store: sessionStore ?? AndroidSessionStore(),
+          admin: admin, api: _api,
+          store: _store,
           checkUpdate: check, updatePanel: panel,
           builder: (account, token, api, logout, sessionError) => _FoundationShell(
-            channel: channel, account: account, token: token, api: api,
+            channel: widget.channel, account: account, token: token, api: api,
             logout: logout, sessionError: sessionError, checkUpdate: check, updatePanel: panel,
           ),
         ),

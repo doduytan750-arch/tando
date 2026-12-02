@@ -160,7 +160,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
   Future<void> _editProduct(Map<String, dynamic>? product) async {
     final saved = await showDialog<bool>(context: context, barrierDismissible: false, builder: (_) =>
       _ProductEditor(product: product, groups: _groups, preferredGroup: _group, call: _call, sessionError: widget.sessionError,
-        token: widget.token, imagesEnabled: widget.api is TandoAuthApi));
+        token: widget.token, api: widget.api, imagesEnabled: supportsNativeAuth(widget.api)));
     // A nested group can be saved even when the product draft is cancelled.
     if (mounted) {
       if (saved == true) {
@@ -352,11 +352,12 @@ class _VariantDraft {
 
 class _ProductEditor extends StatefulWidget {
   const _ProductEditor({required this.product, required this.groups, required this.call, required this.sessionError,
-    required this.token, required this.imagesEnabled, this.preferredGroup});
+    required this.token, required this.api, required this.imagesEnabled, this.preferredGroup});
   final Map<String, dynamic>? product;
   final List<Map<String, dynamic>> groups;
   final String? preferredGroup;
   final String token;
+  final AuthApi api;
   final bool imagesEnabled;
   final CatalogCall call;
   final ValueChanged<AuthFailure> sessionError;
@@ -416,7 +417,7 @@ class _ProductEditorState extends State<_ProductEditor> {
     if (_locked || !widget.imagesEnabled) return;
     setState(() { _uploading = true; });
     try {
-      final key = await CatalogImages.pickAndUpload(widget.token);
+      final key = await CatalogImages.pickAndUpload(widget.api, widget.token);
       if (mounted && key != null) {
         setState(() => apply(key));
         tandoToast(context, 'Đã chọn ảnh.');

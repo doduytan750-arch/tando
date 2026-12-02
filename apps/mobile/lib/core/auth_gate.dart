@@ -35,6 +35,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   _Mode _mode = _Mode.login;
   AuthAccount? _account;
   String? _token;
+  SessionManager? _scope;
+  bool _backgrounded = false;
   String? _message;
   bool _busy = true;
   bool _locked = false;
@@ -58,6 +60,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _removeResumeOverlay();
+    // Fence late requests without deleting a valid credential on app shutdown.
+    _scope?.close();
     _email.dispose();
     _password.dispose();
     _name.dispose();
@@ -67,7 +71,12 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_busy && _account != null) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _backgrounded = true;
+      _scope?.pause();
+    } else if (state == AppLifecycleState.resumed &&
+        (_backgrounded || _revalidating) && !_busy && _scope != null) {
+      _backgrounded = false;
       _revalidateResume();
     }
   }
@@ -77,50 +86,146 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _resumeOverlay = null;
     if (overlay != null) { overlay.remove(); overlay.dispose(); }
   }
+
   void _closeDialogs() => Navigator.maybeOf(context, rootNavigator: true)?.popUntil((route) => route.isFirst);
 
-  // Revalidate exactly as on startup, but keep in-memory form state mounted
-  // behind a blank blocking screen (e.g. Android's location permission dialog).
+  Widget _resumeCover() => BlockSemantics(child: Material(
+    color: Theme.of(context).colorScheme.surface,
+    child: SafeArea(child: Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(_busy ? Icons.lock_clock_outlined : Icons.cloud_off_outlined, size: 40),
+          const SizedBox(height: 12),
+          Text(_busy ? 'Đang kiểm tra phiên' : 'Chưa xác nhận được phiên',
+            style: Theme.of(context).textTheme.titleLarge, textAlign: TextAlign.center),
+          const SizedBox(height: 8),
+          Text(_busy ? 'Nội dung đang được giữ nguyên.' :
+            (_message ?? 'Không thể kết nối. Nội dung đang nhập vẫn được giữ.'),
+            textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          if (_busy) const LinearProgressIndicator()
+          else ...[
+            FilledButton(onPressed: _revalidateResume, child: const Text('Thử lại')),
+            TextButton(onPressed: () => _logout(), child: const Text('Đăng xuất')),
+          ],
+        ]),
+      ),
+    ))),
+  ));
+
+  void _showResumeOverlay() {
+    if (_resumeOverlay != null) {
+      _resumeOverlay!.markNeedsBuild();
+      return;
+    }
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final entry = OverlayEntry(opaque: true, builder: (_) => Positioned.fill(
+      child: FocusScope(autofocus: true, child: _resumeCover()),
+    ));
+    _resumeOverlay = entry;
+    overlay.insert(entry);
+  }
+
+  // Fail closed on a genuine background/resume, but keep the entire authenticated
+  // tree and open dialogs alive on a transient outage. No recheck for inactive-only
+  // focus changes. A single check controls access and the retry cover.
   Future<void> _revalidateResume() async {
     final account = _account;
-    final token = _token;
-    if (!mounted || _busy || account == null || token == null) return;
-    setState(() { _busy = true; _revalidating = true; _resumeRejected = false; });
-    // Cover root dialog routes as well as the authenticated shell during revalidation.
-    final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    if (overlay != null) {
-      final entry = OverlayEntry(opaque: true, builder: (_) => const Positioned.fill(
-        child: Material(child: Center(child: CircularProgressIndicator())),
-      ));
-      _resumeOverlay = entry;
-      overlay.insert(entry);
-    }
+    final scope = _scope;
+    if (!mounted || _busy || account == null || scope == null) return;
+    scope.pause();
+    setState(() { _busy = true; _revalidating = true; _resumeRejected = false; _message = null; });
+    _showResumeOverlay();
     try {
-      if (await widget.store.read() != token) throw const AuthFailure('unauthorized', 401);
-      final confirmed = await _validate(token);
-      if (confirmed.id != account.id || _resumeRejected) {
-        throw const AuthFailure('unauthorized', 401);
+      final confirmed = await scope.validate(_sessionPath, account);
+      if (_resumeRejected) throw const AuthFailure('unauthorized', 401);
+      if (!mounted) return;
+      _account = confirmed;
+      _locked = false;
+      _revalidating = false;
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+        _backgrounded = true;
+      } else {
+        _backgrounded = false;
+        scope.allow();
       }
-      if (mounted) _account = confirmed;
     } catch (error) {
       if (!mounted) return;
-      _closeDialogs();
-      _account = null;
+      final rejected = _resumeRejected || scope.invalidated ||
+          (error is AuthFailure && error.invalidSession);
+      _message = _resumeRejected ? const AuthFailure('unauthorized', 401).message : authMessage(error);
       _locked = true;
-      _message = authMessage(error);
-      if (error is AuthFailure && error.invalidSession) {
-        try { await _wipe(); _locked = false; } catch (_) { _message = const AuthFailure('storage').message; }
+      if (rejected) {
+        // Credential invalidation takes priority over route cleanup. Keep the
+        // cover in place until both the scope and secure storage are cleared.
+        try {
+          await _wipe();
+          _locked = false;
+        } catch (_) {
+          _message = const AuthFailure('storage').message;
+        } finally {
+          if (mounted) _closeDialogs();
+          _revalidating = false;
+        }
+      } else {
+        // No token deletion, no route pop and no remount. Retry can recover even
+        // when the server/Keystore is temporarily unavailable.
+        scope.lock();
       }
     } finally {
-      _removeResumeOverlay();
-      if (mounted) setState(() { _busy = false; _revalidating = false; });
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_revalidating) {
+          _resumeOverlay?.markNeedsBuild();
+        } else {
+          _removeResumeOverlay();
+        }
+      }
     }
   }
 
-  Future<AuthAccount> _validate(String token) async {
-    final account = AuthAccount.fromReply(await widget.api.call(_sessionPath, token: token));
+  Future<(AuthAccount, String)> _validate(String token) async {
+    AuthReply reply;
+    try {
+      reply = await widget.api.call(_sessionPath, token: token);
+    } on AuthFailure catch (error) {
+      if (error.status == 403 && error.code == 'forbidden') throw const AuthFailure('wrong_role', 403);
+      rethrow;
+    }
+    final account = AuthAccount.fromReply(reply);
     if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-    return account;
+    final renewed = reply.token ?? token;
+    if (!validSessionToken(renewed)) throw const AuthFailure('invalid_response');
+    return (account, renewed);
+  }
+
+  void _installSession(AuthAccount account, String token) {
+    late final SessionManager scope;
+    scope = SessionManager(widget.api, widget.store, token,
+      onInvalid: (error) => _sessionError(scope, error),
+      onStorageFailure: () {
+        if (mounted && identical(scope, _scope) && !_busy) _revalidateResume();
+      });
+    _scope = scope;
+    _account = account;
+    _token = token;
+    final state = WidgetsBinding.instance.lifecycleState;
+    _backgrounded = state == AppLifecycleState.paused || state == AppLifecycleState.hidden;
+    if (_backgrounded) scope.pause();
+  }
+
+  void _sessionError(SessionManager scope, AuthFailure error) {
+    if (!mounted || !identical(_scope, scope) || !error.invalidSession) return;
+    scope.lock();
+    if (_revalidating && _busy) {
+      _resumeRejected = true;
+    } else {
+      _logout(message: error.message);
+    }
   }
 
   Future<void> _revoke(String? token) async {
@@ -133,14 +238,31 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   }
 
   Future<void> _wipe() async {
-    final tokenForDeviceRevocation = _token;
+    final scope = _scope;
+    final stored = _token;
+    _scope = null;
     _account = null;
     _token = null;
     _mustClear = true;
-    final token = tokenForDeviceRevocation;
-    await widget.store.clear();
-    if (token != null && widget.api is TandoAuthApi) await PushDevice.revoke(widget.api, token);
-    _mustClear = false;
+    await scope?.close(forSignOut: true);
+    try {
+      // Clear local access before waiting for any outstanding network response.
+      await widget.store.clear();
+      _mustClear = false;
+    } finally {
+      final tokens = scope == null
+          ? <String>[?stored]
+          : await scope.drainSignOutTokens();
+      if (tokens.isNotEmpty) {
+        final first = tokens.first;
+        final latest = !_mustClear && supportsNativeAuth(widget.api)
+            ? await PushDevice.revoke(widget.api, first)
+            : first;
+        // Device cleanup may itself renew the credential. Use that replacement
+        // plus any other distinct in-flight candidates, without persisting any.
+        await Future.wait(<String>{latest, ...tokens.skip(1)}.map(_revoke));
+      }
+    }
   }
 
   Future<void> _restore() async {
@@ -157,8 +279,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       if (token != null) {
         _token = token;
         try {
-          final account = await _validate(token);
-          if (mounted) _account = account;
+          final (account, renewed) = await _validate(token);
+          if (renewed != token) await rotateSession(widget.store, token, renewed);
+          if (mounted) _installSession(account, renewed);
         } on AuthFailure catch (error) {
           if (!error.invalidSession) rethrow;
           await _wipe();
@@ -176,23 +299,23 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   Future<void> _logout({String? message}) async {
     if (_busy || !mounted) return;
     _closeDialogs();
-    final token = _token;
     setState(() {
       _busy = true;
       _locked = true;
+      _revalidating = false;
       _account = null;
       _password.clear();
       _otp.clear();
       _mode = _Mode.login;
       _message = message;
     });
+    _removeResumeOverlay();
     try {
       await _wipe();
       _locked = false;
     } catch (error) {
       _message = authMessage(error);
     } finally {
-      await _revoke(token);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -230,7 +353,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
           }
           final account = AuthAccount.fromReply(reply);
           if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-          final confirmed = await _validate(candidate);
+          final (confirmed, renewed) = await _validate(candidate);
+          candidate = renewed;
           if (confirmed.id != account.id) throw const AuthFailure('invalid_response');
           try {
             await widget.store.write(candidate);
@@ -239,8 +363,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
             throw const AuthFailure('storage');
           }
           if (mounted) {
-            _token = candidate;
-            _account = confirmed;
+            _installSession(confirmed, candidate);
             _password.clear();
           }
           candidate = null;
@@ -300,19 +423,18 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final account = _account;
-    final token = _token;
-    if ((!_busy || _revalidating) && !_locked && account != null && token != null) {
+    final scope = _scope;
+    if (account != null && scope != null) {
       return Stack(fit: StackFit.expand, children: [
-        Offstage(offstage: _revalidating, child: widget.builder(account, token, widget.api, () => _logout(), (error) {
-          if (error.invalidSession) {
-            if (_revalidating) {
-              _resumeRejected = true;
-            } else {
-              _logout(message: error.message);
-            }
-          }
-        })),
-        if (_revalidating) const Scaffold(body: Center(child: CircularProgressIndicator())),
+        Offstage(offstage: _revalidating || _locked, child: TickerMode(
+          enabled: !_revalidating && !_locked,
+          child: ExcludeFocus(excluding: _revalidating || _locked,
+            child: widget.builder(account, scope.handle, scope,
+              () => _logout(), (error) => _sessionError(scope, error)),
+          ),
+        )),
+        // In the unlikely absence of a root overlay, still hide protected content.
+        if ((_revalidating || _locked) && _resumeOverlay == null) _resumeCover(),
       ]);
     }
     final mode = _mode;
