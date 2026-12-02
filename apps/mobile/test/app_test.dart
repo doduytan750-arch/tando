@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
 import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/auth_gate.dart';
 
 class FakeStore implements SessionStore {
   FakeStore([this.token]);
@@ -117,6 +119,22 @@ class NativeLogoutApi extends TandoAuthApi {
       return const AuthReply({'ok': true});
     }
     return fixture.call(path, method: method, body: body, token: token);
+  }
+}
+
+class LateLogoutApi extends FakeApi {
+  LateLogoutApi() : super('CUSTOMER');
+  final lateReply = Completer<AuthReply>();
+  final logoutTokens = <String?>[];
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    if (path == '/api/v1/me/notifications') return lateReply.future;
+    if (path == '/api/v1/auth/logout') {
+      logoutTokens.add(token);
+      return const AuthReply({'ok': true});
+    }
+    return super.call(path,method:method,body:body,token:token);
   }
 }
 
@@ -388,5 +406,35 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets('logout clears local credential before draining late provider renewal', (tester) async {
+    final api = LateLogoutApi();
+    final store = FakeStore('test.signed');
+    late AuthApi scopedApi;
+    late String handle;
+    await tester.pumpWidget(MaterialApp(home: AuthGate(
+      admin:false,api:api,store:store,
+      builder: (account, token, scoped, logout, error) {
+        scopedApi = scoped;
+        handle = token;
+        return Scaffold(body: FilledButton(onPressed:logout,child:const Text('Fixture logout')));
+      },
+    )));
+    await tester.pumpAndSettle();
+    final pending = scopedApi.call('/api/v1/me/notifications',token:handle);
+    final checked = expectLater(pending,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','session_changed')));
+    await tester.pump();
+    await tester.tap(find.text('Fixture logout'));
+    await tester.pump();
+    expect(store.token,isNull);
+    expect(store.clears,1);
+    expect(api.logoutTokens,isEmpty);
+    api.lateReply.complete(const AuthReply({'ok':true},token:'late.signed'));
+    await tester.pumpAndSettle();
+    await checked;
+    expect(api.logoutTokens,unorderedEquals(['test.signed','late.signed']));
+    expect(store.token,isNull);
+    expect(find.widgetWithText(FilledButton,'Đăng nhập'),findsOneWidget);
+  });
 
 }

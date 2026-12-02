@@ -124,6 +124,39 @@ void main() {
     await expectLater(session.call('/api/v1/me',token:session.handle),throwsA(isA<AuthFailure>()));
   });
 
+  test('sign-out drains late success and error renewals without persisting either', () async {
+    final store = MemoryStore('old.signed');
+    final api = FixtureApi();
+    final success = Completer<AuthReply>();
+    final failure = Completer<AuthReply>();
+    final pending = [success, failure];
+    api.reply = (_) => pending.removeAt(0).future;
+    final session = SessionManager(api,store,'old.signed',
+      onInvalid:(_)=>fail('invalid'),onStorageFailure:()=>fail('storage'));
+    final a = session.call('/api/v1/me/profile',token:session.handle);
+    final b = session.call('/api/v1/me/invoice',token:session.handle);
+    final aCheck = expectLater(a,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','session_changed')));
+    final bCheck = expectLater(b,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','session_changed')));
+    await Future<void>.delayed(Duration.zero);
+    expect(api.used,['old.signed','old.signed']);
+    await session.close(forSignOut:true);
+    await store.clear();
+    var drained = false;
+    final cleanup = session.drainSignOutTokens().then((tokens) { drained = true; return tokens; });
+    await Future<void>.delayed(Duration.zero);
+    expect(drained,isFalse);
+    expect(store.value,isNull);
+    success.complete(const AuthReply({'ok':true},token:'late.signed'));
+    failure.completeError(const AuthFailure('invalid_field',400,'error.signed'));
+    await aCheck;
+    await bCheck;
+    expect(await cleanup,unorderedEquals(['old.signed','late.signed','error.signed']));
+    expect(store.value,isNull);
+    expect(store.writes,0);
+    await expectLater(session.call('/api/v1/me',token:session.handle),throwsA(isA<AuthFailure>()));
+    expect(api.used.length,2);
+  });
+
   test('foreground validation invalidates the scope and fences late successful replies', () async {
     final store = MemoryStore('old.signed');
     final api = FixtureApi();

@@ -237,21 +237,32 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _wipe() async {
+  Future<void> _wipe() async {
     final scope = _scope;
     final stored = _token;
     _scope = null;
     _account = null;
     _token = null;
     _mustClear = true;
-    await scope?.close();
-    final token = scope?.currentToken ?? stored;
-    await widget.store.clear();
-    _mustClear = false;
-    if (token != null && supportsNativeAuth(widget.api)) {
-      return PushDevice.revoke(widget.api, token);
+    await scope?.close(forSignOut: true);
+    try {
+      // Clear local access before waiting for any outstanding network response.
+      await widget.store.clear();
+      _mustClear = false;
+    } finally {
+      final tokens = scope == null
+          ? <String>[if (stored != null) stored]
+          : await scope.drainSignOutTokens();
+      if (tokens.isNotEmpty) {
+        final first = tokens.first;
+        final latest = !_mustClear && supportsNativeAuth(widget.api)
+            ? await PushDevice.revoke(widget.api, first)
+            : first;
+        // Device cleanup may itself renew the credential. Use that replacement
+        // plus any other distinct in-flight candidates, without persisting any.
+        await Future.wait(<String>{latest, ...tokens.skip(1)}.map(_revoke));
+      }
     }
-    return token;
   }
 
   Future<void> _restore() async {
@@ -288,8 +299,6 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   Future<void> _logout({String? message}) async {
     if (_busy || !mounted) return;
     _closeDialogs();
-    final scope = _scope;
-    final token = _token;
     setState(() {
       _busy = true;
       _locked = true;
@@ -301,14 +310,12 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _message = message;
     });
     _removeResumeOverlay();
-    String? signOutToken;
     try {
-      signOutToken = await _wipe();
+      await _wipe();
       _locked = false;
     } catch (error) {
       _message = authMessage(error);
     } finally {
-      await _revoke(signOutToken ?? scope?.currentToken ?? token);
       if (mounted) setState(() => _busy = false);
     }
   }

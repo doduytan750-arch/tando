@@ -266,6 +266,18 @@ class SessionManager implements AuthApi {
   bool get invalidated => _rejection != null;
   Completer<bool>? _ready;
   Future<void> _writes = Future<void>.value();
+  final _inFlight = <Completer<void>>{};
+  // Only distinct, not-yet-adopted credentials. These are memory-only sign-out
+  // candidates, never an alternative credential for a business request.
+  final _cleanupRenewals = <String>{};
+  bool _signOutRequested = false;
+
+  void _observeRenewal(String used, String? next) {
+    if (next != null && next != used && next != _token &&
+        validSessionToken(next) && (!_closed || _signOutRequested)) {
+      _cleanupRenewals.add(next);
+    }
+  }
 
   void pause() {
     if (_closed || invalidated) return;
@@ -293,11 +305,24 @@ class SessionManager implements AuthApi {
     onInvalid(error);
   }
 
-  Future<void> close() async {
+  Future<void> close({bool forSignOut = false}) async {
+    if (forSignOut) _signOutRequested = true;
     _closed = true;
     lock();
     // A native write already in progress must finish before clearing storage.
+    // Network requests do not delay the local clear.
     await _writes;
+  }
+
+  /// Call after closing the scope and clearing local storage. All dispatched
+  /// transports have their own deadlines (API 20s, image upload 45s).
+  /// No request can start after close; no late credential can reach storage.
+  Future<List<String>> drainSignOutTokens() async {
+    if (!_closed || !_signOutRequested) throw StateError('Scope is not signing out');
+    await Future.wait(_inFlight.map((pending) => pending.future).toList());
+    final tokens = <String>{..._cleanupRenewals.toList().reversed, _token}.toList();
+    _cleanupRenewals.clear();
+    return tokens;
   }
 
   Future<String> credential(String? token) async {
@@ -319,6 +344,7 @@ class SessionManager implements AuthApi {
       try {
         await rotateSession(store, used, next);
         _token = next;
+        _cleanupRenewals.remove(next);
       } catch (_) {
         lock();
         if (!_closed) onStorageFailure();
@@ -333,13 +359,19 @@ class SessionManager implements AuthApi {
     final used = await credential(token);
     if (_closed) throw const AuthFailure('session_changed');
     if (_blocked) throw const AuthFailure('session_check');
+    final pending = Completer<void>();
+    _inFlight.add(pending);
     try {
       final reply = await send(used);
+      _observeRenewal(used, reply.token);
       if (_closed || invalidated) throw const AuthFailure('session_changed');
       await _renew(used, reply.token);
       if (_closed || invalidated) throw const AuthFailure('session_changed');
       return reply;
     } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        _observeRenewal(used, error.renewedToken);
+      }
       if (_closed) throw const AuthFailure('session_changed');
       // A late rejection from a superseded credential cannot wipe its successor.
       if (error.invalidSession) {
@@ -350,6 +382,9 @@ class SessionManager implements AuthApi {
         await _renew(used, error.renewedToken);
       }
       rethrow;
+    } finally {
+      _inFlight.remove(pending);
+      pending.complete();
     }
   }
 
@@ -360,8 +395,13 @@ class SessionManager implements AuthApi {
     if (rejection != null) throw rejection;
     final used = _token;
     if (await store.read() != used) throw const AuthFailure('storage');
+    if (_closed) throw const AuthFailure('session_changed');
+    final pending = Completer<void>();
+    _inFlight.add(pending);
     try {
       final reply = await transport.call(path, token: used);
+      _observeRenewal(used, reply.token);
+      if (_closed) throw const AuthFailure('session_changed');
       final account = AuthAccount.fromReply(reply);
       if (account.role != expected.role) throw const AuthFailure('wrong_role', 403);
       if (account.id != expected.id) throw const AuthFailure('unauthorized', 401);
@@ -371,6 +411,9 @@ class SessionManager implements AuthApi {
       if (lateRejection != null) throw lateRejection;
       return account;
     } on AuthFailure catch (error) {
+      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+        _observeRenewal(used, error.renewedToken);
+      }
       await _writes;
       if (_closed || used != _token) throw const AuthFailure('session_changed');
       // Generic role error compatibility is limited to the session endpoint.
@@ -378,6 +421,9 @@ class SessionManager implements AuthApi {
           ? const AuthFailure('wrong_role', 403) : error;
       if (failure.invalidSession) _reject(failure);
       throw failure;
+    } finally {
+      _inFlight.remove(pending);
+      pending.complete();
     }
   }
 
