@@ -12,6 +12,7 @@ import 'brand_logo.dart';
 import 'catalog_panel.dart';
 import 'ordering_panel.dart';
 import 'update_gate.dart';
+import 'retained_tabs.dart';
 
 enum AppChannel { admin, customer }
 
@@ -134,35 +135,34 @@ class _FoundationShellState extends State<_FoundationShell> {
           if (widget.updatePanel != null)
             Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
           Expanded(
-            child: !admin && cartOpen
+            child: admin
+                ? LazyPageStack(index:selected,pages:[
+                    AdminOrdersPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,
+                      overview:true,openOrders:openOrders,overviewHeader:SalesOverviewCard(client:AdminOrderClient(widget.api,widget.token),
+                        sessionError:widget.sessionError)),
+                    AdminOrdersTabs(key:ValueKey('admin-orders:$orderSerial'),client:AdminOrderClient(widget.api,widget.token),
+                      sessionError:widget.sessionError,initialOrderId:targetOrderId),
+                    AdminCrmPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,openOrder:openNotifiedOrder),
+                    CatalogPanel(admin:true,api:widget.api,token:widget.token,sessionError:widget.sessionError),
+                    ListView(padding:const EdgeInsets.all(12),children:[
+                      Text(widget.account.email),const Text('Quản trị viên'),
+                      ContactSettings(api:widget.api,token:widget.token,sessionError:widget.sessionError),
+                      OutlinedButton(onPressed:widget.logout,child:const Text('Đăng xuất')),
+                    ]),
+                  ])
+                : cartOpen
                 ? CartPanel(client: ordering, sessionError: widget.sessionError,
                     openAccount: openAccount, openOrders: openOrders)
-                : !admin && selected == 3
+                : selected == 3
                 ? CustomerOrdersTabs(key: ValueKey('customer:$orderSerial'), client: ordering, sessionError: widget.sessionError,
                     openCart: openCart, initialOrderId: targetOrderId)
-                : admin && (selected == 0 || selected == 1)
-                ? AdminOrdersPanel(key: ValueKey('admin:$selected:$orderSerial'), client: AdminOrderClient(widget.api,widget.token),
-                    sessionError: widget.sessionError, overview: selected == 0, openOrders: openOrders,
-                    initialOrderId: selected == 1 ? targetOrderId : null,
-                    overviewHeader: selected == 0 ? SalesOverviewCard(client: AdminOrderClient(widget.api,widget.token),
-                      sessionError: widget.sessionError) : null)
-                : admin && selected == 2
-                ? AdminCrmPanel(client: AdminOrderClient(widget.api,widget.token),
-                    sessionError: widget.sessionError, openOrder: openNotifiedOrder)
                 : selected == accountIndex
-                ? (admin
-                    ? ListView(padding: const EdgeInsets.all(12), children: [
-                        Text(widget.account.email),
-                        const Text('Quản trị viên'),
-                        ContactSettings(api: widget.api, token: widget.token, sessionError: widget.sessionError),
-                        OutlinedButton(onPressed: widget.logout, child: const Text('Đăng xuất')),
-                      ])
-                    : AccountPanel(account: widget.account, token: widget.token,
+                ? AccountPanel(account: widget.account, token: widget.token,
                         api: widget.api, logout: widget.logout, sessionError: widget.sessionError,
-                        checkUpdate: widget.checkUpdate))
-                : selected == productsIndex || (!admin && selected == 2)
-                ? CatalogPanel(key: ValueKey('catalog:$selected'), admin: admin, quick: !admin && selected == 2, api: widget.api, token: widget.token,
-                    sessionError: widget.sessionError, onAdd: admin ? null : (items) async {
+                        checkUpdate: widget.checkUpdate)
+                : selected == productsIndex || selected == 2
+                ? CatalogPanel(key: ValueKey('catalog:$selected'), admin: false, quick: selected == 2, api: widget.api, token: widget.token,
+                    sessionError: widget.sessionError, onAdd: (items) async {
                       await ordering.add(items);
                       if (context.mounted) {
                         tandoToast(context, 'Đã thêm vào giỏ hàng.');

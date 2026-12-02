@@ -1,6 +1,6 @@
 import type {IncomingMessage, ServerResponse} from "node:http";
 import type {Prisma, PrismaClient} from "@prisma/client";
-import {accountFor, requireRole} from "./accounts";
+import {accountFor, directSalesReady, requireRole} from "./accounts";
 import {ApiError, NeonAuth, checkOrigin, sessionToken} from "./neon-auth";
 import {field, json, keys} from "./request-fields";
 
@@ -43,11 +43,12 @@ export function salesWindow(period:Period,date:string){
 function inWindow(window:ReturnType<typeof salesWindow>):Prisma.OrderWhereInput{
   return {status:"COMPLETED",completedAt:{gte:window.from,lt:window.to}};
 }
-const customerSelect={id:true,code:true,name:true,storeName:true,phone:true,user:{select:{email:true,active:true}}} as const;
+const customerSelect={id:true,code:true,name:true,storeName:true,phone:true,updatedAt:true,user:{select:{email:true,active:true}}} as const;
+const crmCustomer:Prisma.CustomerWhereInput={OR:[{userId:null},{user:{role:"CUSTOMER"}}]};
 type Customer=Prisma.CustomerGetPayload<{select:typeof customerSelect}>;
 function customerInfo(c:Customer){
   const {user,...rest}=c;
-  return {...rest,email:user.email,active:user.active};
+  return {...rest,email:user?.email??null,active:user?.active??null,accountState:user?(user.active?"LINKED":"LOCKED"):"MANUAL"};
 }
 async function customerStats(tx:Tx,ids:string[],now:Date){
   if(!ids.length)return new Map<string,{lastPurchaseAt:Date|null;monthVnd:string;lifetimeVnd:string;completedOrders:number}>();
@@ -69,35 +70,41 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   keys(b,["query","filter","offset"]);
   const query=field(b,"query",100,0),skip=offset(b.offset);
   const filter=choice(b.filter,["ALL","STALE","NEVER"] as const);
+  const ready=await directSalesReady(tx);
   const where:Prisma.CustomerWhereInput={
-    user:{role:"CUSTOMER"},
-    ...(query?{OR:[{code:{contains:query}},{name:{contains:query}},{storeName:{contains:query}},
+    AND:[crmCustomer,...(query?[{OR:[{code:{contains:query}},{name:{contains:query}},{storeName:{contains:query}},
       {phone:{contains:query}},{user:{email:{contains:query.toLowerCase()}}},
-      {addresses:{some:{OR:[{phone:{contains:query}},{recipient:{contains:query}},{address:{contains:query}}]}}}]}:{}),
+      ...(ready?[{activation:{email:{contains:query.toLowerCase()}}}]:[]),
+      {addresses:{some:{OR:[{phone:{contains:query}},{recipient:{contains:query}},{address:{contains:query}}]}}}]}]:[])],
     ...(filter==="STALE"?{orders:{some:completed,none:{status:"COMPLETED",completedAt:{gte:staleBefore(now)}}}}:
       filter==="NEVER"?{orders:{none:completed}}:{})
   };
   const data=await tx.customer.findMany({where,select:customerSelect,orderBy:[{name:"asc"},{id:"asc"}],skip,take:pageSize+1});
   const page=data.slice(0,pageSize);
   const stats=await customerStats(tx,page.map(c=>c.id),now);
-  return {customers:page.map(c=>({...customerInfo(c),...statsFor(stats,c.id)})),
+  const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:page.map(c=>c.id)}},select:{customerId:true,email:true,expiresAt:true}}):[];
+  return {customers:page.map(c=>({...customerInfo(c),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
     nextOffset:data.length>pageSize?skip+pageSize:null,staleBefore:staleBefore(now)};
 }
+function activationInfo(pending:{email:string;expiresAt:Date}|null|undefined){
+  return pending?{accountState:"PENDING",activationEmail:pending.email,activationExpiresAt:pending.expiresAt}:{};
+}
 async function customerProfile(tx:Tx,id:string,now:Date){
-  const c=await tx.customer.findFirst({where:{id,user:{role:"CUSTOMER"}},select:{...customerSelect,
+  const c=await tx.customer.findFirst({where:{id,AND:[crmCustomer]},select:{...customerSelect,
     notes:true,invoice:true,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],select:{
       id:true,label:true,recipient:true,phone:true,address:true,isDefault:true,
     },take:100}}});
   if(!c)throw new ApiError(404,"not_found");
   const {notes,invoice,addresses,...basic}=c;
   const stats=await customerStats(tx,[id],now);
-  return {customer:{...customerInfo(basic),...statsFor(stats,id),notes,addresses,
+  const pending=await directSalesReady(tx)?await tx.customerActivation.findUnique({where:{customerId:id}}):null;
+  return {customer:{...customerInfo(basic),...statsFor(stats,id),...activationInfo(pending),notes,addresses,
     invoice:invoice?{legalName:invoice.legalName,taxCode:invoice.taxCode,billingAddress:invoice.billingAddress,invoiceEmail:invoice.invoiceEmail}:null}};
 }
 async function customerHistory(tx:Tx,id:string,kind:"orders"|"skus",b:Record<string,unknown>){
   keys(b,["offset"]);
   const skip=offset(b.offset);
-  if(!await tx.customer.findFirst({where:{id,user:{role:"CUSTOMER"}},select:{id:true}}))throw new ApiError(404,"not_found");
+  if(!await tx.customer.findFirst({where:{id,AND:[crmCustomer]},select:{id:true}}))throw new ApiError(404,"not_found");
   if(kind==="orders"){
     const data=await tx.order.findMany({where:{customerId:id},select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,completedAt:true},
       orderBy:[{createdAt:"desc"},{id:"desc"}],skip,take:pageSize+1});
@@ -148,7 +155,7 @@ async function report(tx:Tx,b:Record<string,unknown>){
       const map=new Map(data.map(x=>[x.id,x]));
       for(const x of chunk){
         const c=map.get(x.customerId);
-        add(grouped,x.customerId,c?[c.storeName||c.name,c.code].join(" · "):"Khách hàng không xác định",
+        add(grouped,x.customerId,c?[c.storeName||c.name,c.code].filter(Boolean).join(" · "):"Khách hàng không xác định",
           x._sum.totalVnd??0n,null,x._count._all);
       }
     }

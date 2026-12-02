@@ -35,6 +35,8 @@ model User {
   revisions OrderRevision[]
   notifications Notification[]
   deviceTokens DeviceToken[]
+  customerActivations CustomerActivation[]
+  customerChanges CustomerChange[]
 
 
   @@map("users")
@@ -42,15 +44,17 @@ model User {
 
 model Customer {
   id String @id @default(cuid())
-  userId String @unique
-  code String @unique
+  userId String? @unique
+  code String? @unique
   name String
   storeName String?
   phone String?
   notes String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict)
+  activation CustomerActivation?
+  changes CustomerChange[]
   addresses CustomerAddress[]
   invoice CustomerInvoice?
   orders Order[]
@@ -300,4 +304,30 @@ model SalesContact {
   id String @id
   phone String
   @@map("sales_contact")
+}
+
+// LOT 07A: explicit admin-authorized enrollment, separate from Neon credentials.
+model CustomerActivation {
+  customerId String @id
+  email String @unique
+  expiresAt DateTime
+  actorId String
+  createdAt DateTime @default(now())
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@map("customer_activations")
+}
+
+model CustomerChange {
+  id String @id
+  customerId String
+  actorId String
+  kind String
+  requestHash String
+  detailsJson String
+  createdAt DateTime @default(now())
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([customerId, createdAt])
+  @@map("customer_changes")
 }

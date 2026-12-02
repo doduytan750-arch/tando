@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { directSalesPlan, migrateDirectSales, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -493,4 +493,44 @@ test("contact migration is additive and requires exact intake receipts",async()=
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202010000_sales_contact'");
   await assert.rejects(runMaintenance(db,"verify-contact",plan));
   await assert.rejects(migrateContact(db,plan));
+}));
+
+test("direct sales rebuild preserves dependent rows, null identity and pinned receipts",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await assert.rejects(migrateDirectSales(db,plan),/verified sales contact/);
+  await migrateContact(db,plan);
+  const admin=(await db.execute("SELECT id FROM users WHERE role='ADMIN'")).rows[0].id;
+  await db.execute("INSERT INTO users(id,authSubject,email,updatedAt) VALUES ('fixture-user','fixture-subject','fixture@example.invalid','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO customers(id,userId,code,name,updatedAt) VALUES ('fixture-customer','fixture-user','KH-fixture','Fixture','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO customer_addresses(id,customerId,label,recipient,phone,address,updatedAt) VALUES ('addr','fixture-customer','Home','Fixture','000','Synthetic','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO address_locations VALUES ('addr',10.1,105.2)");
+  await db.execute("INSERT INTO customer_invoices(customerId,legalName) VALUES ('fixture-customer','Fixture')");
+  await db.execute("INSERT INTO customer_carts VALUES ('fixture-customer','version','[]','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO orders(id,customerId,code,idempotencyKey,totalVnd,recipient,phone,addressSnapshot,updatedAt) VALUES ('order','fixture-customer','DH-fixture','idem',400,'Fixture','000','Synthetic','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO order_items(id,orderId,skuSnapshot,nameSnapshot,unitSnapshot,quantity,unitPriceVnd,lineTotalVnd) VALUES ('line','order','SKU','Fixture','Cai',2,200,400)");
+  await db.execute({sql:"INSERT INTO order_status_history(id,orderId,actorId,toStatus) VALUES ('history','order',?,'NEW')",args:[admin]});
+  await db.execute("INSERT INTO order_checkouts VALUES ('order','hash','{}')");
+  await db.execute({sql:"INSERT INTO order_revisions(id,orderId,actorId,requestHash,kind,reason,beforeJson,afterJson) VALUES ('revision','order',?,'hash','EDIT','fixture','{}','{}')",args:[admin]});
+  const tables=["customers","customer_addresses","address_locations","customer_invoices","customer_carts","orders","order_items","order_status_history","order_checkouts","order_revisions"];
+  const before=await Promise.all(tables.map(async t=>(await db.execute('SELECT * FROM "'+t+'"')).rows));
+  assert.equal(directSalesPlan().schema.length,5);
+  const migrated=await migrateDirectSales(db,plan);
+  assert.equal(migrated.directSales,true);
+  const after=await Promise.all(tables.map(async t=>(await db.execute('SELECT * FROM "'+t+'"')).rows));
+  assert.deepEqual(after,before);
+  await db.execute("INSERT INTO customers(id,name,updatedAt) VALUES ('manual-a','Manual A','2026-12-02T00:00:00Z'),('manual-b','Manual B','2026-12-02T00:00:00Z')");
+  assert.equal((await db.execute("SELECT count(*) AS n FROM customers WHERE userId IS NULL AND code IS NULL")).rows[0].n,2);
+  assert.deepEqual(await migrateDirectSales(db,plan),migrated);
+  const readOnly={execute:async(sql)=>{
+    const statement=typeof sql==="string"?sql:sql.sql;
+    assert.match(statement,/^\s*(SELECT|PRAGMA foreign_key_check)/i);
+    return db.execute(sql);
+  }};
+  assert.deepEqual(await runMaintenance(readOnly,"verify-direct-sales",plan),migrated);
+  assert.equal((await db.execute("PRAGMA foreign_key_check")).rows.length,0);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202020000_direct_sales'");
+  await assert.rejects(runMaintenance(db,"verify-direct-sales",plan));
+  await assert.rejects(migrateDirectSales(db,plan));
 }));

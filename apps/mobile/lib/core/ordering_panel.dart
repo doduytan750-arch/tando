@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_panel.dart';
 import 'ui_feedback.dart';
+import 'retained_tabs.dart';
 
 String orderTime(Object? value) {
   final time = DateTime.tryParse(asText(value));
@@ -211,13 +212,10 @@ class CustomerOrdersTabs extends StatelessWidget {
   final VoidCallback openCart;
   final String? initialOrderId;
   @override
-  Widget build(BuildContext context) => DefaultTabController(length:2,child:Column(children:[
-    const TabBar(tabs:[Tab(text:'Đơn'),Tab(text:'SP đã mua')]),
-    Expanded(child:TabBarView(children:[
+  Widget build(BuildContext context) => RetainedTabs(labels:const ['Đơn','SP đã mua'],pages:[
       OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId),
       PurchasedProductsPanel(client:client,sessionError:sessionError,openCart:openCart),
-    ])),
-  ]));
+    ]);
 }
 
 class PurchasedProductsPanel extends StatefulWidget {

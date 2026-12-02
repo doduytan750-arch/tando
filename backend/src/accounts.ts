@@ -1,22 +1,41 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient, User } from "@prisma/client";
+import type { Prisma, PrismaClient, User } from "@prisma/client";
 import { ApiError, type Identity } from "./neon-auth";
 
+export async function directSalesReady(db: Prisma.TransactionClient) {
+  const rows=await db.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('customer_activations','customer_changes')`;
+  return rows.length===2;
+}
 export async function accountFor(db: PrismaClient, identity: Identity): Promise<User> {
-  let user = await db.user.findUnique({where: {authSubject: identity.subject}});
-  if (!user) {
-    try {
-      user = await db.user.create({data: {
-        authSubject: identity.subject, email: identity.email, role: "CUSTOMER",
-        customer: {create: {code: "KH-" + randomUUID(), name: identity.name}},
-      }});
-    } catch (error) {
-      if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "P2002") throw error;
-      user = await db.user.findUnique({where: {authSubject: identity.subject}});
-      if (!user) throw new ApiError(409, "account_conflict");
+  let user=await db.user.findUnique({where:{authSubject:identity.subject}});
+  if(!user){
+    try{
+      user=await db.$transaction(async tx=>{
+        const previous=await tx.user.findUnique({where:{authSubject:identity.subject}});
+        if(previous)return previous;
+        if(await tx.user.findUnique({where:{email:identity.email}}))throw new ApiError(409,"account_conflict");
+        const pending=await directSalesReady(tx)?await tx.customerActivation.findUnique({where:{email:identity.email}}):null;
+        if(!pending)return tx.user.create({data:{authSubject:identity.subject,email:identity.email,role:"CUSTOMER",
+          customer:{create:{code:"KH-"+randomUUID(),name:identity.name}}}});
+        if(pending.expiresAt.getTime()<=Date.now())throw new ApiError(409,"activation_expired");
+        const account=await tx.user.create({data:{authSubject:identity.subject,email:identity.email,role:"CUSTOMER"}});
+        const code="KH-"+randomUUID();
+        const changed=await tx.customer.updateMany({where:{id:pending.customerId,userId:null,code:null},data:{userId:account.id,code}});
+        if(changed.count!==1)throw new ApiError(409,"account_conflict");
+        await tx.customerActivation.delete({where:{customerId:pending.customerId}});
+        await tx.customerChange.create({data:{id:randomUUID(),customerId:pending.customerId,actorId:account.id,kind:"ACTIVATE",
+          requestHash:"verified-neon-identity",detailsJson:JSON.stringify({code,authorizedBy:pending.actorId})}});
+        return account;
+      });
+    }catch(error){
+      const committed=await db.user.findUnique({where:{authSubject:identity.subject}});
+      if(committed)user=committed;
+      else if(typeof error==="object"&&error!==null&&"code" in error&&error.code==="P2002")
+        throw new ApiError(409,"account_conflict");
+      else throw error;
     }
   }
-  if (!user.active || user.email !== identity.email) throw new ApiError(403, "account_unavailable");
+  if(!user.active||user.email!==identity.email)throw new ApiError(403,"account_unavailable");
   return user;
 }
 export function requireRole(user: User, role: "ADMIN" | "CUSTOMER") {

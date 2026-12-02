@@ -82,13 +82,13 @@ class ProductionGateTests(unittest.TestCase):
                     {"name":"Require actual deployment and read-only smoke","status":"completed","conclusion":"success"}]}]}
             if "/actions/runs/3/jobs?" in path:
                 return {"jobs":[{"name":"database","status":"completed","conclusion":"success","steps":[
-                    {"name":"Verify deployed polish API after contact verification" if read_only else "Verify deployed polish API after contact migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
+                    {"name":"Verify deployed direct sales API after direct sales verification" if read_only else "Verify deployed direct sales API after direct sales migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
             raise AssertionError(path)
         gate.verify_intake_rollout(SHA,get)
         gate.verify_intake_rollout(SHA,lambda p:get(p,read_only=True))
-        with self.assertRaisesRegex(RuntimeError,"successful contact migration"):
+        with self.assertRaisesRegex(RuntimeError,"successful direct sales migration"):
             gate.verify_intake_rollout(SHA,lambda p:get(p,True,True))
-        with self.assertRaisesRegex(RuntimeError,"successful contact migration"):
+        with self.assertRaisesRegex(RuntimeError,"successful direct sales migration"):
             gate.verify_intake_rollout(SHA,lambda p:get(p,True))
 
     def test_release_gates(self):

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'admin_order_panel.dart';
 import 'auth_api.dart';
+import 'manual_customer.dart';
+import 'retained_tabs.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 import 'ordering_panel.dart' show orderTime, orderStatus;
 
@@ -76,10 +78,15 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
     if(orderId!=null){widget.openOrder(orderId);}
     else {await load();}
   }
+  Future<void> addCustomer()async{
+    final result=await editManualCustomer(context,widget.client,widget.sessionError);
+    if(mounted&&result!=null)await load();
+  }
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
     padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
       Text('Quản lý khách hàng',style:Theme.of(context).textTheme.titleLarge),
+      FilledButton.icon(onPressed:busy?null:addCustomer,icon:const Icon(Icons.person_add),label:const Text('Thêm khách hàng')),
       TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
         decoration:InputDecoration(labelText:'Tên, mã KH, điện thoại, email, địa chỉ',counterText:'',
           suffixIcon:IconButton(tooltip:'Tìm khách hàng',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
@@ -96,7 +103,7 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
         title:Text(_customerName(c)),isThreeLine:true,
         subtitle:Text('${asText(c['code'])} · ${asText(c['phone'])}\nMua gần nhất: ${_last(c['lastPurchaseAt'])}'
           '\nTháng: ${crmMoney(c['monthVnd'])} · Tích lũy: ${crmMoney(c['lifetimeVnd'])}'
-          '${c['active']==false?'\nTài khoản đã khóa':''}'),
+          '\n${customerAccountLabel(c)}'),
         trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c))),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
@@ -131,19 +138,29 @@ class _CustomerPageState extends State<_CustomerPage>{
   @override
   Widget build(BuildContext context){
     final c=customer;
-    return DefaultTabController(length:3,child:Scaffold(
+    return Scaffold(
       appBar:AppBar(title:Text(c==null?'Hồ sơ khách hàng':_customerName(c)),
-        actions:[IconButton(tooltip:'Tải lại hồ sơ',onPressed:busy?null:load,icon:const Icon(Icons.refresh))],
-        bottom:c==null?null:const TabBar(tabs:[Tab(text:'Hồ sơ'),Tab(text:'Đơn hàng'),Tab(text:'SKU đã mua')])),
+        actions:[IconButton(tooltip:'Tải lại hồ sơ',onPressed:busy?null:load,icon:const Icon(Icons.refresh))]),
       body:c==null?Column(children:[if(busy)const LinearProgressIndicator(),_error(error),
         if(!busy)TextButton(onPressed:load,child:const Text('Thử lại'))]):
-      TabBarView(children:[
+      RetainedTabs(labels:const ['Hồ sơ','Đơn hàng','SKU đã mua'],pages:[
         ListView(padding:const EdgeInsets.all(12),children:[
           Text(_customerName(c),style:Theme.of(context).textTheme.titleLarge),
-          Text('Mã KH: ${asText(c['code'])}'),
+          if(c['code']!=null)Text('Mã KH: ${asText(c['code'])}'),
           Text('Điện thoại: ${asText(c['phone'])}'),
           Text('Email: ${asText(c['email'])}'),
-          Text('Tài khoản: ${c['active']==true?'Đang hoạt động':'Đã khóa'}'),
+          Text('Tài khoản: ${customerAccountLabel(c)}'),
+          if(c['activationEmail']!=null)Text('Email chờ xác minh: ${asText(c['activationEmail'])}'),
+          if(manualCustomer(c))Wrap(spacing:8,children:[
+            OutlinedButton.icon(onPressed:busy?null:()async{
+              final changed=await editManualCustomer(context,widget.client,widget.sessionError,initial:c);
+              if(mounted&&changed!=null)await load();
+            },icon:const Icon(Icons.edit),label:const Text('Sửa hồ sơ')),
+            FilledButton.icon(onPressed:busy?null:()async{
+              final changed=await activateManualCustomer(context,widget.client,widget.sessionError,c);
+              if(mounted&&changed==true)await load();
+            },icon:const Icon(Icons.person_add),label:Text(c['accountState']=='PENDING'?'Quản lý kích hoạt':'Tạo tài khoản')),
+          ]),
           if(asText(c['notes']).isNotEmpty)Text('Ghi chú: ${asText(c['notes'])}'),
           const Divider(),
           Text('Mua gần nhất: ${_last(c['lastPurchaseAt'])}'),
@@ -169,7 +186,7 @@ class _CustomerPageState extends State<_CustomerPage>{
         _CustomerHistory(id:widget.id,kind:'orders',client:widget.client,sessionError:widget.sessionError),
         _CustomerHistory(id:widget.id,kind:'skus',client:widget.client,sessionError:widget.sessionError),
       ]),
-    ));
+    );
   }
 }
 class _CustomerHistory extends StatefulWidget{
@@ -274,7 +291,8 @@ class _SalesOverviewCardState extends State<SalesOverviewCard>{
 }
 
 class AdminSalesPage extends StatefulWidget{
-  const AdminSalesPage({super.key,required this.client,required this.sessionError});
+  const AdminSalesPage({super.key,required this.client,required this.sessionError,this.embedded=false});
+  final bool embedded;
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   @override
@@ -311,7 +329,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
   @override
   Widget build(BuildContext context){
     final r=report;
-    return Scaffold(appBar:AppBar(title:const Text('Báo cáo doanh số')),body:RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    final body=RefreshIndicator(onRefresh:()=>load(),child:ListView(
       padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
         const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
         DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
@@ -348,6 +366,19 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
         ],
         TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại báo cáo')),
       ],
-    )));
+    ));
+    return widget.embedded?body:Scaffold(appBar:AppBar(title:const Text('Báo cáo doanh số')),body:body);
   }
+}
+
+class AdminOrdersTabs extends StatelessWidget{
+  const AdminOrdersTabs({super.key,required this.client,required this.sessionError,this.initialOrderId});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final String? initialOrderId;
+  @override
+  Widget build(BuildContext context)=>RetainedTabs(labels:const ['Đơn','Doanh số'],pages:[
+    AdminOrdersPanel(client:client,sessionError:sessionError,initialOrderId:initialOrderId),
+    AdminSalesPage(client:client,sessionError:sessionError,embedded:true),
+  ]);
 }

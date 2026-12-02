@@ -19,6 +19,8 @@ const INTAKE_MIGRATION = "20261202000000_intake";
 const INTAKE_BLOB = "2b1f1c59f97df7dde387e650a0836c01db858c4b";
 const CONTACT_MIGRATION = "20261202010000_sales_contact";
 const CONTACT_BLOB = "5276ae43a3cfa68604070ad31f12c0fc0206577c";
+const DIRECT_MIGRATION = "20261202020000_direct_sales";
+const DIRECT_BLOB = "b505ecc2881807b9fd852ab760d65d3e4816b48d";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -106,6 +108,25 @@ export function contactPlan() {
   return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
 }
 
+// The reviewed rebuild preserves every dependent row; only customer nullability and
+// the activation/audit tables differ. BEGIN/COMMIT belong to local Prisma migration;
+// the remote runner owns the single libSQL write transaction.
+export function directSalesPlan() {
+  const raw=readFileSync(new URL("../prisma/migrations/20261202020000_direct_sales/migration.sql",import.meta.url));
+  const blob=createHash("sha1").update("blob "+raw.length+"\0").update(raw).digest("hex");
+  if(blob!==DIRECT_BLOB)throw new Refusal("Direct sales migration does not match reviewed Git blob.");
+  const all=raw.toString("utf8").replace(/^--[^\r\n]*$/gm,"").split(";").map(x=>x.trim()).filter(Boolean);
+  if(all[0]!=="BEGIN IMMEDIATE"||all.at(-1)!=="COMMIT")throw new Refusal("Unexpected direct sales transaction.");
+  const steps=all.slice(1,-1);
+  const allowed=new Set(["customers","customer_activations","customer_activations_email_key","customer_changes","customer_changes_customerId_createdAt_idx"]);
+  const schema=steps.flatMap(sql=>{
+    const match=/^CREATE (TABLE|(?:UNIQUE )?INDEX) "([A-Za-z0-9_]+)"\s/i.exec(sql);
+    return match&&allowed.has(match[2])?[{type:match[1]==="TABLE"?"table":"index",name:match[2],sql:normalize(sql)}]:[];
+  });
+  if(schema.length!==5||new Set(schema.map(x=>x.name)).size!==5)throw new Refusal("Unexpected direct sales objects.");
+  return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -124,7 +145,10 @@ export async function inspect(client, plan = reviewedPlan()) {
   const ordering = orderingPlan();
   const intake = intakePlan();
   const contact = contactPlan();
-  const hasContact = exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema,...intake.schema,...contact.schema]});
+  const direct=directSalesPlan();
+  const contactSchema=[...plan.schema,...extension.schema,...ordering.schema,...intake.schema,...contact.schema];
+  const hasDirect=exactSchema(rows,{schema:[...contactSchema.filter(x=>x.name!=="customers"),...direct.schema]});
+  const hasContact = hasDirect || exactSchema(rows, {schema:contactSchema});
   const hasIntake = hasContact || exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema,...intake.schema]});
   const hasOrdering = hasIntake || exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema]});
   const hasCatalog = hasOrdering || exactSchema(rows, {schema:[...plan.schema,...extension.schema]});
@@ -139,18 +163,21 @@ export async function inspect(client, plan = reviewedPlan()) {
   const orderReceipt = receipt.rows.find(row => row.migration === ORDERING_MIGRATION);
   const intakeReceipt = receipt.rows.find(row => row.migration === INTAKE_MIGRATION);
   const contactReceipt = receipt.rows.find(row => row.migration === CONTACT_MIGRATION);
+  const directReceipt=receipt.rows.find(row=>row.migration===DIRECT_MIGRATION);
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
     (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
     (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt) &&
     (hasIntake ? intakeReceipt?.sha256 === intake.sha256 : !intakeReceipt) &&
-    (hasContact ? contactReceipt?.sha256 === contact.sha256 : !contactReceipt);
+    (hasContact ? contactReceipt?.sha256 === contact.sha256 : !contactReceipt) &&
+    (hasDirect ? directReceipt?.sha256===direct.sha256 : !directReceipt);
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
     ...(hasCatalog && applied ? {catalog:true} : {}),
     ...(hasOrdering && applied ? {ordering:true} : {}),
     ...(hasIntake && applied ? {intake:true} : {}),
-    ...(hasContact && applied ? {contact:true} : {}) };
+    ...(hasContact && applied ? {contact:true} : {}),
+    ...(hasDirect && applied ? {directSales:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The
@@ -751,6 +778,28 @@ export async function migrateOrderingWithProviderRecovery(client, raw, runId, pl
   return migrateOrdering(client,plan,{providerRecovery:recovery});
 }
 
+export async function migrateDirectSales(client,plan=reviewedPlan()){
+  const extension=directSalesPlan();
+  const tx=await client.transaction("write");
+  try{
+    const before=await inspect(tx,plan);
+    if(before.state!=="INITIALIZED"||before.contact!==true)throw new Refusal("Direct sales requires verified sales contact receipts.");
+    if(!before.directSales){
+      const fkBefore=await tx.execute("PRAGMA foreign_key_check");
+      if(fkBefore.rows.length)throw new Refusal("Existing foreign key violation; no rebuild.");
+      await tx.batch([...extension.steps,
+        {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[DIRECT_MIGRATION,extension.sha256]}]);
+    }
+    const after=await inspect(tx,plan),fk=await tx.execute("PRAGMA foreign_key_check");
+    if(after.state!=="INITIALIZED"||after.directSales!==true||fk.rows.length)throw new Refusal("Direct sales readback failed; no commit.");
+    await tx.commit();
+  }catch(e){try{await tx.rollback();}catch{}throw e;}finally{tx.close();}
+  const after=await inspect(client,plan);
+  if(after.state!=="INITIALIZED"||after.directSales!==true)throw new Refusal("Direct sales post-commit verification failed; inspect before retry.");
+  console.log("Direct sales schema, preserved rows and migration receipts verified");
+  return after;
+}
+
 export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   // A single owner command can finish first-time initialization or stop
   // cleanly on an already-initialized database; no repeated DDL on retry.
@@ -780,6 +829,13 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     console.log("Sales contact schema and receipts verified (read only)");
     return before;
   }
+  if(mode==="verify-direct-sales"){
+    if(before.state!=="INITIALIZED"||before.directSales!==true)throw new Refusal("Verified direct sales schema and receipts required.");
+    const fk=await client.execute("PRAGMA foreign_key_check");
+    if(fk.rows.length)throw new Refusal("Direct sales foreign key check failed.");
+    return before;
+  }
+  if(mode==="migrate-direct-sales")return migrateDirectSales(client,plan);
   if (mode === "migrate-contact") return migrateContact(client,plan);
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-intake") return migrateIntake(client, plan);
@@ -792,7 +848,7 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-direct-sales", "verify-direct-sales"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
