@@ -384,11 +384,37 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
   String? error;
   Map<String,dynamic>? report;
   List<Map<String,dynamic>> entries=[];
+  Future<void>? _activeLoad;
   @override
   void initState(){super.initState();load();}
-  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(pageOffset:offset);}
-  Future<void> load({int pageOffset=0})async{
-    if(busy)return;
+
+  Future<void> refresh() async {
+    // Pull-to-refresh can happen during pagination or an automatic reload.
+    // Wait for that read, then invalidate and reload the current page.
+    final active = _activeLoad;
+    if (active != null) await active;
+    if (!mounted) return;
+    await load(pageOffset: offset, force: true);
+  }
+
+  Future<void> load({int pageOffset=0, bool force=false}) async {
+    final active = _activeLoad;
+    if (active != null) {
+      await active;
+      return;
+    }
+    if (!mounted) return;
+    if (force) refreshReads(retainedApi, retainedDomains);
+    final operation = _load(pageOffset: pageOffset);
+    _activeLoad = operation;
+    try {
+      await operation;
+    } finally {
+      _activeLoad = null;
+    }
+  }
+
+  Future<void> _load({required int pageOffset})async{
     retainedReadStarted();
     setState((){busy=true;error=null;offset=pageOffset;});
     try{

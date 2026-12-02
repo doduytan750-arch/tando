@@ -188,12 +188,15 @@ void main(){
     await tester.pumpAndSettle();
     expect(offsets, [0, 20]);
     expect(find.text('Page 20'), findsOneWidget);
-    // Exercise the pull gesture's actual handler without depending on the
-    // RefreshIndicator entrance animation or the fake test clock.
-    final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
-    await tester.pump();
-    await refresh;
+    // Wait explicitly for the paginated response to finish. Exercise the
+    // same callback wired to the pull gesture and the refresh button.
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    final before = session.readRevision(ReadDomain.reports);
+    final indicator = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    await indicator.onRefresh();
     await tester.pumpAndSettle();
+    expect(session.readRevision(ReadDomain.reports), before + 1,
+      reason: 'Manual report refresh must invalidate its RAM cache');
     expect(offsets, [0, 20, 20]);
     expect(find.text('Page 20'), findsOneWidget);
     expect(find.text('Page 0'), findsNothing);
