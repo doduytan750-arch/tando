@@ -105,6 +105,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
       final raw = (await widget.client.call('invoice')).data['invoice'];
       final bill = raw == null ? null : row(raw);
       for (final entry in a) { itemId(entry); }
+      retainedReadCheck();
       if (!mounted) return;
       setState(() {
         cart = c; addresses = a; invoice = bill;
@@ -283,11 +284,12 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
     if(busy||(more&&next==null)){
       return;
     }
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
       final reply=await retainedPages((offset)=>widget.client.call('orders/purchased-products',method:'POST',body:{'offset':offset}),'products',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['products']);
+      retainedReadCheck();
       if(mounted){
         setState((){products=more?[...products,...data]:data;next=reply.data['nextOffset'] as int?;
           if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
@@ -385,7 +387,6 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
     if(id==null)return;
     _pendingOrder=null;
     _openingOrder=true;
-    refreshReads(widget.client.api,{ReadDomain.orders});
     open({'id':id}).whenComplete((){
       _openingOrder=false;
       _deliverOrder();
@@ -400,11 +401,12 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
   Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
   Future<void> load({bool more=false,bool retain=false}) async {
     if (busy || (more && next == null)) return;
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState(() {busy = true;error = null;});
     try {
       final result=await retainedPages((offset)=>widget.client.call('orders/search',method:'POST',body:{'offset':offset}),'orders',retain?pages:1,start:more?next!:0);
       final data = rows(result.data['orders']);
+      retainedReadCheck();
       if (mounted) {
         setState(() {
           orders = more ? [...orders,...data] : data;

@@ -93,7 +93,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   }
   Future<void> _load({bool more = false,bool retain = false}) async {
     if (_busy || (more && _next == null)) return;
-    if (!more) retainedReadStarted();
+    retainedReadStarted();
     setState(() { _busy = true; _error = null; });
     try {
       final query = more || retain ? _appliedQuery : _query.text.trim();
@@ -105,6 +105,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       }), 'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       final products = rows(reply.data['products']);
       for (final p in products) { itemId(p); }
+      retainedReadCheck();
       if (!mounted) return;
       _groups = groups;
       _group = group;
@@ -245,7 +246,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             overflow: TextOverflow.ellipsis)),
         ],
         onChanged: _busy ? null : (value) {
-          setState(() { _group = value == '' ? null : value; _next = null; _products = []; });
+          setState(() { _group = value == '' ? null : value; _next = null; _products = []; _pages=1; });
           _load();
         },
       ),

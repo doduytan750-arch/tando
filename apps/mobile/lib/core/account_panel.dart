@@ -77,6 +77,7 @@ class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountP
         throw const AuthFailure('invalid_response');
       }
       for(final item in a) { itemId(item); }
+      retainedReadCheck();
       if (mounted) {
         setState(() {
           profile=p;addresses=a;invoice=bill;

@@ -144,7 +144,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
           if(api is SessionManager)api.invalidateReads({..._orderDomains,ReadDomain.notifications});
         }
       }
-      if(force&&!pushed)refreshReads(api,{ReadDomain.notifications});
+      if(force&&!pushed&&api is SessionManager)api.invalidateReads({ReadDomain.notifications});
       final reply=await call('notifications');
       if(mounted&&reply.data['unread'] is int){
         final count=reply.data['unread'] as int;
@@ -225,16 +225,21 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
   @override
   void initState(){super.initState();load();}
   void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
-  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> refresh()async{
+    final api=retainedApi;
+    if(api is SessionManager)api.invalidateReads(retainedDomains);
+    await load(retain:true);
+  }
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
       final reply=await retainedPages((offset)=>offset==0?call('notifications'):
         call('notifications/search',method:'POST',body:{'offset':offset}),
         'notifications',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['notifications']);
+      retainedReadCheck();
       if(mounted)setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
         if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
     }catch(e){fail(e);}
@@ -257,14 +262,14 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
       }
       return;
     }
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
     if(mounted)await load(retain:true);
   }
   Future<void> enable()async{
     if(busy)return;
     setState(()=>busy=true);
     final value=await widget.enablePush();
-    if(mounted){setState(()=>busy=false);tandoToast(context,value);}
+    if(mounted){setState(()=>busy=false);tandoToast(context,value);retainedFinished();}
   }
   @override
   Widget build(BuildContext context)=>AlertDialog(

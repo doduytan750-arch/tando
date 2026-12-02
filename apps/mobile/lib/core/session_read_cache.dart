@@ -114,6 +114,8 @@ class _SessionReadCache {
   final _writes = <ReadDomain, Set<Completer<void>>>{};
   bool _cleared = false;
 
+  bool hasExpired(ReadDomain domain) => _entries.values.any((e) => e.domain == domain && clock() >= e.expires);
+
   void invalidate(Set<ReadDomain> domains, {bool notify = true}) {
     for (final domain in domains) {
       revisions[domain] = (revisions[domain] ?? 0) + 1;
@@ -180,7 +182,7 @@ class _SessionReadCache {
         final payload = await flight.future;
         if (_cleared) throw const AuthFailure('session_changed');
         if ((revisions[domain] ?? 0) != revision) continue;
-        if (payload.length <= 512 * 1024) {
+        if (key.length <= 8192 && payload.length <= 512 * 1024) {
           _entries[key] = _CachedRead(domain, clock() + ttl, payload);
           if (_entries.length > 64) _entries.remove(_entries.keys.first);
         }

@@ -45,6 +45,7 @@ class _ContactSettingsState extends State<ContactSettings> with RetainedReads<Co
       if (value is! String || (value.isNotEmpty && !validContactPhone(value))) {
         throw const AuthFailure('invalid_response');
       }
+      if(!save)retainedReadCheck();
       if (mounted) {
         controller.text = value;
         savedValue=value;

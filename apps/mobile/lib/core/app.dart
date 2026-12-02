@@ -98,10 +98,14 @@ class _FoundationShellState extends State<_FoundationShell> {
   void openCart() => setState(() => cartOpen = true);
   void openAccount() => setState(() { cartOpen = false; selected = 4; });
   void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3; targetOrderId = null; orderSerial++; });
-  void openNotifiedOrder(String id) => setState(() {
-    cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3;
-    targetOrderId = id; orderSerial++;
-  });
+  void openNotifiedOrder(String id) {
+    final api=widget.api;
+    if(api is SessionManager)api.invalidateReads({ReadDomain.orders,ReadDomain.history});
+    setState(() {
+      cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3;
+      targetOrderId = id; orderSerial++;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {

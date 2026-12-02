@@ -266,6 +266,7 @@ class SessionManager implements AuthApi {
   Stream<Set<ReadDomain>> get readChanges => _reads.changes.stream;
   int readRevision(ReadDomain domain) => _reads.revisions[domain] ?? 0;
   Duration get readTime => _reads.clock();
+  bool hasExpiredRead(ReadDomain domain) => _reads.hasExpired(domain);
   void invalidateReads(Set<ReadDomain> domains, {bool notify = true}) {
     if (!_closed && !invalidated) _reads.invalidate(domains, notify: notify);
   }

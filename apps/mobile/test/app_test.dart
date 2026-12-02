@@ -188,6 +188,19 @@ void backgroundAndResume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('customer tabs retain draft and reuse fresh shared product queries',(tester)async{
+    final api=FakeApi('CUSTOMER'),store=FakeStore('test.signed');
+    await open(tester,AppChannel.customer,api,store);
+    await tap(tester,find.text('Sản phẩm'));
+    int searches()=>api.calls.where((x)=>x=='POST /api/v1/catalog/products/search').length;
+    expect(searches(),1);
+    await tester.enterText(find.byType(TextField),'Bản nháp');
+    await tap(tester,find.text('Đặt nhanh'));
+    expect(searches(),1);
+    await tap(tester,find.text('Sản phẩm'));
+    expect(find.text('Bản nháp'),findsOneWidget);
+    expect(searches(),1);
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
   setUp(() {

@@ -83,7 +83,6 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
     if(id==null)return;
     _pendingOrder=null;
     _openingOrder=true;
-    refreshReads(widget.client.api,{ReadDomain.orders});
     open(id).whenComplete((){
       _openingOrder=false;
       _deliverOrder();
@@ -100,7 +99,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
   Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
       final filter=more||retain?appliedQuery:query.text.trim();
@@ -108,6 +107,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
         'query':filter,'status':status,'offset':offset,
       }),'orders',retain?pages:1,start:more?next!:0);
       final items=rows(result.data['orders']);
+      retainedReadCheck();
       if(!mounted)return;
       setState((){
         appliedQuery=filter;orders=more?[...orders,...items]:items;
@@ -136,7 +136,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
     try{
       final order=row((await widget.client.call('orders/$id/export')).data['order']);
       if(mounted)await showOrderShare(context,order);
-    }catch(e){fail(e);}finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
+    }catch(e){fail(e);}finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
   }
   Future<void> createOrder()async{
     final created=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_DirectOrderPage(client:widget.client,sessionError:widget.sessionError)));

@@ -78,7 +78,7 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
     if (api is! SessionManager) return false;
     final at = _loadedAt;
     return at == null || api.readTime - at >= retainedTtl ||
-      retainedDomains.any((domain) => _revisions[domain] != api.readRevision(domain));
+      retainedDomains.any((domain) => _revisions[domain] != api.readRevision(domain) || api.hasExpiredRead(domain));
   }
 
   void retainedReadStarted() {
@@ -86,6 +86,14 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
     if (api is SessionManager) {
       _startedAt = api.readTime;
       _startedRevisions = {for (final d in retainedDomains) d: api.readRevision(d)};
+    }
+  }
+
+  void retainedReadCheck() {
+    final api = retainedApi;
+    if (api is SessionManager && retainedDomains.any((d) => _startedRevisions[d] != api.readRevision(d))) {
+      _pending = true;
+      throw const AuthFailure('data_changed');
     }
   }
 

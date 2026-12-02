@@ -20,6 +20,23 @@ class _CounterPageState extends State<CounterPage>{
   ]);
 }
 void main(){
+  testWidgets('notification selects first subtab without remount or losing state',(tester)async{
+    int orders=0,sales=0;
+    Widget shell(int serial)=>MaterialApp(home:Scaffold(body:RetainedTabs(selectFirstSerial:serial,
+      labels:const ['Đơn','Doanh số'],pages:[
+        CounterPage(label:'Đơn',opened:()=>orders++),
+        CounterPage(label:'Doanh số',opened:()=>sales++),
+      ])));
+    await tester.pumpWidget(shell(0));
+    await tester.tap(find.text('Tăng'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Doanh số'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Tăng'));await tester.pumpAndSettle();
+    await tester.pumpWidget(shell(1));await tester.pumpAndSettle();
+    expect(find.text('Đơn: 1'),findsOneWidget);
+    await tester.tap(find.text('Doanh số'));await tester.pumpAndSettle();
+    expect(find.text('Doanh số: 1'),findsOneWidget);
+    expect(orders,1);expect(sales,1);
+  });
   testWidgets('subtabs mount once, retain state and stay at top',(tester)async{
     int orders=0,sales=0;
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:RetainedTabs(labels:const ['Đơn','Doanh số'],pages:[

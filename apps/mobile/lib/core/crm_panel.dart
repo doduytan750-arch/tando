@@ -71,13 +71,14 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
     final search=more||retain?appliedQuery:query.text.trim();
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
       final result=await retainedPages((offset)=>widget.client.call('customers/search',method:'POST',body:{
         'query':search,'filter':filter,'offset':offset}),'customers',retain?pages:1,start:more?next!:0);
       final list=rows(result.data['customers']);
       final nextOffset=result.data['nextOffset'] as int?;
+      retainedReadCheck();
       if(mounted){
         setState((){
           appliedQuery=search;customers=more?[...customers,...list]:list;next=nextOffset;
@@ -162,6 +163,7 @@ class _CustomerPageState extends State<_CustomerPage> with RetainedReads<_Custom
     setState((){busy=true;error=null;});
     try{
       final c=row((await widget.client.call('customers/${widget.id}')).data['customer']);
+      retainedReadCheck();
       if(mounted)setState((){customer=c;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
@@ -253,12 +255,13 @@ class _CustomerHistoryState extends State<_CustomerHistory> with RetainedReads<_
   Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
-    if(!more)retainedReadStarted();
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
       final result=await retainedPages((offset)=>widget.client.call('customers/${widget.id}/${widget.kind}',method:'POST',body:{'offset':offset}),widget.kind,retain?pages:1,start:more?next!:0);
       final list=rows(result.data[widget.kind]);
       final nextOffset=result.data['nextOffset'] as int?;
+      retainedReadCheck();
       if(mounted)setState((){entries=more?[...entries,...list]:list;next=nextOffset;
         if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
     }catch(e){
@@ -325,6 +328,7 @@ class _SalesOverviewCardState extends State<SalesOverviewCard> with RetainedRead
       final result=await widget.client.call('reports/sales',method:'POST',body:{
         'period':'MONTH','date':crmDate(vietnamToday()),'dimension':'TIME','offset':0});
       if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
+      retainedReadCheck();
       if(mounted)setState((){report=result.data;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
@@ -393,6 +397,7 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
         if(period=='RANGE')'toDate':crmDate(toDate),...filters.data});
       final list=rows(result.data['rows']);
       if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
+      retainedReadCheck();
       if(mounted)setState((){report=result.data;entries=list;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
