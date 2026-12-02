@@ -90,8 +90,10 @@ void main(){
     await tester.pumpAndSettle();
     expect(find.textContaining('25.000đ'),findsOneWidget);
     expect(find.textContaining('Không còn bán'),findsOneWidget);
-    final buttons=find.byTooltip('Thêm 1 vào giỏ');
+    final buttons=find.byWidgetPredicate((widget) =>
+      widget is IconButton && widget.tooltip == 'Thêm 1 vào giỏ');
     expect(buttons,findsNWidgets(2));
+    expect(tester.widget<IconButton>(buttons.first).onPressed,isNotNull);
     expect(tester.widget<IconButton>(buttons.at(1)).onPressed,isNull);
     await tester.tap(buttons.first);await tester.pumpAndSettle();
     expect(api.writes,1);
