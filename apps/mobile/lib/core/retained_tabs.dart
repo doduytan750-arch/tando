@@ -66,6 +66,7 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
 
   bool _visible = false, _started = false, _scheduled = false, _pending = false;
   StreamSubscription<Set<ReadDomain>>? _changes;
+  AppLifecycleListener? _lifecycle;
   Duration? _loadedAt;
   Map<ReadDomain,int> _revisions = {};
   Map<ReadDomain,int> _startedRevisions = {};
@@ -130,6 +131,9 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
       _started = true;
       final api = retainedApi;
       if (api is SessionManager) {
+        // TickerMode may be unchanged across an OS background/resume cycle.
+        // Schedule after the frame so AuthGate's resume barrier remains in charge.
+        _lifecycle = AppLifecycleListener(onResume: _scheduleRetained);
         _changes = api.readChanges.listen((domains) {
           if (mounted && retainedDomains.any(domains.contains)) _scheduleRetained();
         });
@@ -141,6 +145,7 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
 
   @override
   void dispose() {
+    _lifecycle?.dispose();
     unawaited(_changes?.cancel());
     super.dispose();
   }

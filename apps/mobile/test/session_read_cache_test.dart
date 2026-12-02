@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/retained_tabs.dart';
 
 class _Store implements SessionStore {
   String? token = 'fixture.signed';
@@ -27,7 +29,86 @@ SessionManager _session(_Transport api,{Duration Function()? now}) =>
     SessionManager(api,_Store(),'fixture.signed',cacheClock:now,
       onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
 
+class _RetainedProbe extends StatefulWidget {
+  const _RetainedProbe({required this.session, required this.path});
+  final SessionManager session;
+  final String path;
+  @override
+  State<_RetainedProbe> createState() => _RetainedProbeState();
+}
+
+class _RetainedProbeState extends State<_RetainedProbe> with RetainedReads<_RetainedProbe> {
+  bool _busy = false;
+  @override
+  AuthApi get retainedApi => widget.session;
+  @override
+  Set<ReadDomain> get retainedDomains => const {ReadDomain.profile};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 5);
+  @override
+  bool get retainedBusy => _busy;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(reloadRetained());
+  }
+  @override
+  Future<void> reloadRetained() async {
+    _busy = true;
+    retainedReadStarted();
+    try {
+      await widget.session.call(widget.path, token: widget.session.handle);
+      if (!mounted) return;
+      retainedReadCheck();
+      retainedReadSucceeded();
+    } finally {
+      _busy = false;
+      if (mounted) retainedFinished();
+    }
+  }
+  @override
+  Widget build(BuildContext context) => Text(widget.path);
+}
+
 void main(){
+  testWidgets('resume refreshes expired visible reads, not fresh or hidden pages', (tester) async {
+    var clock = Duration.zero;
+    final api = _Transport(), session = _session(api, now: () => clock);
+    const profile = '/api/v1/me/profile', addresses = '/api/v1/me/addresses';
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    Widget shell(int selected) => MaterialApp(home: Scaffold(body: LazyPageStack(index: selected, pages: [
+      _RetainedProbe(session: session, path: profile),
+      _RetainedProbe(session: session, path: addresses),
+    ])));
+    Future<void> resumeAt(Duration at) async {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      clock = at;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(shell(0));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(shell(1));
+    await tester.pumpAndSettle();
+    expect(api.calls, ['GET $profile', 'GET $addresses']);
+    await resumeAt(const Duration(minutes: 4));
+    expect(api.calls, ['GET $profile', 'GET $addresses']);
+    await resumeAt(const Duration(minutes: 5));
+    expect(api.calls, ['GET $profile', 'GET $addresses', 'GET $addresses']);
+    await tester.pumpWidget(shell(0));
+    await tester.pumpAndSettle();
+    expect(api.calls, ['GET $profile', 'GET $addresses', 'GET $addresses', 'GET $profile']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await session.close();
+  });
+
+
   test('RAM TTL, canonical filters, pages, app paths and defensive copies',()async{
     var clock=Duration.zero;
     final api=_Transport(),s=_session(api,now:()=>clock);
