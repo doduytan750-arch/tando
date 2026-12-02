@@ -272,7 +272,7 @@ class _HomeAdminPanelState extends State<HomeAdminPanel> {
     final kind = block['kind'] as String, enabled = block['enabled'] as bool;
     final count = draft.count(kind);
     final list = homeLists.containsKey(kind);
-    return Card(child: ExpansionTile(
+    return Card(key: ValueKey('home-block-$kind'), child: ExpansionTile(
       key: PageStorageKey('home-section-$kind'),
       title: Text(homeTitles[kind]!),
       subtitle: Text('${enabled ? 'Bật' : 'Tắt'} · $count mục'),

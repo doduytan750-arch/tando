@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'admin_client.dart' show operationId;
 import 'auth_api.dart';
@@ -89,11 +90,66 @@ class _HomeItemEditorState extends State<HomeItemEditor> {
   late final List<String> _album = List<String>.from(widget.initial?['album'] as List? ?? const []);
   late String _action = (widget.initial?['action'] as Map?)?['type'] as String? ?? 'none';
   late String? _target = (widget.initial?['action'] as Map?)?['targetId'] as String?;
-  bool _busy = false;
+  bool _busy = false, _closing = false;
+  late final String _original;
   String? _error;
   bool get hero => widget.kind == 'hero';
   bool get popup => widget.kind == 'popup';
   bool get promotion => widget.kind == 'promotions';
+
+  String _signature() => jsonEncode([_title.text, _description.text, _label.text, _cooldown.text,
+    _start.text, _end.text, _enabled, _image, _album, _action, _target]);
+
+  @override
+  void initState() {
+    super.initState();
+    _original = _signature();
+  }
+
+  Future<void> _close() async {
+    if (_busy || _closing) return;
+    if (_signature() != _original) {
+      _closing = true;
+      final discard = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('Bỏ chỉnh sửa mục này?'),
+        content: const Text('Thay đổi chưa được đưa vào bản nháp. Ảnh đã tải lên R2 không tự xóa.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Tiếp tục sửa')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Bỏ thay đổi')),
+        ],
+      ));
+      _closing = false;
+      if (discard != true || !mounted) return;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> _pickSchedule(TextEditingController controller) async {
+    if (_busy) return;
+    var vietnam = DateTime.now().toUtc().add(const Duration(hours: 7));
+    try {
+      final old = homeParseVietnamTime(controller.text);
+      if (old != null) vietnam = DateTime.parse(old).add(const Duration(hours: 7));
+    } on FormatException {
+      // Invalid manually typed time may be replaced using the picker.
+    }
+    final year = vietnam.year.clamp(2000, 2100).toInt();
+    final date = await showDatePicker(context: context,
+      initialDate: DateTime(year, year == vietnam.year ? vietnam.month : 1, year == vietnam.year ? vietnam.day : 1),
+      firstDate: DateTime(2000), lastDate: DateTime(2100, 12, 31));
+    if (!mounted || date == null) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay(hour: vietnam.hour, minute: vietnam.minute),
+      builder: (ctx, child) => MediaQuery(data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true), child: child!));
+    if (!mounted || time == null) return;
+    final utc = DateTime.utc(date.year, date.month, date.day, time.hour, time.minute).subtract(const Duration(hours: 7));
+    setState(() => controller.text = homeVietnamTime(utc.toIso8601String()));
+  }
+
+  Widget _scheduleField(TextEditingController controller, String label) => TextFormField(
+    controller: controller, enabled: !_busy, maxLength: 23,
+    decoration: InputDecoration(labelText: label, hintText: 'yyyy-MM-dd HH:mm', counterText: '',
+      suffixIcon: IconButton(tooltip: 'Chọn lịch $label', onPressed: _busy ? null : () => _pickSchedule(controller),
+        icon: const Icon(Icons.calendar_month_outlined))));
 
   @override
   void dispose() {
@@ -197,7 +253,8 @@ class _HomeItemEditorState extends State<HomeItemEditor> {
   String? _required(String? value) => value == null || value.trim().isEmpty ? 'Không được để trống' : null;
 
   @override
-  Widget build(BuildContext context) => PopScope(canPop: !_busy, child: Scaffold(
+  Widget build(BuildContext context) => PopScope(canPop: false,
+    onPopInvokedWithResult: (didPop, _) { if (!didPop) _close(); }, child: Scaffold(
     appBar: AppBar(title: Text('${widget.initial == null ? 'Thêm' : 'Sửa'} ${homeTitles[widget.kind]!.toLowerCase()}')),
     body: SafeArea(child: Form(key: _form, child: ListView(padding: const EdgeInsets.all(12), children: [
       SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Cho phép hiển thị'), value: _enabled,
@@ -262,18 +319,16 @@ class _HomeItemEditorState extends State<HomeItemEditor> {
       Text('Lịch hiển thị · Giờ Việt Nam (UTC+7)', style: Theme.of(context).textTheme.titleSmall),
       const Text('Để trống nếu không giới hạn. Dạng yyyy-MM-dd HH:mm.'),
       const SizedBox(height: 8),
-      TextFormField(controller: _start, enabled: !_busy, maxLength: 23,
-        decoration: const InputDecoration(labelText: 'Bắt đầu', hintText: '2026-12-03 08:00', counterText: '')),
+      _scheduleField(_start, 'Bắt đầu'),
       const SizedBox(height: 8),
-      TextFormField(controller: _end, enabled: !_busy, maxLength: 23,
-        decoration: const InputDecoration(labelText: 'Kết thúc', hintText: '2026-12-04 22:00', counterText: '')),
+      _scheduleField(_end, 'Kết thúc'),
       if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!,
         style: TextStyle(color: Theme.of(context).colorScheme.error))),
       if (_busy) const LinearProgressIndicator(),
       const SizedBox(height: 16),
       OutlinedButton.icon(onPressed: _busy ? null : () => _save(preview: true),
         icon: const Icon(Icons.visibility_outlined), label: const Text('Xem trước')),
-      FilledButton(onPressed: _busy ? null : _save, child: const Text('Lưu mục vào nháp')),
+      FilledButton(onPressed: _busy ? null : () => _save(), child: const Text('Lưu mục vào nháp')),
     ]))),
   ));
 }

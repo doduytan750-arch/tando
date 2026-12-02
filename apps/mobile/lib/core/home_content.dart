@@ -145,7 +145,7 @@ class HomeDraft {
     }
     final images = <Object?>{
       for (final b in result.banners) b['imageKey'],
-      for (final p in result.promotions) ...[p['imageKey'], ...p['album'] as List],
+      for (final p in result.promotions) ...[p['imageKey'], ...(p['album'] as List)],
       for (final p in result.popups) if (p['imageKey'] != null) p['imageKey'],
     };
     if (images.length > 100) return _invalid('Tối đa 100 ảnh khác nhau.');
@@ -248,6 +248,7 @@ class HomeAdminClient {
       return _invalid('Phản hồi xuất bản không hợp lệ. Tải lại.');
     }
     final published = clear ? null : HomeDraft.fromJson(result['published']);
+    if (!clear && !previous.draft.same(published)) return _invalid('Bản đã xuất bản không khớp với nháp. Tải lại.');
     return HomeAdminState(revision, previous.draft, clear ? null : revision, published);
   }
 }
