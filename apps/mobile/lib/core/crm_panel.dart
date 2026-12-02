@@ -104,15 +104,16 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
-      Text('Quản lý khách hàng',style:Theme.of(context).textTheme.titleLarge),
       FilledButton.icon(onPressed:busy?null:addCustomer,icon:const Icon(Icons.person_add),label:const Text('Thêm khách hàng')),
+      const SizedBox(height:12),
       TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
-        decoration:InputDecoration(labelText:'Tên, mã KH, điện thoại, email, địa chỉ',counterText:'',
+        decoration:InputDecoration(labelText:'Tìm khách hàng',counterText:'',
           suffixIcon:IconButton(tooltip:'Tìm khách hàng',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
-      DropdownButtonFormField<String>(key:ValueKey(filter),initialValue:filter,decoration:const InputDecoration(labelText:'Tình trạng mua'),
+      const SizedBox(height:12),
+      DropdownButtonFormField<String>(key:ValueKey(filter),initialValue:filter,isExpanded:true,decoration:const InputDecoration(labelText:'Tình trạng mua'),
         items:const [
           DropdownMenuItem(value:'ALL',child:Text('Tất cả')),
-          DropdownMenuItem(value:'STALE',child:Text('Lâu chưa mua (trên 30 ngày)')),
+          DropdownMenuItem(value:'STALE',child:Text('Lâu chưa mua (>30 ngày)',maxLines:1,overflow:TextOverflow.ellipsis)),
           DropdownMenuItem(value:'NEVER',child:Text('Chưa từng mua')),
         ],onChanged:busy?null:(v){if(v!=null){setState(()=>filter=v);load();}}),
       if(busy)const LinearProgressIndicator(),
@@ -301,7 +302,7 @@ class _CustomerHistoryState extends State<_CustomerHistory> with RetainedReads<_
   ));
 }
 
-const _periods={'DAY':'Ngày','WEEK':'Tuần (thứ hai – chủ nhật)','MONTH':'Tháng','QUARTER':'Quý','YEAR':'Năm','RANGE':'Từ ngày – đến ngày'};
+const _periods={'DAY':'Ngày','WEEK':'Tuần','MONTH':'Tháng','QUARTER':'Quý','YEAR':'Năm','RANGE':'Khoảng ngày'};
 const _dimensions={'TIME':'Thời gian','CUSTOMER':'Khách hàng','PRODUCT':'Sản phẩm','SKU':'SKU / phân loại','GROUP':'Danh mục'};
 
 class SalesOverviewCard extends StatefulWidget {
@@ -466,43 +467,72 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
     final r=report;
     final body=RefreshIndicator(onRefresh:refresh,child:ListView(
       padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
-        const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
-        DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
-          items:[for(final e in _periods.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
-          onChanged:busy?null:(v){if(v!=null){
-            setState((){period=v;if(v=='RANGE'&&toDate.isBefore(date))toDate=date;});
-            load();
-          }}),
-        OutlinedButton.icon(onPressed:busy?null:period=='RANGE'?pickRange:pickDate,icon:const Icon(Icons.calendar_today),
-          label:Text(period=='RANGE'?'${crmDate(date)} – ${crmDate(toDate)}':'Ngày tham chiếu: ${crmDate(date)}')),
-        DropdownButtonFormField<String>(key:ValueKey(dimension),initialValue:dimension,decoration:const InputDecoration(labelText:'Phân tích theo'),
-          items:[for(final e in _dimensions.entries)DropdownMenuItem(value:e.key,child:Text(e.value))],
-          onChanged:busy?null:(v){if(v!=null){setState(()=>dimension=v);load();}}),
-        OutlinedButton.icon(onPressed:busy?null:pickFilters,icon:const Icon(Icons.filter_alt_outlined),label:Text(filters.label)),
+        CompactPair(
+          first:DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
+            items:[for(final e in _periods.entries)DropdownMenuItem(value:e.key,child:Text(e.value,maxLines:1,overflow:TextOverflow.ellipsis))],
+            onChanged:busy?null:(v){if(v!=null){
+              setState((){period=v;if(v=='RANGE'&&toDate.isBefore(date))toDate=date;});
+              load();
+            }}),
+          second:OutlinedButton(onPressed:busy?null:period=='RANGE'?pickRange:pickDate,
+            child:Text(period=='RANGE'?'${crmDate(date)}\n${crmDate(toDate)}':crmDate(date),
+              textAlign:TextAlign.center))),
+        const SizedBox(height:12),
+        CompactPair(
+          first:DropdownButtonFormField<String>(key:ValueKey(dimension),initialValue:dimension,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Phân tích theo'),
+            items:[for(final e in _dimensions.entries)DropdownMenuItem(value:e.key,child:Text(e.value,maxLines:1,overflow:TextOverflow.ellipsis))],
+            onChanged:busy?null:(v){if(v!=null){setState(()=>dimension=v);load();}}),
+          second:OutlinedButton(onPressed:busy?null:pickFilters,
+            child:Text(filters.label,textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis))),
+        const SizedBox(height:12),
         if(busy)const LinearProgressIndicator(),
         _error(error),
         if(r!=null)...[
           Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text('Từ ${orderTime(r['from'])} đến trước ${orderTime(r['to'])}'),
+            Text('Doanh số đơn hoàn thành',style:Theme.of(context).textTheme.labelMedium),
             Text(crmMoney(r['totalVnd']),style:Theme.of(context).textTheme.headlineSmall),
             Text('${asText(r['completedOrders'])} đơn hoàn thành${r['quantity']!=null?' · SL ${asText(r['quantity'])}':''}'),
-            if(r['filtered']==true)const Text('Doanh thu chỉ tính mặt hàng đã lọc, không tính toàn bộ đơn.'),
-            Text('Tổng mặt hàng: ${crmMoney(r['lineTotalVnd'])}'),
-            Text('Tổng theo nhóm báo cáo: ${crmMoney(r['groupedTotalVnd'])}'),
-            Text(r['reconciled']==true?'Đối soát: Khớp':'CẢNH BÁO: Số liệu chưa khớp',
-              style:TextStyle(fontWeight:FontWeight.bold,color:r['reconciled']==true?null:Theme.of(context).colorScheme.error)),
+            if(r['filtered']==true)const Text('Chỉ mặt hàng đã lọc.'),
+            if(r['reconciled']!=true)Text('CẢNH BÁO: Số liệu chưa khớp',
+              style:TextStyle(fontWeight:FontWeight.bold,color:Theme.of(context).colorScheme.error)),
+            ExpansionTile(tilePadding:EdgeInsets.zero,childrenPadding:EdgeInsets.zero,
+              title:const Text('Đối soát'),children:[
+                Text('Từ ${orderTime(r['from'])} đến trước ${orderTime(r['to'])}'),
+                Text('Tổng mặt hàng: ${crmMoney(r['lineTotalVnd'])}'),
+                Text('Tổng theo nhóm: ${crmMoney(r['groupedTotalVnd'])}'),
+                Text(r['reconciled']==true?'Khớp':'Chưa khớp'),
+                const Text('Theo ngày hoàn thành, không phải tiền đã thu.'),
+              ]),
           ]))),
-          if(dimension=='GROUP'||dimension=='PRODUCT')const Text('Tên và danh mục theo catalog hiện tại; giá trị theo đơn đã lưu.'),
-          if(dimension=='SKU')const Text('SKU và phân loại theo mã SKU lúc đặt; không dùng giá hiện tại.'),
-          if(entries.isEmpty)const Text('Không có doanh số trong kỳ.'),
-          for(final e in entries)Card(child:ListTile(
-            title:Text(asText(e['label'])),
-            subtitle:Text('${crmMoney(e['totalVnd'])}'
-              '${e['orders']!=null?' · ${asText(e['orders'])} đơn':''}'
-              '${e['quantity']!=null?' · SL ${asText(e['quantity'])}':''}'))),
-          Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
-            TextButton(onPressed:offset==0?null:()=>load(pageOffset:offset-20),child:const Text('Trang trước')),
-            TextButton(onPressed:r['nextOffset'] is int?()=>load(pageOffset:r['nextOffset'] as int):null,child:const Text('Trang sau')),
+          if(entries.isEmpty)const Padding(padding:EdgeInsets.all(12),child:Text('Không có doanh số trong kỳ.'))
+          else ...[
+            Padding(padding:const EdgeInsets.symmetric(horizontal:8,vertical:6),child:Row(children:[
+              Expanded(child:Text(_dimensions[asText(r['dimension'])]??_dimensions[dimension]!,
+                style:Theme.of(context).textTheme.labelMedium)),
+              Text('Doanh số',style:Theme.of(context).textTheme.labelMedium),
+            ])),
+            const Divider(height:1),
+            for(final e in entries)...[
+              Padding(key:ValueKey('sales-row:${asText(e['id'])}'),
+                padding:const EdgeInsets.symmetric(horizontal:8,vertical:10),child:Row(
+                crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Expanded(flex:3,child:Text(asText(e['label']))),
+                  const SizedBox(width:8),
+                  Expanded(flex:2,child:Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
+                    Text(crmMoney(e['totalVnd']),textAlign:TextAlign.end,style:const TextStyle(fontWeight:FontWeight.w600)),
+                    if(e['orders']!=null||e['quantity']!=null)Text(
+                      [if(e['orders']!=null)'${asText(e['orders'])} đơn',if(e['quantity']!=null)'SL ${asText(e['quantity'])}'].join(' · '),
+                      textAlign:TextAlign.end,style:Theme.of(context).textTheme.bodySmall),
+                  ])),
+                ])),
+              const Divider(height:1),
+            ],
+          ],
+          if(offset>0||r['nextOffset'] is int)Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+            TextButton(onPressed:busy||offset==0?null:()=>load(pageOffset:offset-20),child:const Text('Trang trước')),
+            TextButton(onPressed:busy||r['nextOffset'] is! int?null:()=>load(pageOffset:r['nextOffset'] as int),child:const Text('Trang sau')),
           ]),
         ],
         TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại báo cáo')),

@@ -75,8 +75,8 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
                 "shareOrder" -> {
                     val text = call.argument<String>("text")
                     val format = call.argument<String>("format")
-                    if (activity.packageName != "vn.tando.sales" || sharing || text.isNullOrBlank() ||
-                        text.length > 65536 || format !in listOf("png", "pdf")) {
+                    if (!OrderExport.allowedFormat(activity.packageName, format) || sharing || text.isNullOrBlank() ||
+                        text.length > 65536) {
                         result.error("export_unavailable", null, null)
                         return@setMethodCallHandler
                     }

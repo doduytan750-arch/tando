@@ -140,13 +140,38 @@ test("LOT 07 CRM and five report dimensions reconcile snapshots, authorization a
     assert.equal(skus.data.skus.find((x:{sku:string})=>x.sku===p.sku).totalVnd,"400");
     assert.equal(skus.data.skus.find((x:{sku:string})=>x.sku===p.sku).name,"Old plain");
     assert.equal(skus.data.skus.find((x:{sku:string})=>x.sku===prefix+"V1").quantity,6);
-    // More than one page: full report total does not shrink to current page.
-    const paged=await call("reports/sales","admin",{...body,period:"MONTH",offset:20});
-    assert.equal(paged.data.totalVnd,"1500");assert.equal(paged.data.groupedTotalVnd,"1500");
-    assert.equal(paged.data.rows.length,11);assert.equal(paged.data.nextOffset,null);
+    const compact=await call("reports/sales","admin",{...body,period:"MONTH"});
+    assert.equal(compact.data.totalVnd,"1500");
+    assert.deepEqual(compact.data.rows.map((x:{label:string})=>x.label),["2037-05-09","2037-05-10","2037-05-11"]);
+    assert.equal(compact.data.nextOffset,null);
+    const emptyPage=await call("reports/sales","admin",{...body,period:"MONTH",offset:20});
+    assert.equal(emptyPage.data.totalVnd,"1500");assert.equal(emptyPage.data.groupedTotalVnd,"1500");
+    assert.equal(emptyPage.data.rows.length,0);assert.equal(emptyPage.data.nextOffset,null);
     await db.order.update({where:{id:first.id},data:{totalVnd:501n}});
     const inconsistent=await call("reports/sales","admin",{...body,dimension:"GROUP"});
     assert.equal(inconsistent.data.reconciled,false);assert.equal(inconsistent.data.totalVnd,"1001");assert.equal(inconsistent.data.groupedTotalVnd,"1000");
+
+    // Sparse dates, actual zero-price order and populated-bucket pagination.
+    for(let i=1;i<=21;i++){
+      const date=new Date(Date.UTC(2038,0,i*2,12)).toISOString();
+      await order(other.id,"COMPLETED",date,[{...plain,price:i===21?0n:100n}]);
+    }
+    const range={...body,period:"RANGE",date:"2038-01-01",toDate:"2038-02-28"};
+    const p1=await call("reports/sales","admin",range);
+    const p2=await call("reports/sales","admin",{...range,offset:20});
+    assert.equal(p1.status,200);assert.equal(p2.status,200);
+    assert.equal(p1.data.rows.length,20);assert.equal(p1.data.nextOffset,20);
+    assert.equal(p2.data.rows.length,1);assert.equal(p2.data.nextOffset,null);
+    assert.equal(p2.data.rows[0].totalVnd,"0");assert.equal(p2.data.rows[0].orders,1);
+    assert.equal(p1.data.totalVnd,"4000");assert.equal(p2.data.totalVnd,"4000");
+    assert.equal(p2.data.reconciled,true);
+    const filteredZero=await call("reports/sales","admin",{...range,productId:p.id,offset:20});
+    assert.equal(filteredZero.data.rows[0].orders,1);
+    assert.equal(filteredZero.data.rows[0].totalVnd,"0");
+    const months=await call("reports/sales","admin",{...body,period:"YEAR",date:"2038-01-01"});
+    assert.deepEqual(months.data.rows.map((x:{label:string})=>x.label),["2038-01","2038-02"]);
+    const empty=await call("reports/sales","admin",{...body,date:"2038-03-01"});
+    assert.equal(empty.data.totalVnd,"0");assert.deepEqual(empty.data.rows,[]);assert.equal(empty.data.reconciled,true);
   }finally{
     server.close();await once(server,"close");await db.$disconnect();
   }

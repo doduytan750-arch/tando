@@ -3,6 +3,7 @@ import 'auth_api.dart';
 import 'catalog_panel.dart';
 import 'ui_feedback.dart';
 import 'retained_tabs.dart';
+import 'order_share.dart';
 
 String orderTime(Object? value) {
   final time = DateTime.tryParse(asText(value));
@@ -313,7 +314,6 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
-      const Text('Sản phẩm từ đơn đã hoàn thành. Thêm lại theo giá hiện hành.'),
       TextButton.icon(onPressed:busy?null:widget.openCart,icon:const Icon(Icons.shopping_cart_outlined),label:const Text('Xem giỏ hàng')),
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Text(error!),
@@ -359,6 +359,7 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
   String? error;
   String? _pendingOrder;
   bool _openingOrder = false;
+  bool _shareDialogOpen = false;
   @override
   void initState() { super.initState();
     _pendingOrder=widget.initialOrderId;
@@ -446,12 +447,27 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
         Text('Tổng: ${money(detail['totalVnd'])}'),
         if (detail['progress'] is List) _OrderProgress(client:widget.client,orderId:itemId(detail),
           initial:rows(detail['progress']),cursor:detail['progressNextCursor'] as String?,sessionError:widget.sessionError),
-        const Text('Mua lại chỉ thêm vào giỏ theo giá hiện hành; sản phẩm ngừng bán sẽ được bỏ qua.'),
+        const Text('Mua lại theo giá hiện hành; bỏ qua SP ngừng bán.'),
       ])),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Đóng')),
+      actions:[
+        IconButton(tooltip:'Chia sẻ đơn',icon:const Icon(Icons.ios_share),
+          onPressed:()=>showOrderShare(ctx,detail,admin:false)),
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Đóng')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Mua lại'))],
     ));
     if(mounted && buy == true) await reorder(detail);
+  }
+  Future<void> exportOrder(Map<String,dynamic> summary) async {
+    if(busy)return;
+    setState((){busy=true;error=null;});
+    try{
+      final detail=row((await widget.client.call('orders/${itemId(summary)}')).data['order']);
+      if(mounted){
+        setState(()=>_shareDialogOpen=true);
+        await showOrderShare(context,detail,admin:false);
+      }
+    }catch(e){fail(e);}
+    finally{if(mounted){setState((){busy=false;_shareDialogOpen=false;});_deliverOrder();retainedFinished();}}
   }
   Future<void> reorder(Map<String,dynamic> order) async {
     if (busy) return;
@@ -485,13 +501,14 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
   @override
   Widget build(BuildContext context) => RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
-      Text('Lịch sử đơn hàng',style:Theme.of(context).textTheme.titleLarge),
-      if(busy) const LinearProgressIndicator(),
+      if(busy&&!_shareDialogOpen) const LinearProgressIndicator(),
       if(error != null) Text(error!),
       if(!busy && orders.isEmpty) const Text('Chưa có đơn hàng.'),
-      for(final o in orders) Card(child:ListTile(title:Text(asText(o['code'])),
-        subtitle:Text('${orderStatus(o['status'])} · ${orderTime(o['createdAt'])}'),
-        trailing:Text(money(o['totalVnd'])),onTap:busy?null:()=>open(o))),
+      for(final o in orders)Card(child:ListTile(title:Text(asText(o['code'])),
+        subtitle:Text('${orderStatus(o['status'])} · ${orderTime(o['createdAt'])}\n${money(o['totalVnd'])}'),
+        trailing:IconButton(tooltip:'Chia sẻ đơn',icon:const Icon(Icons.ios_share),
+          onPressed:busy?null:()=>exportOrder(o)),
+        onTap:busy?null:()=>open(o))),
       if(next != null) TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại')),
     ],

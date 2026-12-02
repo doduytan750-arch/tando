@@ -15,9 +15,9 @@ String orderShareText(Map<String,dynamic> order){
     ..writeln('TÂN ĐÔ — ĐƠN HÀNG')
     ..writeln('Mã đơn: ${asText(order['code'])}')
     ..writeln('Ngày đặt: ${orderTime(order['createdAt'])}')
-    ..writeln('Trạng thái: ${orderStatus(order['status'])}')
-    ..writeln('Khách: ${name.isEmpty?asText(order['recipient']):name}')
-    ..writeln('Người nhận: ${asText(order['recipient'])}')
+    ..writeln('Trạng thái: ${orderStatus(order['status'])}');
+  if(name.isNotEmpty)buf.writeln('Khách: $name');
+  buf..writeln('Người nhận: ${asText(order['recipient'])}')
     ..writeln('Điện thoại: ${asText(order['phone'])}')
     ..writeln('Địa chỉ: ${asText(order['address'])}')
     ..writeln('────────────────────────')
@@ -40,14 +40,15 @@ String orderShareText(Map<String,dynamic> order){
   buf.writeln('Phiếu nội dung đơn hàng, không phải hóa đơn thuế.');
   return buf.toString();
 }
-Future<void> showOrderShare(BuildContext context,Map<String,dynamic> order) async {
+Future<void> showOrderShare(BuildContext context,Map<String,dynamic> order,{required bool admin}) async {
   final text=orderShareText(order);
   final customer=order['customer'];
-  final zalo=customer is Map?contactNumber(customer['zalo']):null;
-  await showDialog<void>(context:context,builder:(_)=>_ShareDialog(text:text,zalo:zalo));
+  final zalo=admin&&customer is Map?contactNumber(customer['zalo']):null;
+  await showDialog<void>(context:context,builder:(_)=>_ShareDialog(text:text,zalo:zalo,admin:admin));
 }
 class _ShareDialog extends StatefulWidget{
-  const _ShareDialog({required this.text,required this.zalo});
+  const _ShareDialog({required this.text,required this.zalo,required this.admin});
+  final bool admin;
   final String text;
   final String? zalo;
   @override
@@ -58,36 +59,36 @@ class _ShareDialogState extends State<_ShareDialog>{
   Future<void> copy()async{
     try{
       await Clipboard.setData(ClipboardData(text:widget.text));
-      if(mounted)tandoToast(context,'Đã sao chép nội dung. Dán vào Zalo hoặc gửi kế toán.');
+      if(mounted)tandoToast(context,'Đã sao chép nội dung.');
     }catch(_){if(mounted)tandoToast(context,'Không sao chép được nội dung.',error:true);}
   }
   Future<void> file(String format)async{
-    if(busy)return;
+    if(busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
     setState(()=>busy=true);
     try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':widget.text,'format':format});}
     catch(_){
-      if(mounted)tandoToast(context,format=='png'?'Không xuất được ảnh. Nếu đơn quá dài, hãy chọn PDF.':'Không xuất được PDF.',error:true);
+      if(mounted){
+        tandoToast(context,format=='png'?
+          (widget.admin?'Không xuất được ảnh. Có thể chọn PDF hoặc sao chép text.':'Không xuất được ảnh. Hãy sao chép text.'):'Không xuất được PDF.',error:true);
+      }
     }finally{if(mounted)setState(()=>busy=false);}
   }
   @override
   Widget build(BuildContext context)=>PopScope(canPop:!busy,child:AlertDialog(
     insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
     contentPadding:const EdgeInsets.fromLTRB(12,8,12,8),
-    title:const Text('Xuất nội dung đơn'),
+    title:const Text('Chia sẻ đơn hàng'),
     content:SizedBox(width:560,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-      const Text('Xem trước nội dung gửi khách / kế toán'),
-      const Divider(),
       SelectableText(widget.text),
       const Divider(),
       if(busy)const LinearProgressIndicator(),
       Wrap(spacing:4,runSpacing:4,children:[
         OutlinedButton.icon(onPressed:busy?null:copy,icon:const Icon(Icons.copy),label:const Text('Copy text')),
         OutlinedButton.icon(onPressed:busy?null:()=>file('png'),icon:const Icon(Icons.image_outlined),label:const Text('Ảnh PNG')),
-        OutlinedButton.icon(onPressed:busy?null:()=>file('pdf'),icon:const Icon(Icons.picture_as_pdf_outlined),label:const Text('File PDF')),
+        if(widget.admin)OutlinedButton.icon(onPressed:busy?null:()=>file('pdf'),icon:const Icon(Icons.picture_as_pdf_outlined),label:const Text('File PDF')),
         if(widget.zalo!=null)OutlinedButton.icon(onPressed:busy?null:()=>openContact(context,widget.zalo!,'zalo'),
           icon:const Icon(Icons.chat_outlined),label:const Text('Mở Zalo khách')),
       ]),
-      const Text('Text: sao chép rồi dán. Ảnh/PDF: chọn Zalo trong bảng chia sẻ và tự xác nhận gửi.'),
     ]))),
     actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Đóng'))],
   ));

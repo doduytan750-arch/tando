@@ -23,6 +23,13 @@ object OrderExport {
     private const val MAX_BITMAP_HEIGHT = 16000
     private const val MAX_PAGES = 100
 
+    fun allowedFormat(packageName: String, format: String?): Boolean =
+        when (packageName) {
+            "vn.tando.sales" -> format == "png" || format == "pdf"
+            "vn.tando.order" -> format == "png"
+            else -> false
+        }
+
     private fun layout(text: String, width: Int, size: Float): StaticLayout {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK

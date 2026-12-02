@@ -162,7 +162,6 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
               ),
             ] else Text('Mã sản phẩm: ${asText(detail['sku'])}'),
             const SizedBox(height: 12),
-            const Text('Thêm vào giỏ và gửi đơn sẽ có trong phần đặt hàng.'),
           ],
         ))),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Đóng'))],
@@ -229,12 +228,12 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   Widget build(BuildContext context) => Column(children: [
     Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
       TextField(controller: _query, enabled: !_busy, maxLength: 100,
-        decoration: InputDecoration(labelText: 'Tìm tên, mã SP, mã phân loại',
+        decoration: InputDecoration(labelText: 'Tìm sản phẩm / SKU',
           counterText: '', border: const OutlineInputBorder(),
           suffixIcon: IconButton(tooltip: 'Tìm kiếm', onPressed: _busy ? null : () => _load(),
             icon: const Icon(Icons.search))),
         onSubmitted: (_) => _load()),
-      const SizedBox(height: 8),
+      const SizedBox(height: 12),
       Row(children:[
         Expanded(child:DropdownButtonFormField<String>(
         key: ValueKey(_group),
@@ -256,7 +255,6 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
           icon:const Icon(Icons.edit_outlined)),
       ]),
-      if (widget.quick) const Padding(padding: EdgeInsets.only(top: 6), child: Text('Chạm + để thêm 1 sản phẩm; hàng có phân loại sẽ cho chọn loại và số lượng.')),
       if(widget.admin)Padding(padding:const EdgeInsets.only(top:6),child:CompactCatalogActions(
         addProduct:_busy?null:()=>_editProduct(null),
         addGroup:_busy?null:()=>_editGroup(null),
@@ -432,7 +430,7 @@ class _ProductEditorState extends State<_ProductEditor> {
   }
   Widget _input(TextEditingController c, String label, int max,
     {bool numeric = false, bool fixed = false, ValueChanged<String>? change}) => Padding(
-    padding: const EdgeInsets.only(bottom: 6), child: TextField(controller: c, enabled: !_locked && !fixed,
+    padding: const EdgeInsets.only(bottom: 12), child: TextField(controller: c, enabled: !_locked && !fixed,
       maxLength: max, keyboardType: numeric ? TextInputType.number : TextInputType.text,
       onChanged: change, decoration: InputDecoration(labelText: label,
         border: const OutlineInputBorder(), counterText: '')),
@@ -524,7 +522,7 @@ class _ProductEditorState extends State<_ProductEditor> {
           onChanged: _locked ? null : (v) => setState(() => _active = v)),
         const Divider(),
         Text('Phân loại sản phẩm',style:Theme.of(context).textTheme.titleSmall),
-        const Text('Mỗi loại có mã SKU riêng. Giá riêng để trống dùng giá chung.'),
+        const Text('Giá riêng để trống: dùng giá chung.'),
         const SizedBox(height:8),
         if (_variants.isNotEmpty) ...[
           CompactPair(first:_input(_first,'Thuộc tính 1',40,fixed:_fixedOptions),

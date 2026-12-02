@@ -24,7 +24,7 @@ class CrmFixture implements AuthApi {
     if(path.endsWith('/reports/sales')){
       reportBody=body;
       return const AuthReply({'totalVnd':'10000','lineTotalVnd':'9999','groupedTotalVnd':'9999',
-        'reconciled':false,'completedOrders':1,'rows':[],'nextOffset':null,
+        'reconciled':false,'completedOrders':1,'rows':[{'id':'2026-12-02','label':'2026-12-02','orders':1,'totalVnd':'10000'}],'nextOffset':null,
         'from':'2026-12-01T17:00:00.000Z','to':'2026-12-02T17:00:00.000Z'});
     }
     throw const AuthFailure('not_found',404);
@@ -55,6 +55,12 @@ void main(){
     await tester.pumpAndSettle();
     expect(api.reportBody?['period'],'MONTH');
     expect(find.text('CẢNH BÁO: Số liệu chưa khớp'),findsOneWidget);
+    final reportRow=find.byKey(const ValueKey('sales-row:2026-12-02'));
+    expect(reportRow,findsOneWidget);
+    expect(find.descendant(of:reportRow,matching:find.text('2026-12-02')),findsOneWidget);
+    expect(find.descendant(of:reportRow,matching:find.text('10.000đ')),findsOneWidget);
+    expect(find.byType(Card),findsOneWidget);
+    expect(find.text('Trang sau'),findsNothing);
     await tester.tap(find.text('Tháng'));await tester.pumpAndSettle();
     await tester.tap(find.text('Ngày').last);await tester.pumpAndSettle();
     expect(api.reportBody?['period'],'DAY');
