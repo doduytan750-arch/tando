@@ -175,9 +175,12 @@ class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountP
         action:PopupMenuButton<String>(
           tooltip:'Thao tác địa chỉ',enabled:!busy,
           onSelected:(value){
-            if(value=='edit')edit('Sửa địa chỉ',_addressFields,item,'addresses/${itemId(item)}','PUT',
-              requiredFields:const {'label','recipient','phone','address'},gps:true);
-            else if(value=='delete')remove(item);
+            if(value=='edit'){
+              edit('Sửa địa chỉ',_addressFields,item,'addresses/${itemId(item)}','PUT',
+                requiredFields:const {'label','recipient','phone','address'},gps:true);
+            }else if(value=='delete'){
+              remove(item);
+            }
           },
           itemBuilder:(_)=>const [
             PopupMenuItem(value:'edit',child:Text('Sửa địa chỉ')),
@@ -259,12 +262,12 @@ class _AccountEditorState extends State<_AccountEditor> {
   );
   List<Widget> inputs(){
     final fields=widget.fields;
-    if(identical(fields,_profileFields))return [
-      input(fields[0]),input(fields[1]),CompactPair(first:input(fields[2]),second:input(fields[3])),
-    ];
-    if(identical(fields,_addressFields))return [
-      input(fields[0]),CompactPair(first:input(fields[1]),second:input(fields[2])),input(fields[3]),
-    ];
+    if(identical(fields,_profileFields)){
+      return [input(fields[0]),input(fields[1]),CompactPair(first:input(fields[2]),second:input(fields[3]))];
+    }
+    if(identical(fields,_addressFields)){
+      return [input(fields[0]),CompactPair(first:input(fields[1]),second:input(fields[2])),input(fields[3])];
+    }
     return [for(final field in fields)input(field)];
   }
   @override
