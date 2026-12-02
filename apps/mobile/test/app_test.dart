@@ -151,7 +151,7 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     await login(tester);
     expect(store.token, 'test.signed');
-    expect(find.text('Đặt nhanh'), findsNothing);
+    expect(find.text('Đặt nhanh'), findsOneWidget);
     expect(find.text('Khách hàng'), findsNothing);
     expect(find.byTooltip('Thông báo'), findsOneWidget);
     expect(find.byTooltip('Giỏ hàng'), findsOneWidget);

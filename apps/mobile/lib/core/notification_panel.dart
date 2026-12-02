@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'auth_api.dart';
@@ -44,7 +45,7 @@ class NotificationBell extends StatefulWidget {
   State<NotificationBell> createState()=>_NotificationBellState();
 }
 class _NotificationBellState extends State<NotificationBell> with WidgetsBindingObserver {
-  int unread=0;
+  int unread=0, pulse=0;
   bool loading=false,registering=false;
   String? registeredToken,registeredGeneration;
   Timer? timer;
@@ -89,7 +90,15 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     loading=true;
     try{
       final reply=await call('notifications');
-      if(mounted&&reply.data['unread'] is int)setState(()=>unread=reply.data['unread'] as int);
+      if(mounted&&reply.data['unread'] is int){
+        final count=reply.data['unread'] as int;
+        setState((){
+          if(count>unread) {
+            pulse++;
+          }
+          unread=count;
+        });
+      }
     }catch(e){if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
     finally{loading=false;}
     if(mounted)await register();
@@ -108,7 +117,12 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   }
   @override
   Widget build(BuildContext context)=>IconButton(tooltip:'Thông báo',onPressed:open,
-    icon:Badge(isLabelVisible:unread>0,label:Text(unread>99?'99+':'$unread'),child:const Icon(Icons.notifications_none)));
+    icon:Badge(isLabelVisible:unread>0,label:Text(unread>99?'99+':'$unread'),
+      child:TweenAnimationBuilder<double>(key:ValueKey(pulse),
+        tween:Tween(begin:0.0,end:1.0),duration:const Duration(milliseconds:650),
+        builder:(context,value,child)=>Transform.rotate(
+          angle:unread>0?math.sin(value*math.pi*6)*0.28*(1-value):0,
+          child:child),child:const Icon(Icons.notifications_none))));
 }
 
 class _InboxDialog extends StatefulWidget{

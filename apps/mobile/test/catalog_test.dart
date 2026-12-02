@@ -84,7 +84,7 @@ void main() {
     expect(productGroup, findsOneWidget);
     expect(tester.state<FormFieldState<String>>(productGroup).value, 'new-group');
     expect(tester.widget<TextField>(input('Tên sản phẩm')).controller!.text,'Sản phẩm thử');
-    for(final entry in {'Mã SKU sản phẩm':'SKU-TEST','Đơn vị tính':'Chai','Giá mặc định (đ)':'12000'}.entries){
+    for(final entry in {'Mã sản phẩm':'SKU-TEST','Đơn vị tính':'Chai','Giá mặc định (đ)':'12000'}.entries){
       await tester.ensureVisible(input(entry.key));
       await tester.enterText(input(entry.key),entry.value);
       await tester.pumpAndSettle();
