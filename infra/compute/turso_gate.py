@@ -23,12 +23,6 @@ def authorize(env, event):
     elif body == "/turso verify-sales-polish " + sha:
         mode = "verify-sales-polish"
         args = gate.event_authorization(env, event, command="/turso verify-sales-polish", require_sha=True)
-    elif body == "/turso migrate-direct-sales " + sha + " backup-confirmed":
-        mode = "migrate-direct-sales"
-        args = gate.event_authorization(env, event, command="/turso migrate-direct-sales", require_sha=True, suffix=" backup-confirmed")
-    elif body == "/turso verify-direct-sales " + sha:
-        mode = "verify-direct-sales"
-        args = gate.event_authorization(env, event, command="/turso verify-direct-sales", require_sha=True)
     elif body == "/turso migrate-contact " + sha + " backup-confirmed":
         mode = "migrate-contact"
         args = gate.event_authorization(env, event, command="/turso migrate-contact", require_sha=True, suffix=" backup-confirmed")

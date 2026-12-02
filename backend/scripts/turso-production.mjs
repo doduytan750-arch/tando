@@ -795,28 +795,6 @@ export async function migrateOrderingWithProviderRecovery(client, raw, runId, pl
   return migrateOrdering(client,plan,{providerRecovery:recovery});
 }
 
-export async function migrateDirectSales(client,plan=reviewedPlan()){
-  const extension=directSalesPlan();
-  const tx=await client.transaction("write");
-  try{
-    const before=await inspect(tx,plan);
-    if(before.state!=="INITIALIZED"||before.contact!==true)throw new Refusal("Direct sales requires verified sales contact receipts.");
-    if(!before.directSales){
-      const fkBefore=await tx.execute("PRAGMA foreign_key_check");
-      if(fkBefore.rows.length)throw new Refusal("Existing foreign key violation; no rebuild.");
-      await tx.batch([...extension.steps,
-        {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[DIRECT_MIGRATION,extension.sha256]}]);
-    }
-    const after=await inspect(tx,plan),fk=await tx.execute("PRAGMA foreign_key_check");
-    if(after.state!=="INITIALIZED"||after.directSales!==true||fk.rows.length)throw new Refusal("Direct sales readback failed; no commit.");
-    await tx.commit();
-  }catch(e){try{await tx.rollback();}catch{}throw e;}finally{tx.close();}
-  const after=await inspect(client,plan);
-  if(after.state!=="INITIALIZED"||after.directSales!==true)throw new Refusal("Direct sales post-commit verification failed; inspect before retry.");
-  console.log("Direct sales schema, preserved rows and migration receipts verified");
-  return after;
-}
-
 // Combined LOT 07A+07B release: one backup, one write transaction, both receipts.
 export async function migrateSalesPolish(client,plan=reviewedPlan()){
   const direct=directSalesPlan(),polish=salesPolishPlan();
@@ -840,6 +818,9 @@ export async function migrateSalesPolish(client,plan=reviewedPlan()){
   return after;
 }
 export async function runMaintenance(client, mode, plan = reviewedPlan()) {
+  // Standalone LOT 07A migration/verification is no longer an authorized path.
+  if(mode==="migrate-direct-sales"||mode==="verify-direct-sales")
+    throw new Refusal("Use combined sales migration or verification.");
   // A single owner command can finish first-time initialization or stop
   // cleanly on an already-initialized database; no repeated DDL on retry.
   const connectivity = await client.execute("SELECT 1 AS probe");
@@ -875,13 +856,6 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     return before;
   }
   if(mode==="migrate-sales-polish")return migrateSalesPolish(client,plan);
-  if(mode==="verify-direct-sales"){
-    if(before.state!=="INITIALIZED"||before.directSales!==true)throw new Refusal("Verified direct sales schema and receipts required.");
-    const fk=await client.execute("PRAGMA foreign_key_check");
-    if(fk.rows.length)throw new Refusal("Direct sales foreign key check failed.");
-    return before;
-  }
-  if(mode==="migrate-direct-sales")return migrateDirectSales(client,plan);
   if (mode === "migrate-contact") return migrateContact(client,plan);
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-intake") return migrateIntake(client, plan);
@@ -894,7 +868,7 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-direct-sales", "verify-direct-sales", "migrate-sales-polish", "verify-sales-polish"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
