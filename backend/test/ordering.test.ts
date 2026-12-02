@@ -90,6 +90,24 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.equal(reorder.data.cart.totalVnd,700);
     assert.equal(reorder.data.cart.lines.length,2);
     assert.equal((await call("orders","a")).data.orders.length,1);
+    const purchased="orders/purchased-products";
+    assert.equal((await call(purchased,"admin","POST",{offset:0})).status,403);
+    assert.equal((await call(purchased,undefined,"POST",{offset:0})).status,401);
+    assert.deepEqual((await call(purchased,"a","POST",{offset:0})).data.products,[]);
+    await db.order.update({where:{id:order.id},data:{status:"COMPLETED",completedAt:new Date()}});
+    const purchasedReply=await call(purchased,"a","POST",{offset:0});
+    assert.equal(purchasedReply.status,200);
+    assert.equal(purchasedReply.data.products.length,3);
+    const plainHistory=purchasedReply.data.products.find((p:{sku:string})=>p.sku===plain.sku);
+    assert.equal(plainHistory.name,"Renamed");
+    assert.equal(plainHistory.quantity,2);
+    assert.equal(plainHistory.priceVnd,250);
+    const disabled=purchasedReply.data.products.find((p:{sku:string})=>p.sku===v2.sku);
+    assert.equal(disabled.available,false);assert.equal(disabled.priceVnd,null);
+    assert.deepEqual((await call(purchased,"b","POST",{offset:0})).data.products,[]);
+    assert.deepEqual((await call(purchased,"a","POST",{offset:30})).data.products,[]);
+    await db.order.update({where:{id:order.id},data:{status:"CANCELLED",completedAt:null}});
+    assert.deepEqual((await call(purchased,"a","POST",{offset:0})).data.products,[]);
   } finally {
     await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
     await db.$disconnect();

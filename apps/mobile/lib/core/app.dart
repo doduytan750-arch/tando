@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'contact_panel.dart';
+import 'ui_feedback.dart';
 import 'account_panel.dart';
 import 'admin_order_panel.dart';
 import 'crm_panel.dart';
@@ -76,10 +79,10 @@ class _FoundationShellState extends State<_FoundationShell> {
   int orderSerial = 0;
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
   void openCart() => setState(() => cartOpen = true);
-  void openAccount() => setState(() { cartOpen = false; selected = 3; });
-  void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 2; targetOrderId = null; });
+  void openAccount() => setState(() { cartOpen = false; selected = 4; });
+  void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3; targetOrderId = null; });
   void openNotifiedOrder(String id) => setState(() {
-    cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 2;
+    cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3;
     targetOrderId = id; orderSerial++;
   });
 
@@ -97,10 +100,11 @@ class _FoundationShellState extends State<_FoundationShell> {
         : const [
             ('Trang chủ', Icons.home_outlined),
             ('Sản phẩm', Icons.storefront_outlined),
+            ('Đặt nhanh', Icons.flash_on_outlined),
             ('Đơn hàng', Icons.receipt_long_outlined),
             ('Tài khoản', Icons.person_outline),
           ];
-    final accountIndex = admin ? 4 : 3;
+    const accountIndex = 4;
     final productsIndex = admin ? 3 : 1;
     return Scaffold(
       appBar: AppBar(
@@ -109,7 +113,7 @@ class _FoundationShellState extends State<_FoundationShell> {
           padding: const EdgeInsets.all(8),
           child: TandoBrandLogo(admin: admin, size: 40),
         ),
-        title: Text(cartOpen ? 'Giỏ hàng' : admin ? 'Tân Đô Sales' : 'Tân Đô Order'),
+        title: Text(cartOpen ? 'Giỏ hàng' : admin ? 'Tân Đô Sales' : 'Tân Đô Order', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           NotificationBell(key: ValueKey(widget.account.id), api: widget.api, account: widget.account,
             token: widget.token, sessionError: widget.sessionError, openOrder: openNotifiedOrder),
@@ -119,6 +123,7 @@ class _FoundationShellState extends State<_FoundationShell> {
                 onPressed: widget.checkUpdate),
             IconButton(tooltip: 'Đăng xuất', icon: const Icon(Icons.logout), onPressed: widget.logout),
           ] else ...[
+            ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError),
             IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
               onPressed: cartOpen ? null : openCart),
           ],
@@ -132,8 +137,8 @@ class _FoundationShellState extends State<_FoundationShell> {
             child: !admin && cartOpen
                 ? CartPanel(client: ordering, sessionError: widget.sessionError,
                     openAccount: openAccount, openOrders: openOrders)
-                : !admin && selected == 2
-                ? OrdersPanel(key: ValueKey('customer:$orderSerial'), client: ordering, sessionError: widget.sessionError,
+                : !admin && selected == 3
+                ? CustomerOrdersTabs(key: ValueKey('customer:$orderSerial'), client: ordering, sessionError: widget.sessionError,
                     openCart: openCart, initialOrderId: targetOrderId)
                 : admin && (selected == 0 || selected == 1)
                 ? AdminOrdersPanel(key: ValueKey('admin:$selected:$orderSerial'), client: AdminOrderClient(widget.api,widget.token),
@@ -146,20 +151,21 @@ class _FoundationShellState extends State<_FoundationShell> {
                     sessionError: widget.sessionError, openOrder: openNotifiedOrder)
                 : selected == accountIndex
                 ? (admin
-                    ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    ? ListView(padding: const EdgeInsets.all(12), children: [
                         Text(widget.account.email),
                         const Text('Quản trị viên'),
+                        ContactSettings(api: widget.api, token: widget.token, sessionError: widget.sessionError),
                         OutlinedButton(onPressed: widget.logout, child: const Text('Đăng xuất')),
-                      ]))
+                      ])
                     : AccountPanel(account: widget.account, token: widget.token,
                         api: widget.api, logout: widget.logout, sessionError: widget.sessionError,
                         checkUpdate: widget.checkUpdate))
-                : selected == productsIndex
-                ? CatalogPanel(admin: admin, api: widget.api, token: widget.token,
+                : selected == productsIndex || (!admin && selected == 2)
+                ? CatalogPanel(key: ValueKey('catalog:$selected'), admin: admin, quick: !admin && selected == 2, api: widget.api, token: widget.token,
                     sessionError: widget.sessionError, onAdd: admin ? null : (items) async {
                       await ordering.add(items);
                       if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã thêm vào giỏ hàng.')));
+                        tandoToast(context, 'Đã thêm vào giỏ hàng.');
                       }
                     })
                 : Center(child: Padding(
@@ -187,10 +193,14 @@ class _FoundationShellState extends State<_FoundationShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selected,
-        onDestinationSelected: (index) => setState(() { selected = index; cartOpen = false; targetOrderId = null; }),
+        onDestinationSelected: (index) {
+          HapticFeedback.selectionClick();
+          setState(() { selected = index; cartOpen = false; targetOrderId = null; });
+        },
         destinations: [
-          for (final tab in tabs)
-            NavigationDestination(icon: Icon(tab.$2), label: tab.$1),
+          for (var i = 0; i < tabs.length; i++)
+            NavigationDestination(icon: AnimatedScale(scale: selected == i ? 1.12 : 1,
+              duration: const Duration(milliseconds: 160), child: Icon(tabs[i].$2)), label: tabs[i].$1),
         ],
       ),
     );

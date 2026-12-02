@@ -294,3 +294,10 @@ model PushDelivery {
   @@index([state, nextAttemptAt])
   @@map("push_deliveries")
 }
+
+// Public sales contact is separate from private customer/user information.
+model SalesContact {
+  id String @id
+  phone String
+  @@map("sales_contact")
+}

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
 import 'package:tando/core/account_panel.dart';
@@ -117,6 +118,14 @@ Future<void> login(WidgetTester tester) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const ui = MethodChannel('vn.tando/ui');
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, (_) async => null);
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, null);
+  });
   for (final channel in AppChannel.values) {
     testWidgets('channel logo is consistent before and after login: $channel', (tester) async {
       final admin = channel == AppChannel.admin;
@@ -151,7 +160,7 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     await login(tester);
     expect(store.token, 'test.signed');
-    expect(find.text('Đặt nhanh'), findsNothing);
+    expect(find.text('Đặt nhanh'), findsOneWidget);
     expect(find.text('Khách hàng'), findsNothing);
     expect(find.byTooltip('Thông báo'), findsOneWidget);
     expect(find.byTooltip('Giỏ hàng'), findsOneWidget);

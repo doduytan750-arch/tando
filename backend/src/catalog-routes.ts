@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { accountFor, requireRole } from "./accounts";
@@ -151,6 +152,52 @@ async function saveProduct(db:PrismaClient, productId:string|undefined, body:Rec
     return tx.product.findUniqueOrThrow({where:{id:saved.id},include:includes});
   });
 }
+// Preview and apply use the same canonical-code lookup across products and
+// variants. A bad or ambiguous row prevents the entire batch from writing.
+async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
+  keys(body,["mode","rows","preview"]);
+  if(body.mode!=="preview"&&body.mode!=="apply") throw new ApiError(400,"invalid_field");
+  if(!Array.isArray(body.rows)||body.rows.length<1||body.rows.length>200)
+    throw new ApiError(400,"invalid_field");
+  const entries=body.rows.map(raw=>{
+    const v=record(raw);keys(v,["sku","priceVnd"]);
+    return {sku:sku(v),priceVnd:Number(price(v.priceVnd))};
+  });
+  if(new Set(entries.map(v=>v.sku)).size!==entries.length) throw new ApiError(400,"duplicate_sku");
+  return db.$transaction(async tx=>{
+    const codes=Prisma.join(entries.map(v=>v.sku));
+    const matches=await tx.$queryRaw<{id:string;sku:string;kind:string;name:string;oldPrice:bigint}[]>(Prisma.sql`
+      SELECT p.id, p.sku, 'PRODUCT' AS kind, p.name, p.priceVnd AS oldPrice
+      FROM "products" p WHERE UPPER(TRIM(p.sku,char(9,10,11,12,13,32))) IN (${codes})
+      UNION ALL
+      SELECT v.id, v.sku, 'VARIANT' AS kind,
+        p.name || ' / ' || v.value1 || CASE WHEN v.value2='' THEN '' ELSE ' / ' || v.value2 END AS name,
+        COALESCE(v.priceVnd,p.priceVnd) AS oldPrice
+      FROM "product_variants" v JOIN "products" p ON p.id=v.productId
+      WHERE UPPER(TRIM(v.sku,char(9,10,11,12,13,32))) IN (${codes})
+    `);
+    const result=entries.map(entry=>{
+      const found=matches.filter(m=>canonicalSku(m.sku)===entry.sku);
+      const match=found.length===1?found[0]:undefined;
+      return {...entry,match,status:match?"OK":found.length?"AMBIGUOUS":"NOT_FOUND"};
+    });
+    const valid=result.every(v=>v.match!==undefined);
+    const preview=valid?createHash("sha256").update(JSON.stringify(result.map(v=>[v.sku,v.priceVnd,v.match!.kind,v.match!.id,String(v.match!.oldPrice)]))).digest("hex"):null;
+    if(body.mode==="apply"){
+      if(!valid) throw new ApiError(400,"price_import_invalid");
+      if(body.preview!==preview) throw new ApiError(400,"price_import_changed");
+      // Only price fields change; historical order snapshots are untouched.
+      for(const v of result){
+        const m=v.match!;
+        if(m.kind==="PRODUCT") await tx.product.update({where:{id:m.id},data:{priceVnd:BigInt(v.priceVnd)}});
+        else await tx.productVariant.update({where:{id:m.id},data:{priceVnd:BigInt(v.priceVnd)}});
+      }
+    }
+    return {valid,preview,updated:body.mode==="apply"?result.length:0,rows:result.map(({match,...v})=>({
+      ...v,name:match?.name??null,kind:match?.kind??null,oldPriceVnd:match?Number(match.oldPrice):null,
+    }))};
+  });
+}
 export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
@@ -159,16 +206,19 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth) {
     const method=req.method??"";
     const groupId=/^groups\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const productId=/^products\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
-    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId) return false;
+    const priceImport=path==="prices/import";
+    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!priceImport) return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
     requireRole(await accountFor(db,await neon.identity(token)),admin?"ADMIN":"CUSTOMER");
-    const allowed=path==="groups"?(admin?["GET","POST"]:["GET"]):
+    const allowed=priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
     if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
-    if(path==="groups" && method==="GET") {
+    if(priceImport) {
+      send(res,200,await importPrices(db,await json(req,65536)));
+    } else if(path==="groups" && method==="GET") {
       const groups=await db.productGroup.findMany({where:admin?{}:{active:true},select:groupSelect,
         orderBy:[{sortOrder:"asc"},{name:"asc"}],take:300});
       send(res,200,{groups});

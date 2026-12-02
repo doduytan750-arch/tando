@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/admin_order_panel.dart';
 import 'package:tando/core/auth_api.dart';
@@ -37,7 +38,15 @@ class IntakeFixture implements AuthApi {
     throw const AuthFailure('not_found',404);
   }
 }
-void main(){
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const ui = MethodChannel('vn.tando/ui');
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, (_) async => null);
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, null);
+  });
   test('only valid forward transitions; terminal orders cannot change',(){
     expect(nextOrderStatuses('NEW'),['CONFIRMED','CANCELLED']);
     expect(nextOrderStatuses('CONFIRMED'),['DELIVERING','CANCELLED']);

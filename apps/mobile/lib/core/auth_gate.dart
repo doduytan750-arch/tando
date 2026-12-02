@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'ui_feedback.dart';
 import 'brand_logo.dart';
 import 'notification_panel.dart';
 
@@ -200,10 +201,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _mode = mode;
-      _message = message;
+      _message = null;
       _password.clear();
       _otp.clear();
     });
+    if (message != null) {
+      tandoToast(context, message);
+    }
   }
 
   Future<void> _submit() async {
@@ -264,7 +268,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       if (mode == _Mode.login && error is AuthFailure && error.code == 'email_not_verified') {
         _switch(_Mode.verify, message: error.message);
       } else {
-        _message = authMessage(error);
+        if (_locked || (error is AuthFailure && error.code == 'wrong_role')) {
+          _message = authMessage(error);
+        } else {
+          tandoToast(context, authMessage(error), error: true);
+        }
         _password.clear();
         _otp.clear();
       }
@@ -359,16 +367,20 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                 TextButton(onPressed: _busy ? null : () async {
                   // Resending does not require the OTP to have arrived already.
                   if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(_email.text.trim())) {
-                    setState(() => _message = 'Email không hợp lệ');
+                    tandoToast(context, 'Email không hợp lệ', error: true);
                     return;
                   }
                   setState(() { _busy = true; _message = null; });
                   try {
                     await widget.api.call('/api/v1/auth/resend-verification', method: 'POST',
                         body: {'email': _email.text.trim()});
-                    if (mounted) _message = 'Nếu tài khoản hợp lệ, mã xác thực đã được gửi.';
+                    if (context.mounted) {
+                      tandoToast(context, 'Nếu tài khoản hợp lệ, mã xác thực đã được gửi.');
+                    }
                   } catch (error) {
-                    if (mounted) _message = authMessage(error);
+                    if (context.mounted) {
+                      tandoToast(context, authMessage(error), error: true);
+                    }
                   } finally {
                     if (mounted) setState(() => _busy = false);
                   }

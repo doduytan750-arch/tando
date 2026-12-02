@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -468,4 +468,29 @@ test("ordering migration requires catalog receipt, preserves existing data and r
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261201010000_ordering'");
   assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
   await assert.rejects(migrateOrdering(db,plan));
+}));
+
+test("contact migration is additive and requires exact intake receipts",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);
+  await assert.rejects(migrateContact(db,plan),/verified LOT 06/);
+  await migrateIntake(db,plan);
+  const before=await inspect(db,plan);
+  await assert.rejects(runMaintenance(db,"verify-contact",plan),/Verified sales contact/);
+  assert.equal(contactPlan().schema.length,1);
+  const after=await migrateContact(db,plan);
+  assert.equal(after.contact,true);assert.equal(after.objects,before.objects+1);
+  await db.execute("INSERT INTO sales_contact (id,phone) VALUES ('sales','0900000000')");
+  assert.deepEqual(await migrateContact(db,plan),after);
+  const readOnly={execute:async(sql)=>{
+    const statement=typeof sql==="string"?sql:sql.sql;
+    assert.match(statement,/^\s*(SELECT|PRAGMA foreign_key_check)/i);
+    return db.execute(sql);
+  }};
+  assert.deepEqual(await runMaintenance(readOnly,"verify-contact",plan),after);
+  assert.equal((await db.execute("SELECT phone FROM sales_contact WHERE id='sales'")).rows[0].phone,"0900000000");
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202010000_sales_contact'");
+  await assert.rejects(runMaintenance(db,"verify-contact",plan));
+  await assert.rejects(migrateContact(db,plan));
 }));

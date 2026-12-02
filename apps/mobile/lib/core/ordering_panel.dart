@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_panel.dart';
+import 'ui_feedback.dart';
 
 String orderTime(Object? value) {
   final time = DateTime.tryParse(asText(value));
@@ -69,9 +70,13 @@ class _CartPanelState extends State<CartPanel> {
   void initState() { super.initState(); load(); }
   @override
   void dispose() { notes.dispose(); super.dispose(); }
-  void fail(Object e) {
+  void fail(Object e, {bool operation = false}) {
     if (!mounted) return;
-    setState(() => error = authMessage(e));
+    if (operation) {
+      tandoToast(context, authMessage(e), error: true);
+    } else {
+      setState(() => error = authMessage(e));
+    }
     if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
   }
   Future<void> load() async {
@@ -106,8 +111,11 @@ class _CartPanelState extends State<CartPanel> {
     setState(() {busy = true;error = null;});
     try {
       final updated = await widget.client.replace(cart!,refs);
-      if (mounted) setState(() => cart = updated);
-    } catch (e) { fail(e); }
+      if (mounted) {
+        setState(() => cart = updated);
+        tandoToast(context,'Đã cập nhật giỏ hàng.');
+      }
+    } catch (e) { fail(e, operation: true); }
     finally { if (mounted) setState(() => busy = false); }
   }
   Future<void> submit() async {
@@ -121,13 +129,13 @@ class _CartPanelState extends State<CartPanel> {
       final order = row((await widget.client.call('cart/checkout',method:'POST',body:pending)).data['order']);
       if (!mounted) return;
       pending = null;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã gửi đơn ${asText(order['code'])}.')));
+      tandoToast(context, 'Đã gửi đơn ${asText(order['code'])}.');
       widget.openOrders();
     } catch (e) {
       if (!mounted) return;
       // Keep the exact revision and payload on ambiguous network/server failures.
       if (e is AuthFailure && e.status >= 400 && e.status < 500) pending = null;
-      fail(e);
+      fail(e, operation: true);
       if (pending != null) setState(() => error = 'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.');
     } finally { if (mounted) setState(() => busy = false); }
   }
@@ -195,6 +203,98 @@ class _CartPanelState extends State<CartPanel> {
   }
 }
 
+class CustomerOrdersTabs extends StatelessWidget {
+  const CustomerOrdersTabs({super.key,required this.client,required this.sessionError,
+    required this.openCart,this.initialOrderId});
+  final OrderingClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final VoidCallback openCart;
+  final String? initialOrderId;
+  @override
+  Widget build(BuildContext context) => DefaultTabController(length:2,child:Column(children:[
+    const TabBar(tabs:[Tab(text:'Đơn'),Tab(text:'SP đã mua')]),
+    Expanded(child:TabBarView(children:[
+      OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId),
+      PurchasedProductsPanel(client:client,sessionError:sessionError,openCart:openCart),
+    ])),
+  ]));
+}
+
+class PurchasedProductsPanel extends StatefulWidget {
+  const PurchasedProductsPanel({super.key,required this.client,required this.sessionError,required this.openCart});
+  final OrderingClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  final VoidCallback openCart;
+  @override
+  State<PurchasedProductsPanel> createState()=>_PurchasedProductsPanelState();
+}
+class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
+  List<Map<String,dynamic>> products=[];
+  int? next;
+  bool busy=false;
+  String? error;
+  @override
+  void initState(){super.initState();load();}
+  void fail(Object e,{bool loading=false}){
+    if(!mounted){
+      return;
+    }
+    if(loading){
+      setState(()=>error=authMessage(e));
+    }else{
+      tandoToast(context,authMessage(e),error:true);
+    }
+    if(e is AuthFailure&&e.invalidSession){
+      widget.sessionError(e);
+    }
+  }
+  Future<void> load({bool more=false})async{
+    if(busy||(more&&next==null)){
+      return;
+    }
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await widget.client.call('orders/purchased-products',method:'POST',body:{'offset':more?next:0});
+      final data=rows(reply.data['products']);
+      if(mounted){
+        setState((){products=more?[...products,...data]:data;next=reply.data['nextOffset'] as int?;});
+      }
+    }catch(e){fail(e,loading:true);}
+    finally{if(mounted){setState(()=>busy=false);}}
+  }
+  Future<void> add(Map<String,dynamic> item)async{
+    if(busy||item['available']!=true){
+      return;
+    }
+    setState(()=>busy=true);
+    try{
+      await widget.client.add([{'productId':item['productId'],'variantId':item['variantId'],'quantity':1}]);
+      if(mounted){
+        tandoToast(context,'Đã thêm vào giỏ hàng.');
+      }
+    }catch(e){fail(e);}
+    finally{if(mounted){setState(()=>busy=false);}}
+  }
+  @override
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
+      const Text('Sản phẩm từ đơn đã hoàn thành. Thêm lại theo giá hiện hành.'),
+      TextButton.icon(onPressed:busy?null:widget.openCart,icon:const Icon(Icons.shopping_cart_outlined),label:const Text('Xem giỏ hàng')),
+      if(busy)const LinearProgressIndicator(),
+      if(error!=null)Text(error!),
+      if(!busy&&error==null&&products.isEmpty)const Text('Chưa có sản phẩm đã mua.'),
+      for(final p in products)Card(child:ListTile(
+        title:Text(asText(p['name'])),
+        subtitle:Text('${p['sku']}${asText(p['variantName']).isEmpty?'':' · ${p['variantName']}'}\nĐã mua: ${p['quantity']} ${p['unit']}\n${p['available']==true?'${money(p['priceVnd'])} / ${p['unit']}':'Không còn bán'}'),
+        trailing:IconButton(tooltip:'Thêm 1 vào giỏ',onPressed:busy||p['available']!=true?null:()=>add(p),
+          icon:const Icon(Icons.add_shopping_cart)),
+      )),
+      if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
+      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+    ],
+  ));
+}
+
 class OrdersPanel extends StatefulWidget {
   const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,this.initialOrderId});
   final OrderingClient client;
@@ -249,6 +349,10 @@ class _OrdersPanelState extends State<OrdersPanel> {
     final items = rows(detail['items']);
     final bill = detail['invoice'] == null ? null : row(detail['invoice']);
     final buy = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       title:Text(asText(detail['code'])),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(orderStatus(detail['status'])),
@@ -278,12 +382,24 @@ class _OrdersPanelState extends State<OrdersPanel> {
       final skipped = reply.data['skipped'];
       if (!mounted) return;
       if (skipped is List && skipped.isNotEmpty) {
-        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Một số mặt hàng không thể mua lại'),
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Một số mặt hàng không thể mua lại'),
           content:SingleChildScrollView(child:Text(skipped.join('\n'))),
           actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Xem giỏ hàng'))]));
       }
-      if (mounted) widget.openCart();
-    } catch(e) { fail(e); }
+      if (mounted) {
+        tandoToast(context,'Đã cập nhật giỏ hàng theo giá hiện hành.');
+        widget.openCart();
+      }
+    } catch(e) {
+      if (mounted) {
+        tandoToast(context,authMessage(e),error:true);
+        if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
+      }
+    }
     finally { if(mounted) setState(() => busy=false); }
   }
   @override

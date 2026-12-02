@@ -11,9 +11,11 @@ class MainActivity : FlutterActivity() {
     private var deliveryLocation: DeliveryLocation? = null
     private var catalogImage: CatalogImagePicker? = null
     private var push: PushBridge? = null
+    private var utility: UtilityBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        utility = UtilityBridge(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.tando/ui")).also { it.bind() }
         authSession = AuthSession(this, MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "vn.tando/auth_session"
         )).also { it.bind() }
@@ -43,6 +45,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         catalogImage?.activityResult(requestCode, resultCode, data)
+        utility?.activityResult(requestCode, resultCode, data)
     }
 
     override fun onStop() {
@@ -51,6 +54,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        utility?.unbind()
+        utility = null
         push?.unbind()
         push = null
         catalogImage?.unbind()
