@@ -251,7 +251,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _mustClear = false;
     } finally {
       final tokens = scope == null
-          ? <String>[if (stored != null) stored]
+          ? <String>[?stored]
           : await scope.drainSignOutTokens();
       if (tokens.isNotEmpty) {
         final first = tokens.first;
