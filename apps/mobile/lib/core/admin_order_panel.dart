@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'admin_client.dart';
 import 'manual_customer.dart';
+import 'customer_actions.dart';
+import 'order_share.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'catalog_panel.dart' as catalog show itemId;
@@ -82,6 +84,14 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
       initial:order,client:widget.client,sessionError:widget.sessionError));
     if(mounted)await load();
   }
+  Future<void> exportOrder(String id)async{
+    if(busy)return;
+    setState(()=>busy=true);
+    try{
+      final order=row((await widget.client.call('orders/$id/export')).data['order']);
+      if(mounted)await showOrderShare(context,order);
+    }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
+  }
   Future<void> createOrder()async{
     final created=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_DirectOrderPage(client:widget.client,sessionError:widget.sessionError)));
     if(mounted&&created!=null)await load();
@@ -106,10 +116,16 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Text(error!),
       if(!busy&&error==null&&orders.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có đơn hàng.')),
-      for(final order in orders)Card(child:ListTile(
+      for(final order in orders)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(
         title:Text(asText(order['recipient']),style:const TextStyle(fontWeight:FontWeight.w600)),
         subtitle:Text('${orderStatus(order['status'])} · ${orderTime(order['createdAt'])}\n${asText(order['code'])}'),
-        trailing:Text(money(order['totalVnd'])),onTap:busy?null:()=>open(itemId(order)))),
+        trailing:Text(money(order['totalVnd'])),onTap:busy?null:()=>open(itemId(order))),
+        Wrap(alignment:WrapAlignment.end,children:[
+          if(order['customer'] is Map&&contactNumber(row(order['customer'])['zalo'])!=null)
+            IconButton(tooltip:'Zalo khách',icon:const Icon(Icons.chat_bubble_outline),onPressed:busy?null:()=>openContact(context,contactNumber(row(order['customer'])['zalo'])!,'zalo')),
+          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:busy?null:()=>exportOrder(itemId(order))),
+        ]),
+      ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
@@ -200,6 +216,9 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
         Text('Tổng: ${money(detail['totalVnd'])}',style:Theme.of(context).textTheme.titleLarge),
         const Divider(),
         Wrap(spacing:8,runSpacing:6,children:[
+          if(customer!=null&&contactNumber(customer['zalo'])!=null)IconButton(tooltip:'Zalo khách',icon:const Icon(Icons.chat_outlined),
+            onPressed:locked?null:()=>openContact(context,contactNumber(customer['zalo'])!,'zalo')),
+          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:locked?null:()=>showOrderShare(context,detail)),
           if(['NEW','CONFIRMED'].contains(detail['status']))OutlinedButton.icon(onPressed:locked?null:edit,
             icon:const Icon(Icons.edit),label:const Text('Chỉnh sửa đơn')),
           for(final s in nextOrderStatuses(detail['status']))

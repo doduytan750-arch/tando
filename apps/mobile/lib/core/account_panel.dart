@@ -22,6 +22,7 @@ typedef _Field = (String key, String title, int max, TextInputType? keyboard);
 const _profileFields = <_Field>[
   ('name','Tên khách hàng',120,null),('storeName','Tên cửa hàng',120,null),
   ('phone','Số điện thoại',32,TextInputType.phone),
+  ('zalo','Số Zalo (không bắt buộc)',32,TextInputType.phone),
 ];
 const _invoiceFields = <_Field>[
   ('legalName','Tên đơn vị / người mua',200,null),('taxCode','Mã số thuế',32,null),

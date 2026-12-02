@@ -110,6 +110,17 @@ class SmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"/api/v1/admin/customers/create"):
                 smoke.verify(ORIGIN, direct_sales=True)
 
+    def test_sales_polish_smoke_requires_export_route(self):
+        route="/api/v1/admin/orders/probe/export"
+        fixture=Fixture({**BASE,route:(401,{"error":"unauthorized"})})
+        with patch.object(smoke.urllib.request,"build_opener",return_value=fixture), patch.object(smoke.time,"sleep"):
+            smoke.verify(ORIGIN,sales_polish=True)
+        self.assertEqual(fixture.paths,[*BASE,route])
+        fixture=Fixture(BASE)
+        with patch.object(smoke.urllib.request,"build_opener",return_value=fixture), patch.object(smoke.time,"sleep"):
+            with self.assertRaisesRegex(RuntimeError,route):
+                smoke.verify(ORIGIN,sales_polish=True)
+
     def test_invalid_origin_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "verified Prisma HTTPS"):
             smoke.verify("https://example.invalid", catalog=True)

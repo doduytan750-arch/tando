@@ -4,6 +4,7 @@ import type {Prisma,PrismaClient} from "@prisma/client";
 import {accountFor,directSalesReady,requireRole} from "./accounts";
 import {ApiError,NeonAuth,checkOrigin,sessionToken} from "./neon-auth";
 import {field,json,keys,optionalField} from "./request-fields";
+import {zaloField,zaloNumbers,saveZalo} from "./customer-contacts";
 type Tx=Prisma.TransactionClient;
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -13,7 +14,7 @@ async function profile(tx:Tx,id:string){
   const c=await tx.customer.findUnique({where:{id},select:{...select,addresses:{orderBy:[{isDefault:"desc"},{id:"asc"}],
     select:{id:true,label:true,recipient:true,phone:true,address:true,isDefault:true}}}});
   if(!c)throw new ApiError(404,"not_found");
-  return c;
+  return {...c,zalo:(await zaloNumbers(tx,[id])).get(id)??null};
 }
 export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
@@ -28,7 +29,7 @@ export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
     const b=await json(req);
     const action=create?"CREATE":match![2]==="edit"?"EDIT":"ACTIVATION";
     keys(b,action==="ACTIVATION"?["operationId","email"]:action==="EDIT"?
-      ["operationId","revision","name","storeName","phone","notes","address"]:["operationId","name","storeName","phone","notes","address"]);
+      ["operationId","revision","name","storeName","phone","notes","address","zalo"]:["operationId","name","storeName","phone","notes","address","zalo"]);
     const operationId=field(b,"operationId",36,36);
     if(!uuid.test(operationId))throw new ApiError(400,"invalid_field");
     const customerId=create?operationId:match![1]!;
@@ -37,8 +38,9 @@ export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
     const data=action==="ACTIVATION"?null:{name:field(b,"name",120),storeName:optionalField(b,"storeName",120)??null,
       phone:optionalField(b,"phone",32)??null,notes:optionalField(b,"notes",1000)??null};
     const address=action==="ACTIVATION"?null:optionalField(b,"address",500)??null;
+    const zalo=action==="ACTIVATION"?undefined:zaloField(b);
     const revision=action==="EDIT"?field(b,"revision",30):null;
-    const hash=createHash("sha256").update(JSON.stringify([actor.id,action,customerId,email,data,address,revision])).digest("hex");
+    const hash=createHash("sha256").update(JSON.stringify([actor.id,action,customerId,email,data,address,revision,zalo])).digest("hex");
     async function replay(tx:Tx){
       const old=await tx.customerChange.findUnique({where:{id:operationId}});
       if(!old)return null;
@@ -84,6 +86,7 @@ export function manualCustomerRoutes(db:PrismaClient,neon:NeonAuth){
             }else await tx.customerAddress.create({data:{customerId,...fields}});
           }
         }
+        await saveZalo(tx,customerId,zalo);
         const current=await profile(tx,customerId);
         await tx.customerChange.create({data:{id:operationId,customerId,actorId:actor.id,kind:action,requestHash:hash,
           detailsJson:JSON.stringify({before,after:action==="ACTIVATION"?{email}:current})}});

@@ -171,7 +171,7 @@ void main() {
     expect(find.text('Hồ sơ khách hàng'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
     await tap(tester, find.byTooltip('Sửa Hồ sơ khách hàng'));
-    expect(find.byType(TextField), findsNWidgets(3));
+    expect(find.byType(TextField), findsNWidgets(4));
     await tap(tester, find.text('Hủy'));
     expect(find.byType(TextField), findsNothing);
     expect(api.calls, contains('GET /api/v1/me/addresses'));

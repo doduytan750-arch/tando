@@ -6,6 +6,7 @@ import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
+import { zaloNumbers } from "./customer-contacts";
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
@@ -188,7 +189,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
 export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
-    const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit))?$/.exec(route);
+    const detail=/^\/api\/v1\/admin\/orders\/([A-Za-z0-9_-]{1,100})(?:\/(edit|status|audit|export))?$/.exec(route);
     const create=route==="/api/v1/admin/orders/create";
     const search=route==="/api/v1/admin/orders/search";
     const list=route==="/api/v1/admin/orders";
@@ -196,7 +197,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
     const actor=await accountFor(db,await neon.identity(token));requireRole(actor,"ADMIN");
-    const method=create||search||detail?.[2]?"POST":"GET";
+    const method=create||search||(detail?.[2]&&detail[2]!=="export")?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     if(create){
       const created=await createDirectOrder(db,actor.id,await json(req));
@@ -215,9 +216,10 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
         {code:{contains:query}},{recipient:{contains:query}},{phone:{contains:query}},
         {customer:{name:{contains:query}}},{customer:{storeName:{contains:query}}}]}:{})};
       const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
-        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customer:{select:{name:true,storeName:true}}}}),
+        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,customer:{select:{name:true,storeName:true}}}}),
         db.order.count({where:{status:"NEW"}})]);
-      send(res,200,{newCount,orders:orders.slice(0,20).map(o=>({...o,totalVnd:Number(o.totalVnd)})),nextOffset:orders.length>20?offset+20:null});
+      const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
+      send(res,200,{newCount,orders:page.map(({customerId,...o})=>({...o,totalVnd:Number(o.totalVnd),customer:{...o.customer,zalo:phones.get(customerId)??null}})),nextOffset:orders.length>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){
@@ -233,7 +235,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth){
       }else{
         const order=await db.order.findUnique({where:{id:orderId},include:{...orderInclude,customer:{select:{name:true,storeName:true,code:true}}}});
         if(!order)throw new ApiError(404,"not_found");
-        send(res,200,{order:{...orderDetail(order),customer:order.customer}});
+        send(res,200,{order:{...orderDetail(order),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
       }
     }
     return true;

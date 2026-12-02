@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { directSalesPlan, migrateDirectSales, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -499,7 +499,7 @@ test("direct sales rebuild preserves dependent rows, null identity and pinned re
   const plan=grantPlan();
   await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
   await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
-  await assert.rejects(migrateDirectSales(db,plan),/verified sales contact/);
+  await assert.rejects(migrateSalesPolish(db,plan),/verified sales contact/);
   await migrateContact(db,plan);
   const admin=(await db.execute("SELECT id FROM users WHERE role='ADMIN'")).rows[0].id;
   await db.execute("INSERT INTO users(id,authSubject,email,updatedAt) VALUES ('fixture-user','fixture-subject','fixture@example.invalid','2026-12-02T00:00:00Z')");
@@ -516,21 +516,51 @@ test("direct sales rebuild preserves dependent rows, null identity and pinned re
   const tables=["customers","customer_addresses","address_locations","customer_invoices","customer_carts","orders","order_items","order_status_history","order_checkouts","order_revisions"];
   const before=await Promise.all(tables.map(async t=>(await db.execute('SELECT * FROM "'+t+'"')).rows));
   assert.equal(directSalesPlan().schema.length,5);
-  const migrated=await migrateDirectSales(db,plan);
+  const migrated=await migrateSalesPolish(db,plan);
   assert.equal(migrated.directSales,true);
+  assert.equal(migrated.salesPolish,true);
   const after=await Promise.all(tables.map(async t=>(await db.execute('SELECT * FROM "'+t+'"')).rows));
   assert.deepEqual(after,before);
   await db.execute("INSERT INTO customers(id,name,updatedAt) VALUES ('manual-a','Manual A','2026-12-02T00:00:00Z'),('manual-b','Manual B','2026-12-02T00:00:00Z')");
   assert.equal((await db.execute("SELECT count(*) AS n FROM customers WHERE userId IS NULL AND code IS NULL")).rows[0].n,2);
-  assert.deepEqual(await migrateDirectSales(db,plan),migrated);
+  assert.deepEqual(await migrateSalesPolish(db,plan),migrated);
   const readOnly={execute:async(sql)=>{
     const statement=typeof sql==="string"?sql:sql.sql;
     assert.match(statement,/^\s*(SELECT|PRAGMA foreign_key_check)/i);
     return db.execute(sql);
   }};
-  assert.deepEqual(await runMaintenance(readOnly,"verify-direct-sales",plan),migrated);
+  assert.deepEqual(await runMaintenance(readOnly,"verify-sales-polish",plan),migrated);
   assert.equal((await db.execute("PRAGMA foreign_key_check")).rows.length,0);
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202020000_direct_sales'");
-  await assert.rejects(runMaintenance(db,"verify-direct-sales",plan));
-  await assert.rejects(migrateDirectSales(db,plan));
+  await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
+  await assert.rejects(migrateSalesPolish(db,plan));
+}));
+
+test("one combined migration from LOT 07, preserves prior customers and both receipts",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await assert.rejects(migrateSalesPolish(db,plan),/verified sales contact/);
+  await migrateContact(db,plan);
+  await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
+  await db.execute("INSERT INTO users(id,authSubject,email,updatedAt) VALUES ('combined-user','combined-subject','combined@example.invalid','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO customers(id,userId,code,name,updatedAt) VALUES ('combined-customer','combined-user','KH-combined','Fixture','2026-12-02T00:00:00Z')");
+  const original=(await db.execute("SELECT * FROM customers")).rows;
+  const prior=await inspect(db,plan);
+  for(const retired of ["migrate-direct-sales","verify-direct-sales"]){
+    await assert.rejects(runMaintenance(db,retired,plan),/combined sales/);
+    assert.deepEqual(await inspect(db,plan),prior);
+  }
+  assert.equal(salesPolishPlan().schema.length,1);
+  const result=await migrateSalesPolish(db,plan);
+  assert.equal(result.directSales,true);assert.equal(result.salesPolish,true);
+  assert.deepEqual((await db.execute("SELECT * FROM customers")).rows,original);
+  await db.execute("INSERT INTO customer_contacts VALUES ('combined-customer','0900000000')");
+  await assert.rejects(db.execute("UPDATE customer_contacts SET zalo='invalid'"));
+  assert.deepEqual(await migrateSalesPolish(db,plan),result);
+  assert.deepEqual(await runMaintenance(db,"verify-sales-polish",plan),result);
+  assert.equal((await db.execute("SELECT zalo FROM customer_contacts")).rows[0].zalo,"0900000000");
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202030000_customer_contacts'");
+  await assert.rejects(runMaintenance(db,"verify-sales-polish",plan));
+  await assert.rejects(migrateSalesPolish(db,plan));
 }));

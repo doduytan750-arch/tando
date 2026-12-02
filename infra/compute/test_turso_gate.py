@@ -17,8 +17,8 @@ class TursoGateTests(unittest.TestCase):
     def test_exact_owner_commands(self):
         self.assertEqual(turso_gate.authorize(*self.owner("/turso inspect " + SHA))[0], "inspect")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-intake " + SHA))[0], "verify-intake")
-        self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-direct-sales " + SHA))[0], "verify-direct-sales")
-        self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-direct-sales " + SHA + " backup-confirmed"))[0], "migrate-direct-sales")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-sales-polish " + SHA))[0], "verify-sales-polish")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-sales-polish " + SHA + " backup-confirmed"))[0], "migrate-sales-polish")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-contact " + SHA))[0], "verify-contact")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-contact " + SHA + " backup-confirmed"))[0], "migrate-contact")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize " + SHA + " backup-confirmed"))[0],
@@ -27,7 +27,7 @@ class TursoGateTests(unittest.TestCase):
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-catalog " + SHA + " backup-confirmed"))[0], "migrate-catalog")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-ordering " + SHA + " backup-confirmed"))[0], "migrate-ordering")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-intake " + SHA + " backup-confirmed"))[0], "migrate-intake")
-        for body in ["/turso migrate-direct-sales " + SHA, "/turso migrate-direct-sales " + HEAD + " backup-confirmed", "/turso verify-direct-sales " + HEAD, "/turso migrate-contact " + SHA, "/turso migrate-contact " + HEAD + " backup-confirmed", "/turso verify-contact " + HEAD, "/turso verify-intake " + HEAD, "/turso verify-intake " + SHA + " extra", "/turso migrate-intake " + SHA, "/turso migrate-intake " + SHA + " provider-recovery", "/turso migrate-intake " + HEAD + " backup-confirmed", "/turso migrate-ordering " + SHA, "/turso migrate-ordering " + HEAD + " backup-confirmed","/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
+        for body in ["/turso migrate-sales-polish " + SHA, "/turso migrate-sales-polish " + HEAD + " backup-confirmed", "/turso verify-sales-polish " + HEAD, "/turso migrate-direct-sales " + SHA + " backup-confirmed", "/turso verify-direct-sales " + SHA, "/turso migrate-direct-sales " + SHA, "/turso migrate-direct-sales " + HEAD + " backup-confirmed", "/turso verify-direct-sales " + HEAD, "/turso migrate-contact " + SHA, "/turso migrate-contact " + HEAD + " backup-confirmed", "/turso verify-contact " + HEAD, "/turso verify-intake " + HEAD, "/turso verify-intake " + SHA + " extra", "/turso migrate-intake " + SHA, "/turso migrate-intake " + SHA + " provider-recovery", "/turso migrate-intake " + HEAD + " backup-confirmed", "/turso migrate-ordering " + SHA, "/turso migrate-ordering " + HEAD + " backup-confirmed","/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
                      "/turso inspect", "/turso initialize " + SHA,
                      "/turso initialize-empty " + HEAD, "/turso initialize-empty " + SHA + " extra",
                      "/turso initialize " + HEAD + " backup-confirmed",

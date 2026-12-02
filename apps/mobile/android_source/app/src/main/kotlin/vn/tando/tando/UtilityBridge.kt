@@ -2,6 +2,8 @@ package vn.tando.tando
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ClipData
+import androidx.core.content.FileProvider
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,8 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
     private val main = Handler(Looper.getMainLooper())
     private var pending: MethodChannel.Result? = null
     private var toast: Toast? = null
+    private var sharing = false
+    private var bound = true
 
     @Suppress("DEPRECATION")
     fun bind() {
@@ -35,7 +39,7 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
                 "contact" -> {
                     val phone = call.argument<String>("phone")
                     val kind = call.argument<String>("kind")
-                    if (activity.packageName != "vn.tando.order" ||
+                    if (activity.packageName !in listOf("vn.tando.order", "vn.tando.sales") ||
                         phone == null || !Regex("^0[0-9]{9,10}$").matches(phone) ||
                         kind !in listOf("call", "zalo")) {
                         result.error("invalid_phone", null, null)
@@ -47,6 +51,69 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
                             activity.startActivity(intent)
                             result.success(null)
                         } catch (_: Exception) { result.error("contact_unavailable", null, null) }
+                    }
+                }
+                "directions" -> {
+                    val address = call.argument<String>("address")?.trim().orEmpty()
+                    val lat = call.argument<Number>("latitude")?.toDouble()
+                    val lng = call.argument<Number>("longitude")?.toDouble()
+                    val gps = lat != null && lng != null && lat.isFinite() && lng.isFinite() && lat in -90.0..90.0 && lng in -180.0..180.0
+                    if (activity.packageName != "vn.tando.sales" || address.length > 500 ||
+                        (!gps && address.isBlank()) || (!gps && (lat != null || lng != null))) {
+                        result.error("invalid_address", null, null)
+                    } else {
+                        val destination = if (gps) "$lat,$lng" else address
+                        val uri = Uri.Builder().scheme("https").authority("www.google.com")
+                            .appendPath("maps").appendPath("dir").appendQueryParameter("api", "1")
+                            .appendQueryParameter("destination", destination).build()
+                        try {
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            result.success(null)
+                        } catch (_: Exception) { result.error("contact_unavailable", null, null) }
+                    }
+                }
+                "shareOrder" -> {
+                    val text = call.argument<String>("text")
+                    val format = call.argument<String>("format")
+                    if (activity.packageName != "vn.tando.sales" || sharing || text.isNullOrBlank() ||
+                        text.length > 65536 || format !in listOf("png", "pdf")) {
+                        result.error("export_unavailable", null, null)
+                        return@setMethodCallHandler
+                    }
+                    sharing = true
+                    try {
+                        executor.execute {
+                            val file = try { OrderExport.create(activity.cacheDir, text, format!!) }
+                            catch (_: Exception) { null }
+                            catch (_: OutOfMemoryError) { null }
+                            main.post {
+                                sharing = false
+                                if (!bound || activity.isFinishing || activity.isDestroyed) {
+                                    file?.parentFile?.deleteRecursively()
+                                    result.error("export_cancelled", null, null)
+                                } else if (file == null) {
+                                    result.error("export_unavailable", null, null)
+                                } else {
+                                    try {
+                                        val uri = FileProvider.getUriForFile(activity, activity.packageName + ".exports", file)
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = if (format == "png") "image/png" else "application/pdf"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            clipData = ClipData.newRawUri("Đơn hàng Tân Đô", uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        activity.startActivity(Intent.createChooser(intent, "Chia sẻ đơn hàng"))
+                                        result.success(null)
+                                    } catch (_: Exception) {
+                                        file.parentFile?.deleteRecursively()
+                                        result.error("export_unavailable", null, null)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        sharing = false
+                        result.error("export_unavailable", null, null)
                     }
                 }
                 "pickPriceFile" -> {
@@ -107,6 +174,7 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
     }
 
     fun unbind() {
+        bound = false
         channel.setMethodCallHandler(null)
         finish(null, "file_cancelled")
         toast?.cancel()

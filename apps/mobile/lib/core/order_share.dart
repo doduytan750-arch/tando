@@ -1,0 +1,94 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'catalog_panel.dart' show asText, row, rows, money;
+import 'customer_actions.dart';
+import 'ordering_panel.dart' show orderStatus, orderTime;
+import 'ui_feedback.dart';
+
+/// Export only business-facing snapshot fields. No audit, activation email,
+/// internal IDs, access tokens, or customer history.
+String orderShareText(Map<String,dynamic> order){
+  final customer=order['customer'] is Map?row(order['customer']):<String,dynamic>{};
+  final items=rows(order['items']);
+  final name=[asText(customer['name']),asText(customer['storeName'])].where((x)=>x.isNotEmpty).join(' · ');
+  final buf=StringBuffer()
+    ..writeln('TÂN ĐÔ — ĐƠN HÀNG')
+    ..writeln('Mã đơn: ${asText(order['code'])}')
+    ..writeln('Ngày đặt: ${orderTime(order['createdAt'])}')
+    ..writeln('Trạng thái: ${orderStatus(order['status'])}')
+    ..writeln('Khách: ${name.isEmpty?asText(order['recipient']):name}')
+    ..writeln('Người nhận: ${asText(order['recipient'])}')
+    ..writeln('Điện thoại: ${asText(order['phone'])}')
+    ..writeln('Địa chỉ: ${asText(order['address'])}')
+    ..writeln('────────────────────────')
+    ..writeln('MẶT HÀNG');
+  for(var i=0;i<items.length;i++){
+    final item=items[i];
+    buf.writeln('${i+1}. ${asText(item['name'])} [${asText(item['sku'])}]');
+    buf.writeln('    ${asText(item['quantity'])} ${asText(item['unit'])} × ${money(item['unitPriceVnd'])} = ${money(item['lineTotalVnd'])}');
+  }
+  buf..writeln('────────────────────────')..writeln('TỔNG CỘNG: ${money(order['totalVnd'])}');
+  final invoice=order['invoice'];
+  if(invoice is Map){
+    final bill=row(invoice);
+    buf..writeln('Thông tin xuất hóa đơn:')
+      ..writeln('${asText(bill['legalName'])} · MST: ${asText(bill['taxCode'])}')
+      ..writeln(asText(bill['billingAddress']))
+      ..writeln('Email hóa đơn: ${asText(bill['invoiceEmail'])}');
+  }
+  if(asText(order['notes']).isNotEmpty)buf.writeln('Ghi chú: ${asText(order['notes'])}');
+  buf.writeln('Phiếu nội dung đơn hàng, không phải hóa đơn thuế.');
+  return buf.toString();
+}
+Future<void> showOrderShare(BuildContext context,Map<String,dynamic> order) async {
+  final text=orderShareText(order);
+  final customer=order['customer'];
+  final zalo=customer is Map?contactNumber(customer['zalo']):null;
+  await showDialog<void>(context:context,builder:(_)=>_ShareDialog(text:text,zalo:zalo));
+}
+class _ShareDialog extends StatefulWidget{
+  const _ShareDialog({required this.text,required this.zalo});
+  final String text;
+  final String? zalo;
+  @override
+  State<_ShareDialog> createState()=>_ShareDialogState();
+}
+class _ShareDialogState extends State<_ShareDialog>{
+  bool busy=false;
+  Future<void> copy()async{
+    try{
+      await Clipboard.setData(ClipboardData(text:widget.text));
+      if(mounted)tandoToast(context,'Đã sao chép nội dung. Dán vào Zalo hoặc gửi kế toán.');
+    }catch(_){if(mounted)tandoToast(context,'Không sao chép được nội dung.',error:true);}
+  }
+  Future<void> file(String format)async{
+    if(busy)return;
+    setState(()=>busy=true);
+    try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':widget.text,'format':format});}
+    catch(_){
+      if(mounted)tandoToast(context,format=='png'?'Không xuất được ảnh. Nếu đơn quá dài, hãy chọn PDF.':'Không xuất được PDF.',error:true);
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context)=>PopScope(canPop:!busy,child:AlertDialog(
+    insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
+    contentPadding:const EdgeInsets.fromLTRB(12,8,12,8),
+    title:const Text('Xuất nội dung đơn'),
+    content:SizedBox(width:560,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
+      const Text('Xem trước nội dung gửi khách / kế toán'),
+      const Divider(),
+      SelectableText(widget.text),
+      const Divider(),
+      if(busy)const LinearProgressIndicator(),
+      Wrap(spacing:4,runSpacing:4,children:[
+        OutlinedButton.icon(onPressed:busy?null:copy,icon:const Icon(Icons.copy),label:const Text('Copy text')),
+        OutlinedButton.icon(onPressed:busy?null:()=>file('png'),icon:const Icon(Icons.image_outlined),label:const Text('Ảnh PNG')),
+        OutlinedButton.icon(onPressed:busy?null:()=>file('pdf'),icon:const Icon(Icons.picture_as_pdf_outlined),label:const Text('File PDF')),
+        if(widget.zalo!=null)OutlinedButton.icon(onPressed:busy?null:()=>openContact(context,widget.zalo!,'zalo'),
+          icon:const Icon(Icons.chat_outlined),label:const Text('Mở Zalo khách')),
+      ]),
+      const Text('Text: sao chép rồi dán. Ảnh/PDF: chọn Zalo trong bảng chia sẻ và tự xác nhận gửi.'),
+    ]))),
+    actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Đóng'))],
+  ));
+}
