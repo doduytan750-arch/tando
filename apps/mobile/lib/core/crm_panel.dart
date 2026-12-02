@@ -44,48 +44,64 @@ class AdminCrmPanel extends StatefulWidget {
   @override
   State<AdminCrmPanel> createState()=>_AdminCrmPanelState();
 }
-class _AdminCrmPanelState extends State<AdminCrmPanel> {
+class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminCrmPanel> {
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.crm};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 2);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load(retain:true);
+
   final query=TextEditingController();
   String filter='ALL',appliedQuery='';
   List<Map<String,dynamic>> customers=[];
   int? next;
+  int pages=1;
   bool busy=false;
   String? error;
   @override
   void initState(){super.initState();load();}
   @override
   void dispose(){query.dispose();super.dispose();}
-  Future<void> load({bool more=false})async{
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
-    final search=more?appliedQuery:query.text.trim();
-    setState((){busy=true;error=null;if(!more){customers=[];next=null;}});
+    final search=more||retain?appliedQuery:query.text.trim();
+    retainedReadStarted();
+    setState((){busy=true;error=null;});
     try{
-      final result=await widget.client.call('customers/search',method:'POST',body:{
-        'query':search,'filter':filter,'offset':more?next:0});
+      final result=await retainedPages((offset)=>widget.client.call('customers/search',method:'POST',body:{
+        'query':search,'filter':filter,'offset':offset}),'customers',retain?pages:1,start:more?next!:0);
       final list=rows(result.data['customers']);
       final nextOffset=result.data['nextOffset'] as int?;
+      retainedReadCheck();
       if(mounted){
         setState((){
           appliedQuery=search;customers=more?[...customers,...list]:list;next=nextOffset;
+          if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}
         });
       }
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> open(Map<String,dynamic> c)async{
     final orderId=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_CustomerPage(
       id:itemId(c),client:widget.client,sessionError:widget.sessionError)));
     if(!mounted)return;
     if(orderId!=null){widget.openOrder(orderId);}
-    else {await load();}
+    else {await load(retain:true);}
   }
   Future<void> addCustomer()async{
     final result=await editManualCustomer(context,widget.client,widget.sessionError);
-    if(mounted&&result!=null)await load();
+    if(mounted&&result!=null)await load(retain:true);
   }
   @override
-  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
       Text('Quản lý khách hàng',style:Theme.of(context).textTheme.titleLarge),
       FilledButton.icon(onPressed:busy?null:addCustomer,icon:const Icon(Icons.person_add),label:const Text('Thêm khách hàng')),
@@ -110,7 +126,7 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> {
         CustomerContactActions(customer:c),
       ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+      TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
   ));
 }
@@ -123,30 +139,44 @@ class _CustomerPage extends StatefulWidget{
   @override
   State<_CustomerPage> createState()=>_CustomerPageState();
 }
-class _CustomerPageState extends State<_CustomerPage>{
+class _CustomerPageState extends State<_CustomerPage> with RetainedReads<_CustomerPage>{
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.crm};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 2);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load();
+
   Map<String,dynamic>? customer;
   bool busy=false;
   String? error;
   @override
   void initState(){super.initState();load();}
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load();}
   Future<void> load()async{
     if(busy)return;
-    setState((){busy=true;error=null;customer=null;});
+    retainedReadStarted();
+    setState((){busy=true;error=null;});
     try{
       final c=row((await widget.client.call('customers/${widget.id}')).data['customer']);
-      if(mounted)setState(()=>customer=c);
+      retainedReadCheck();
+      if(mounted)setState((){customer=c;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   @override
   Widget build(BuildContext context){
     final c=customer;
     return Scaffold(
       appBar:AppBar(title:Text(c==null?'Hồ sơ khách hàng':_customerName(c)),
-        actions:[IconButton(tooltip:'Tải lại hồ sơ',onPressed:busy?null:load,icon:const Icon(Icons.refresh))]),
+        actions:[IconButton(tooltip:'Tải lại hồ sơ',onPressed:busy?null:refresh,icon:const Icon(Icons.refresh))]),
       body:c==null?Column(children:[if(busy)const LinearProgressIndicator(),_error(error),
-        if(!busy)TextButton(onPressed:load,child:const Text('Thử lại'))]):
+        if(!busy)TextButton(onPressed:refresh,child:const Text('Thử lại'))]):
       RetainedTabs(labels:const ['Hồ sơ','Đơn hàng','SKU đã mua'],pages:[
         ListView(padding:const EdgeInsets.all(12),children:[
           Text(_customerName(c),style:Theme.of(context).textTheme.titleLarge),
@@ -203,27 +233,43 @@ class _CustomerHistory extends StatefulWidget{
   @override
   State<_CustomerHistory> createState()=>_CustomerHistoryState();
 }
-class _CustomerHistoryState extends State<_CustomerHistory>{
+class _CustomerHistoryState extends State<_CustomerHistory> with RetainedReads<_CustomerHistory>{
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.history};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 5);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load(retain:true);
+
   List<Map<String,dynamic>> entries=[];
   int? next;
+  int pages=1;
   bool busy=false;
   String? error;
   @override
   void initState(){super.initState();load();}
-  Future<void> load({bool more=false})async{
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
-    setState((){busy=true;error=null;if(!more){entries=[];next=null;}});
+    retainedReadStarted();
+    setState((){busy=true;error=null;});
     try{
-      final result=await widget.client.call('customers/${widget.id}/${widget.kind}',method:'POST',body:{'offset':more?next:0});
+      final result=await retainedPages((offset)=>widget.client.call('customers/${widget.id}/${widget.kind}',method:'POST',body:{'offset':offset}),widget.kind,retain?pages:1,start:more?next!:0);
       final list=rows(result.data[widget.kind]);
       final nextOffset=result.data['nextOffset'] as int?;
-      if(mounted)setState((){entries=more?[...entries,...list]:list;next=nextOffset;});
+      retainedReadCheck();
+      if(mounted){setState((){entries=more?[...entries,...list]:list;next=nextOffset;
+        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});}
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   @override
-  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
       Text(widget.kind=='orders'?'Lịch sử tất cả trạng thái đơn':'SKU đã mua — chỉ đơn hoàn thành',
         style:Theme.of(context).textTheme.titleMedium),
@@ -241,7 +287,7 @@ class _CustomerHistoryState extends State<_CustomerHistory>{
           title:Text('${asText(e['sku'])} · ${asText(e['name'])}'),
           subtitle:Text('Đã mua: ${asText(e['quantity'])} ${asText(e['unit'])}\n${crmMoney(e['totalVnd'])}'))),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+      TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
   ));
 }
@@ -256,23 +302,37 @@ class SalesOverviewCard extends StatefulWidget {
   @override
   State<SalesOverviewCard> createState()=>_SalesOverviewCardState();
 }
-class _SalesOverviewCardState extends State<SalesOverviewCard>{
+class _SalesOverviewCardState extends State<SalesOverviewCard> with RetainedReads<SalesOverviewCard>{
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.reports};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 2);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load();
+
   Map<String,dynamic>? report;
   bool busy=false;
   String? error;
   @override
   void initState(){super.initState();load();}
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load();}
   Future<void> load()async{
     if(busy)return;
-    setState((){busy=true;error=null;report=null;});
+    retainedReadStarted();
+    setState((){busy=true;error=null;});
     try{
       final result=await widget.client.call('reports/sales',method:'POST',body:{
         'period':'MONTH','date':crmDate(vietnamToday()),'dimension':'TIME','offset':0});
       if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
-      if(mounted)setState(()=>report=result.data);
+      retainedReadCheck();
+      if(mounted)setState((){report=result.data;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> open()async{
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>AdminSalesPage(
@@ -283,7 +343,7 @@ class _SalesOverviewCardState extends State<SalesOverviewCard>{
   Widget build(BuildContext context)=>Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
     crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(children:[const Expanded(child:Text('Doanh số tháng này',style:TextStyle(fontWeight:FontWeight.bold))),
-        IconButton(tooltip:'Tải lại doanh số',onPressed:busy?null:load,icon:const Icon(Icons.refresh))]),
+        IconButton(tooltip:'Tải lại doanh số',onPressed:busy?null:refresh,icon:const Icon(Icons.refresh))]),
       if(busy)const LinearProgressIndicator(),
       _error(error),
       if(report!=null)...[
@@ -304,7 +364,18 @@ class AdminSalesPage extends StatefulWidget{
   @override
   State<AdminSalesPage> createState()=>_AdminSalesPageState();
 }
-class _AdminSalesPageState extends State<AdminSalesPage>{
+class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<AdminSalesPage>{
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.reports};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 2);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load(pageOffset:offset);
+
   String period='MONTH',dimension='TIME';
   DateTime date=vietnamToday(),toDate=vietnamToday();
   SalesFilters filters=const SalesFilters();
@@ -313,21 +384,50 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
   String? error;
   Map<String,dynamic>? report;
   List<Map<String,dynamic>> entries=[];
+  Future<void>? _activeLoad;
   @override
   void initState(){super.initState();load();}
-  Future<void> load({int pageOffset=0})async{
-    if(busy)return;
-    setState((){busy=true;error=null;report=null;entries=[];offset=pageOffset;});
+
+  Future<void> refresh() async {
+    // Pull-to-refresh can happen during pagination or an automatic reload.
+    // Wait for that read, then invalidate and reload the current page.
+    final active = _activeLoad;
+    if (active != null) await active;
+    if (!mounted) return;
+    await load(pageOffset: offset, force: true);
+  }
+
+  Future<void> load({int pageOffset=0, bool force=false}) async {
+    final active = _activeLoad;
+    if (active != null) {
+      await active;
+      return;
+    }
+    if (!mounted) return;
+    if (force) refreshReads(retainedApi, retainedDomains);
+    final operation = _load(pageOffset: pageOffset);
+    _activeLoad = operation;
+    try {
+      await operation;
+    } finally {
+      _activeLoad = null;
+    }
+  }
+
+  Future<void> _load({required int pageOffset})async{
+    retainedReadStarted();
+    setState((){busy=true;error=null;offset=pageOffset;});
     try{
       final result=await widget.client.call('reports/sales',method:'POST',body:{
         'period':period,'date':crmDate(date),'dimension':dimension,'offset':pageOffset,
         if(period=='RANGE')'toDate':crmDate(toDate),...filters.data});
       final list=rows(result.data['rows']);
       if(result.data['totalVnd'] is! String||result.data['reconciled'] is! bool)throw const AuthFailure('invalid_response');
-      if(mounted)setState((){report=result.data;entries=list;});
+      retainedReadCheck();
+      if(mounted)setState((){report=result.data;entries=list;retainedReadSucceeded();});
     }catch(e){
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> pickRange()async{
     final chosen=await showDateRangePicker(context:context,initialDateRange:DateTimeRange(start:date,end:toDate.isBefore(date)?date:toDate),
@@ -355,7 +455,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
   @override
   Widget build(BuildContext context){
     final r=report;
-    final body=RefreshIndicator(onRefresh:()=>load(),child:ListView(
+    final body=RefreshIndicator(onRefresh:refresh,child:ListView(
       padding:const EdgeInsets.all(12),physics:const AlwaysScrollableScrollPhysics(),children:[
         const Text('Chỉ đơn COMPLETED theo ngày hoàn thành (giờ Việt Nam). Không phải số tiền đã thu.'),
         DropdownButtonFormField<String>(key:ValueKey(period),initialValue:period,decoration:const InputDecoration(labelText:'Kỳ báo cáo'),
@@ -396,7 +496,7 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
             TextButton(onPressed:r['nextOffset'] is int?()=>load(pageOffset:r['nextOffset'] as int):null,child:const Text('Trang sau')),
           ]),
         ],
-        TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại báo cáo')),
+        TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại báo cáo')),
       ],
     ));
     return widget.embedded?body:Scaffold(appBar:AppBar(title:const Text('Báo cáo doanh số')),body:body);
@@ -404,13 +504,14 @@ class _AdminSalesPageState extends State<AdminSalesPage>{
 }
 
 class AdminOrdersTabs extends StatelessWidget{
-  const AdminOrdersTabs({super.key,required this.client,required this.sessionError,this.initialOrderId});
+  const AdminOrdersTabs({super.key,required this.client,required this.sessionError,this.initialOrderId,this.orderSerial=0});
+  final int orderSerial;
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   final String? initialOrderId;
   @override
-  Widget build(BuildContext context)=>RetainedTabs(labels:const ['Đơn','Doanh số'],pages:[
-    AdminOrdersPanel(client:client,sessionError:sessionError,initialOrderId:initialOrderId),
+  Widget build(BuildContext context)=>RetainedTabs(labels:const ['Đơn','Doanh số'],selectFirstSerial:orderSerial,pages:[
+    AdminOrdersPanel(client:client,sessionError:sessionError,initialOrderId:initialOrderId,orderSerial:orderSerial),
     AdminSalesPage(client:client,sessionError:sessionError,embedded:true),
   ]);
 }

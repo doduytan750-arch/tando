@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'auth_api.dart';
+import 'retained_tabs.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
 
@@ -33,7 +34,18 @@ const _addressFields = <_Field>[
   ('phone','Điện thoại người nhận',32,TextInputType.phone),('address','Địa chỉ đầy đủ',500,null),
 ];
 
-class _AccountPanelState extends State<AccountPanel> {
+class _AccountPanelState extends State<AccountPanel> with RetainedReads<AccountPanel> {
+  @override
+  AuthApi get retainedApi => widget.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.profile};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 5);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load();
+
   Map<String,dynamic>? profile,invoice;
   Map<String,Map<String,dynamic>> locations = {};
   List<Map<String,dynamic>> addresses = [];
@@ -49,8 +61,10 @@ class _AccountPanelState extends State<AccountPanel> {
     setState(() => message=authMessage(e));
     if(e is AuthFailure && e.invalidSession) widget.sessionError(e);
   }
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load();}
   Future<void> load() async {
     if(busy) return;
+    retainedReadStarted();
     setState(() {busy=true;message=null;});
     try {
       final p=row((await call('profile')).data['profile']);
@@ -63,14 +77,16 @@ class _AccountPanelState extends State<AccountPanel> {
         throw const AuthFailure('invalid_response');
       }
       for(final item in a) { itemId(item); }
+      retainedReadCheck();
       if (mounted) {
         setState(() {
           profile=p;addresses=a;invoice=bill;
           locations={for(final pin in pins) pin['addressId'] as String:pin};
+          retainedReadSucceeded();
         });
       }
     } catch(e) { fail(e); }
-    finally { if(mounted) setState(()=>busy=false); }
+    finally { if(mounted) {setState(()=>busy=false);retainedFinished();} }
   }
   Future<void> edit(String title,List<_Field> fields,Map<String,dynamic>? data,
       String path,String method,{Set<String> requiredFields=const {},bool gps=false}) async {
@@ -124,7 +140,7 @@ class _AccountPanelState extends State<AccountPanel> {
     Text(widget.account.email,style:Theme.of(context).textTheme.titleMedium),
     if(busy) const LinearProgressIndicator(),
     if(message!=null) Text(message!),
-    if(profile==null) TextButton(onPressed:busy?null:load,child:const Text('Tải lại hồ sơ')),
+    if(profile==null) TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại hồ sơ')),
     if(profile!=null) ...[
       section('Hồ sơ khách hàng',preview(profile,_profileFields),busy?null:()=>edit('Sửa hồ sơ khách hàng',
         _profileFields,profile,'profile','PATCH',requiredFields:const {'name'})),

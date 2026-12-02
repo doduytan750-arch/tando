@@ -60,7 +60,7 @@ class _TandoAppState extends State<TandoApp> {
           store: _store,
           checkUpdate: check, updatePanel: panel,
           builder: (account, token, api, logout, sessionError) => _FoundationShell(
-            channel: widget.channel, account: account, token: token, api: api,
+            key: ObjectKey(api), channel: widget.channel, account: account, token: token, api: api,
             logout: logout, sessionError: sessionError, checkUpdate: check, updatePanel: panel,
           ),
         ),
@@ -71,6 +71,7 @@ class _TandoAppState extends State<TandoApp> {
 
 class _FoundationShell extends StatefulWidget {
   const _FoundationShell({
+    super.key,
     required this.channel, required this.account, required this.token,
     required this.api, required this.logout, required this.sessionError,
     this.checkUpdate, this.updatePanel,
@@ -96,11 +97,15 @@ class _FoundationShellState extends State<_FoundationShell> {
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
   void openCart() => setState(() => cartOpen = true);
   void openAccount() => setState(() { cartOpen = false; selected = 4; });
-  void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3; targetOrderId = null; });
-  void openNotifiedOrder(String id) => setState(() {
-    cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3;
-    targetOrderId = id; orderSerial++;
-  });
+  void openOrders() => setState(() { cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3; targetOrderId = null; orderSerial++; });
+  void openNotifiedOrder(String id) {
+    final api=widget.api;
+    if(api is SessionManager)api.invalidateReads({ReadDomain.orders,ReadDomain.history});
+    setState(() {
+      cartOpen = false; selected = widget.channel == AppChannel.admin ? 1 : 3;
+      targetOrderId = id; orderSerial++;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -120,8 +125,6 @@ class _FoundationShellState extends State<_FoundationShell> {
             ('Đơn hàng', Icons.receipt_long_outlined),
             ('Tài khoản', Icons.person_outline),
           ];
-    const accountIndex = 4;
-    final productsIndex = admin ? 3 : 1;
     return Scaffold(
       appBar: AppBar(
         leading: cartOpen ? IconButton(tooltip: 'Quay lại', icon: const Icon(Icons.arrow_back),
@@ -155,8 +158,8 @@ class _FoundationShellState extends State<_FoundationShell> {
                     AdminOrdersPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,
                       overview:true,openOrders:openOrders,overviewHeader:SalesOverviewCard(client:AdminOrderClient(widget.api,widget.token),
                         sessionError:widget.sessionError)),
-                    AdminOrdersTabs(key:ValueKey('admin-orders:$orderSerial'),client:AdminOrderClient(widget.api,widget.token),
-                      sessionError:widget.sessionError,initialOrderId:targetOrderId),
+                    AdminOrdersTabs(client:AdminOrderClient(widget.api,widget.token),
+                      sessionError:widget.sessionError,initialOrderId:targetOrderId,orderSerial:orderSerial),
                     AdminCrmPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,openOrder:openNotifiedOrder),
                     CatalogPanel(admin:true,api:widget.api,token:widget.token,sessionError:widget.sessionError),
                     ListView(padding:const EdgeInsets.all(12),children:[
@@ -165,44 +168,31 @@ class _FoundationShellState extends State<_FoundationShell> {
                       OutlinedButton(onPressed:widget.logout,child:const Text('Đăng xuất')),
                     ]),
                   ])
-                : cartOpen
-                ? CartPanel(client: ordering, sessionError: widget.sessionError,
-                    openAccount: openAccount, openOrders: openOrders)
-                : selected == 3
-                ? CustomerOrdersTabs(key: ValueKey('customer:$orderSerial'), client: ordering, sessionError: widget.sessionError,
-                    openCart: openCart, initialOrderId: targetOrderId)
-                : selected == accountIndex
-                ? AccountPanel(account: widget.account, token: widget.token,
-                        api: widget.api, logout: widget.logout, sessionError: widget.sessionError,
-                        checkUpdate: widget.checkUpdate)
-                : selected == productsIndex || selected == 2
-                ? CatalogPanel(key: ValueKey('catalog:$selected'), admin: false, quick: selected == 2, api: widget.api, token: widget.token,
-                    sessionError: widget.sessionError, onAdd: (items) async {
-                      await ordering.add(items);
-                      if (context.mounted) {
-                        tandoToast(context, 'Đã thêm vào giỏ hàng.');
-                      }
-                    })
-                : Center(child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(tabs[selected].$2, size: 48),
+                : LazyPageStack(index:cartOpen?5:selected,pages:[
+                    Center(child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(tabs[0].$2, size: 48),
                         const SizedBox(height: 16),
-                        Text(tabs[selected].$1, style: Theme.of(context).textTheme.headlineSmall),
+                        Text(tabs[0].$1, style: Theme.of(context).textTheme.headlineSmall),
                         const SizedBox(height: 8),
-                        const Text(
-                          'Chức năng này sẽ được triển khai theo kế hoạch V1.0.',
-                          textAlign: TextAlign.center,
-                        ),
-                        if (!admin && selected == 0) FilledButton(
-                          onPressed: () => setState(() => selected = productsIndex),
-                          child: const Text('Xem sản phẩm'),
-                        ),
-                      ],
-                    ),
-                  )),
+                        const Text('Chức năng này sẽ được triển khai theo kế hoạch V1.0.',textAlign:TextAlign.center),
+                        FilledButton(onPressed:()=>setState(()=>selected=1),child:const Text('Xem sản phẩm')),
+                      ]),
+                    )),
+                    for(final quick in [false,true])
+                      CatalogPanel(admin:false,quick:quick,api:widget.api,token:widget.token,
+                        sessionError:widget.sessionError,onAdd:(items)async{
+                          await ordering.add(items);
+                          if(context.mounted)tandoToast(context,'Đã thêm vào giỏ hàng.');
+                        }),
+                    CustomerOrdersTabs(client:ordering,sessionError:widget.sessionError,
+                      openCart:openCart,initialOrderId:targetOrderId,orderSerial:orderSerial),
+                    AccountPanel(account:widget.account,token:widget.token,api:widget.api,
+                      logout:widget.logout,sessionError:widget.sessionError,checkUpdate:widget.checkUpdate),
+                    CartPanel(client:ordering,sessionError:widget.sessionError,
+                      openAccount:openAccount,openOrders:openOrders),
+                  ]),
           ),
         ],
       ),
@@ -210,7 +200,7 @@ class _FoundationShellState extends State<_FoundationShell> {
         selectedIndex: selected,
         onDestinationSelected: (index) {
           HapticFeedback.selectionClick();
-          setState(() { selected = index; cartOpen = false; targetOrderId = null; });
+          setState(() { selected = index; cartOpen = false; });
         },
         destinations: [
           for (var i = 0; i < tabs.length; i++)

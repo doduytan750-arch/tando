@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'retained_tabs.dart';
 import 'admin_client.dart';
 import 'manual_customer.dart';
 import 'customer_actions.dart';
@@ -19,32 +20,73 @@ List<String> nextOrderStatuses(Object? status) => switch(status) {
 };
 
 class AdminOrdersPanel extends StatefulWidget {
-  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.overview=false,this.openOrders,this.overviewHeader});
+  const AdminOrdersPanel({super.key,required this.client,required this.sessionError,this.initialOrderId,this.orderSerial=0,this.overview=false,this.openOrders,this.overviewHeader});
   final AdminOrderClient client;
   final ValueChanged<AuthFailure> sessionError;
   final String? initialOrderId;
+  final int orderSerial;
   final bool overview;
   final VoidCallback? openOrders;
   final Widget? overviewHeader;
   @override
   State<AdminOrdersPanel> createState()=>_AdminOrdersPanelState();
 }
-class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
+class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<AdminOrdersPanel>{
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.orders, ReadDomain.history};
+  @override
+  Duration get retainedTtl => const {'COMPLETED','CANCELLED'}.contains(status)?const Duration(minutes: 5):const Duration(seconds: 45);
+  @override
+  bool get retainedBusy => busy||_openingOrder;
+  @override
+  Future<void> reloadRetained() => load(retain:true);
+
   final query=TextEditingController();
   List<Map<String,dynamic>> orders=[];
   String? status,error;
   String appliedQuery='';
   int? next;
+  int pages=1;
   int? newCount;
   bool busy=false;
+  String? _pendingOrder;
+  bool _openingOrder=false;
   @override
   void initState(){
     super.initState();
     if(widget.overview) status='NEW';
+    _pendingOrder=widget.initialOrderId;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if(!mounted)return;
-      await load();
-      if(mounted&&widget.initialOrderId!=null)await open(widget.initialOrderId!);
+      await load(retain:true);
+      _deliverOrder();
+    });
+  }
+  @override
+  void didUpdateWidget(covariant AdminOrdersPanel oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.orderSerial!=widget.orderSerial){
+      _pendingOrder=widget.initialOrderId;
+      WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+    }
+  }
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();
+    if(TickerMode.of(context)) WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
+  }
+  void _deliverOrder(){
+    if(!mounted||busy||_openingOrder||!retainedVisible)return;
+    final id=_pendingOrder;
+    if(id==null)return;
+    _pendingOrder=null;
+    _openingOrder=true;
+    open(id).whenComplete((){
+      _openingOrder=false;
+      _deliverOrder();
+      if(mounted)retainedFinished();
     });
   }
   @override
@@ -54,22 +96,26 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
     setState(()=>error=authMessage(e));
     if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
   }
-  Future<void> load({bool more=false})async{
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
+    retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
-      final filter=more?appliedQuery:query.text.trim();
-      final result=await widget.client.call('orders/search',method:'POST',body:{
-        'query':filter,'status':status,'offset':more?next:0,
-      });
+      final filter=more||retain?appliedQuery:query.text.trim();
+      final result=await retainedPages((offset)=>widget.client.call('orders/search',method:'POST',body:{
+        'query':filter,'status':status,'offset':offset,
+      }),'orders',retain?pages:1,start:more?next!:0);
       final items=rows(result.data['orders']);
+      retainedReadCheck();
       if(!mounted)return;
       setState((){
         appliedQuery=filter;orders=more?[...orders,...items]:items;
         next=result.data['nextOffset'] as int?;newCount=result.data['newCount'] as int?;
+        if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}
       });
     }catch(e){fail(e);}
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
   }
   Future<void> open(String id)async{
     if(busy)return;
@@ -77,12 +123,12 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
     Map<String,dynamic>? detail;
     try{detail=row((await widget.client.call('orders/$id')).data['order']);}
     catch(e){fail(e);}
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
     if(!mounted||detail==null)return;
     final order=detail;
     await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>_AdminOrderDialog(
       initial:order,client:widget.client,sessionError:widget.sessionError));
-    if(mounted)await load();
+    if(mounted)await load(retain:true);
   }
   Future<void> exportOrder(String id)async{
     if(busy)return;
@@ -90,14 +136,14 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
     try{
       final order=row((await widget.client.call('orders/$id/export')).data['order']);
       if(mounted)await showOrderShare(context,order);
-    }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
+    }catch(e){fail(e);}finally{if(mounted){setState(()=>busy=false);_deliverOrder();retainedFinished();}}
   }
   Future<void> createOrder()async{
     final created=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_DirectOrderPage(client:widget.client,sessionError:widget.sessionError)));
-    if(mounted&&created!=null)await load();
+    if(mounted&&created!=null)await load(retain:true);
   }
   @override
-  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
       if(widget.overviewHeader!=null)widget.overviewHeader!,
       Text(widget.overview?'Tổng quan đơn hàng':'Tiếp nhận đơn hàng',style:Theme.of(context).textTheme.titleLarge),
@@ -127,7 +173,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
         ]),
       ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton.icon(onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
+      TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
   ));
 }
@@ -156,6 +202,7 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
     if(busy)return;
     setState(()=>busy=true);
     try{
+      refreshReads(widget.client.api,{ReadDomain.orders});
       final fresh=row((await widget.client.call('orders/$id')).data['order']);
       if(mounted)setState((){detail=fresh;pending=null;pendingAction=null;});
     }catch(e){fail(e);}

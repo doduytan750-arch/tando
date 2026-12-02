@@ -26,6 +26,10 @@ private const val PUSH_CHANNEL = "tando-orders-v1"
 private const val PUSH_PERMISSION = 8120
 private val opaqueId = Regex("^[A-Za-z0-9_-]{1,100}$")
 
+private object PushSignal {
+    @Volatile var listener: (() -> Unit)? = null
+}
+
 /** No session bearer or order/customer content is stored in push state.
  * A login-generation nonce fences late token registrations after logout. */
 internal object PushState {
@@ -73,9 +77,15 @@ internal object PushState {
         FirebaseMessaging.getInstance().isAutoInitEnabled = true
         return true
     }
+    @Synchronized fun marker(context: Context): String? {
+        if (!sessionExists(context)) return null
+        val state = read(context)
+        if (state.isNull("userId")) return null
+        val seen = state.optJSONArray("seen") ?: return null
+        return if (seen.length() == 0) null else seen.optString(seen.length()-1)
+    }
     @Synchronized fun display(context: Context,data: Map<String,String>) {
-        if (!sessionExists(context) || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!sessionExists(context)) return
         val channel = when (context.packageName) {
             "vn.tando.sales" -> "ADMIN"
             "vn.tando.order" -> "CUSTOMER"
@@ -88,6 +98,13 @@ internal object PushState {
         val seen = state.optJSONArray("seen") ?: JSONArray()
         val ids = (0 until seen.length()).map { seen.optString(it) }
         if (ids.contains(id)) return
+        // Persist only the already validated opaque deduplication ID; Flutter
+        // gets a content-free signal, and can recover the marker after resume.
+        state.put("seen",JSONArray((ids + id).takeLast(256)))
+        write(context,state)
+        PushSignal.listener?.invoke()
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
             NotificationChannel(PUSH_CHANNEL,"Đơn hàng Tân Đô",NotificationManager.IMPORTANCE_HIGH))
@@ -100,8 +117,6 @@ internal object PushState {
             .setPriority(NotificationCompat.PRIORITY_HIGH).setContentIntent(click).build()
         // A retry replaces the same system notification instead of creating another.
         manager.notify(id,1,notification)
-        state.put("seen",JSONArray((ids + id).takeLast(256)))
-        write(context,state)
     }
 }
 class TandoMessagingService : FirebaseMessagingService() {
@@ -114,13 +129,18 @@ class TandoMessagingService : FirebaseMessagingService() {
 internal class PushBridge(private val activity: MainActivity, private val channel: MethodChannel) {
     private var permissionResult: MethodChannel.Result? = null
     private var active = true
+    private val signal: () -> Unit = {
+        activity.runOnUiThread { if (active) channel.invokeMethod("changed",null) }
+    }
     private fun allowed(): Boolean = NotificationManagerCompat.from(activity).areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     fun bind() {
+        PushSignal.listener = signal
         channel.setMethodCallHandler { call,result ->
             try {
                 when(call.method) {
                     "installationId" -> result.success(PushState.installation(activity))
+                    "marker" -> result.success(PushState.marker(activity))
                     "permission" -> {
                         if (allowed()) result.success(true)
                         else if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && permissionResult == null) {
@@ -154,6 +174,7 @@ internal class PushBridge(private val activity: MainActivity, private val channe
     }
     fun unbind() {
         active = false
+        if (PushSignal.listener === signal) PushSignal.listener = null
         permissionResult?.success(false)
         permissionResult = null
         channel.setMethodCallHandler(null)

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 
+part 'session_read_cache.dart';
+
 class AuthFailure implements Exception {
   const AuthFailure(this.code, [this.status = 0, this.renewedToken]);
   final String code;
@@ -52,6 +54,7 @@ class AuthFailure implements Exception {
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
     'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
     'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
+    'data_changed' => 'Dữ liệu vừa thay đổi. Vui lòng tải lại.',
     _ => 'Không thể kết nối hoặc xử lý yêu cầu. Hãy thử lại.',
   };
 }
@@ -252,12 +255,21 @@ Future<void> rotateSession(SessionStore store, String expected, String token) as
 /// No auth cache, no automatic replay of a business mutation.
 class SessionManager implements AuthApi {
   SessionManager(this.transport, this.store, this.handle,
-    {required this.onInvalid, required this.onStorageFailure}) : _token = handle;
+    {required this.onInvalid, required this.onStorageFailure, Duration Function()? cacheClock})
+      : _token = handle, _reads = _SessionReadCache(cacheClock);
   final AuthApi transport;
   final SessionStore store;
   final String handle;
   final void Function(AuthFailure) onInvalid;
   final void Function() onStorageFailure;
+  final _SessionReadCache _reads;
+  Stream<Set<ReadDomain>> get readChanges => _reads.changes.stream;
+  int readRevision(ReadDomain domain) => _reads.revisions[domain] ?? 0;
+  Duration get readTime => _reads.clock();
+  int readExpiryRevision(ReadDomain domain) => _reads.expiryRevision(domain);
+  void invalidateReads(Set<ReadDomain> domains, {bool notify = true}) {
+    if (!_closed && !invalidated) _reads.invalidate(domains, notify: notify);
+  }
   String _token;
   String get currentToken => _token;
   bool _closed = false;
@@ -301,6 +313,7 @@ class SessionManager implements AuthApi {
   void _reject(AuthFailure error) {
     if (_closed || invalidated) return;
     _rejection = error;
+    _reads.clear();
     lock();
     onInvalid(error);
   }
@@ -308,6 +321,8 @@ class SessionManager implements AuthApi {
   Future<void> close({bool forSignOut = false}) async {
     if (forSignOut) _signOutRequested = true;
     _closed = true;
+    _reads.clear();
+    unawaited(_reads.changes.close());
     lock();
     // A native write already in progress must finish before clearing storage.
     // Network requests do not delay the local clear.
@@ -429,8 +444,35 @@ class SessionManager implements AuthApi {
 
   @override
   Future<AuthReply> call(String path, {String method = 'GET',
-      Map<String, Object?>? body, String? token}) =>
-    request(token, (used) => transport.call(path, method: method, body: body, token: used));
+      Map<String, Object?>? body, String? token}) async {
+    final policy = _readPolicy(path, method, body);
+    Future<AuthReply> send() => request(token, (used) =>
+        transport.call(path, method: method, body: body, token: used));
+    if (policy != null) {
+      // A cache hit must not bypass the existing session barrier, including
+      // storage rotation and foreground revalidation. Never key on a bearer.
+      await credential(token);
+      if (invalidated) throw const AuthFailure('session_changed');
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final revision = readRevision(policy.$1);
+        final reply = await _reads.read(policy, path, method, body, send);
+        await credential(token);
+        if (invalidated) throw const AuthFailure('session_changed');
+        if (readRevision(policy.$1) == revision) return reply;
+      }
+      throw const AuthFailure('data_changed');
+    }
+    final domains = _writeDomains(path, method, body);
+    if (domains.isEmpty) return send();
+    await credential(token);
+    if (invalidated) throw const AuthFailure('session_changed');
+    final write = _reads.beginWrite(domains);
+    try {
+      return await send();
+    } finally {
+      _reads.endWrite(domains, write);
+    }
+  }
 }
 
 bool supportsNativeAuth(AuthApi api) => api is TandoAuthApi ||
