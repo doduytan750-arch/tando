@@ -117,6 +117,22 @@ Future<void> login(WidgetTester tester) async {
   await tap(tester, find.widgetWithText(FilledButton, 'Đăng nhập'));
 }
 
+
+// Flutter synthesizes these intermediate states on Android. Driving the
+// binding directly must follow the same state machine.
+void backgroundAndResume(WidgetTester tester) {
+  for (final state in [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ]) {
+    tester.binding.handleAppLifecycleStateChanged(state);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -272,8 +288,7 @@ void main() {
     tester.testTextInput.hide();
     await tester.pumpAndSettle();
     api.offline = true;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    backgroundAndResume(tester);
     await tester.pumpAndSettle();
     expect(store.token, 'test.signed');
     expect(store.clears, 0);
@@ -297,8 +312,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(checks(), before);
     api.expired = true;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    backgroundAndResume(tester);
     await tester.pumpAndSettle();
     expect(checks(), before + 1);
     expect(store.token, isNull);
