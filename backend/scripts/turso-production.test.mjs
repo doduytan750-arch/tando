@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));

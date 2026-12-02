@@ -17,6 +17,8 @@ const ORDERING_MIGRATION = "20261201010000_ordering";
 const ORDERING_BLOB = "aaf2bbd8231b3f2c84720c127d3f366d33fd013b";
 const INTAKE_MIGRATION = "20261202000000_intake";
 const INTAKE_BLOB = "2b1f1c59f97df7dde387e650a0836c01db858c4b";
+const CONTACT_MIGRATION = "20261202010000_sales_contact";
+const CONTACT_BLOB = "5276ae43a3cfa68604070ad31f12c0fc0206577c";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -89,6 +91,21 @@ export function intakePlan() {
   return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
 }
 
+export function contactPlan() {
+  const raw = readFileSync(new URL("../prisma/migrations/20261202010000_sales_contact/migration.sql", import.meta.url));
+  const blob = createHash("sha1").update("blob " + raw.length + "\0").update(raw).digest("hex");
+  if (blob !== CONTACT_BLOB) throw new Refusal("Contact migration does not match reviewed Git blob.");
+  const steps = raw.toString("utf8").replace(/^--[^\r\n]*$/gm, "").split(";").map(s=>s.trim()).filter(Boolean);
+  const schema = steps.map(sql => {
+    const match = /^CREATE (TABLE|(?:UNIQUE )?INDEX) "([A-Za-z0-9_]+)"\s/i.exec(sql);
+    if (!match) throw new Refusal("Unexpected contact migration statement.");
+    return {type:match[1]==="TABLE"?"table":"index",name:match[2],sql:normalize(sql)};
+  });
+  if (schema.filter(x=>x.type==="table").length!==1 || schema.length!==1 ||
+      new Set(schema.map(x=>x.name)).size!==schema.length) throw new Refusal("Unexpected contact object set.");
+  return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -106,7 +123,9 @@ export async function inspect(client, plan = reviewedPlan()) {
   const extension = catalogPlan();
   const ordering = orderingPlan();
   const intake = intakePlan();
-  const hasIntake = exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema,...intake.schema]});
+  const contact = contactPlan();
+  const hasContact = exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema,...intake.schema,...contact.schema]});
+  const hasIntake = hasContact || exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema,...intake.schema]});
   const hasOrdering = hasIntake || exactSchema(rows, {schema:[...plan.schema,...extension.schema,...ordering.schema]});
   const hasCatalog = hasOrdering || exactSchema(rows, {schema:[...plan.schema,...extension.schema]});
   if (!hasCatalog && !exactSchema(rows, plan)) return { state: "NONEMPTY_OR_DIFFERENT", objects: rows.length };
@@ -119,16 +138,19 @@ export async function inspect(client, plan = reviewedPlan()) {
   const catalog = receipt.rows.find(row => row.migration === CATALOG_MIGRATION);
   const orderReceipt = receipt.rows.find(row => row.migration === ORDERING_MIGRATION);
   const intakeReceipt = receipt.rows.find(row => row.migration === INTAKE_MIGRATION);
+  const contactReceipt = receipt.rows.find(row => row.migration === CONTACT_MIGRATION);
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
     (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
     (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt) &&
-    (hasIntake ? intakeReceipt?.sha256 === intake.sha256 : !intakeReceipt);
+    (hasIntake ? intakeReceipt?.sha256 === intake.sha256 : !intakeReceipt) &&
+    (hasContact ? contactReceipt?.sha256 === contact.sha256 : !contactReceipt);
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
     ...(hasCatalog && applied ? {catalog:true} : {}),
     ...(hasOrdering && applied ? {ordering:true} : {}),
-    ...(hasIntake && applied ? {intake:true} : {}) };
+    ...(hasIntake && applied ? {intake:true} : {}),
+    ...(hasContact && applied ? {contact:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The
@@ -448,6 +470,33 @@ export async function migrateIntake(client, plan = reviewedPlan()) {
   return after;
 }
 
+export async function migrateContact(client, plan = reviewedPlan()) {
+  const extension = contactPlan();
+  const tx = await client.transaction("write");
+  let committed = false;
+  try {
+    const before = await inspect(tx, plan);
+    if (before.state !== "INITIALIZED" || before.intake !== true)
+      throw new Refusal("Contact requires verified LOT 06 schema and receipts.");
+    if (!before.contact) await tx.batch([...extension.steps,
+      {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[CONTACT_MIGRATION,extension.sha256]}]);
+    const after = await inspect(tx,plan);
+    const fk = await tx.execute("PRAGMA foreign_key_check");
+    if (after.state !== "INITIALIZED" || after.contact !== true || fk.rows.length !== 0)
+      throw new Refusal("Contact migration readback failed; no commit.");
+    await tx.commit();
+    committed = true;
+  } finally {
+    if (!committed) {try {await tx.rollback();} catch {}}
+    tx.close();
+  }
+  const after = await inspect(client,plan);
+  if (after.state !== "INITIALIZED" || after.contact !== true)
+    throw new Refusal("Contact post-commit receipt not confirmed; inspect before retry.");
+  console.log("Sales contact additive schema verified");
+  return after;
+}
+
 // The owner may have pasted a Turso CLI environment assignment or the JSON
 // response of the official database-token API rather than the bare JWT.
 // Never print the secret or its decoded content.
@@ -723,6 +772,15 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     console.log("LOT 06 intake schema, receipts and foreign keys verified (read only)");
     return before;
   }
+  if (mode === "verify-contact") {
+    if (before.state !== "INITIALIZED" || before.contact !== true)
+      throw new Refusal("Verified sales contact schema and receipts required.");
+    const fk = await client.execute("PRAGMA foreign_key_check");
+    if (fk.rows.length !== 0) throw new Refusal("Contact foreign key check failed.");
+    console.log("Sales contact schema and receipts verified (read only)");
+    return before;
+  }
+  if (mode === "migrate-contact") return migrateContact(client,plan);
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-intake") return migrateIntake(client, plan);
   if (mode === "migrate-ordering") return migrateOrdering(client, plan);
@@ -734,7 +792,7 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);
