@@ -5,9 +5,19 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 REPO = "doduytan750-arch/tando"
 REPO_ID = 1477542537
+CODERABBIT_APP_ID = 347564
+CODERABBIT_BOT_ID = 136622811
+OWNER_ID = "362975011"
+# Pin the owner-authorized repository review policy. Changes to these files
+# require a separately reviewed policy update, not merely a bot check.
+CODERABBIT_POLICY_BLOBS = {
+    ".coderabbit.yaml": "6cecf5a9ad1edf0ae0bfcd346c3defa46d5cc518",
+    "AGENTS.md": "05a5da0a0e3025a1172f5beccb16165bb7b728a7",
+}
 CHECKS = {
     "backend", "flutter", "release-infra",
     "android (admin, lib/main_admin.dart, vn.tando.sales)",
@@ -112,6 +122,99 @@ def verify_intake_rollout(sha, get=api):
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
+def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
+    """Accept a clean Codex receipt OR an actual CodeRabbit approval on this head.
+
+    Never accept a successful CI/check alone, owner-authored summary, skipped
+    review, or approval of an older commit. An actual completed Codex finding
+    on this head cannot be ignored by switching providers.
+    """
+    comments = []
+    page = 1
+    while True:
+        batch = get(prefix + "/issues/" + str(number) + "/comments?per_page=100&page=" + str(page))
+        require(isinstance(batch, list), "invalid review comments")
+        comments.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    receipts = []
+    for c in comments:
+        if c.get("user", {}).get("login") != "chatgpt-codex-connector[bot]":
+            continue
+        match = re.search(r"<!-- codex-review-state:v1 (.*?) -->", c.get("body") or "")
+        if match:
+            receipts.append(json.loads(match.group(1)).get("code_review") or {})
+    if receipts:
+        latest = receipts[-1]
+        if latest.get("commit_sha") == head and latest.get("status") == "completed":
+            require(latest.get("has_any_findings") is False
+                    and latest.get("has_unresolved_findings") is False,
+                    "exact PR head must have clean Codex review")
+            return "Codex"
+    require(not any(r.get("commit_sha") == head and r.get("status") == "completed"
+                    and (r.get("has_any_findings") is not False
+                         or r.get("has_unresolved_findings") is not False)
+                    for r in receipts),
+            "completed Codex finding on this head cannot be bypassed")
+    # A CodeRabbit check authenticates the reviewing app, not its configuration.
+    # Restrict this alternate production authorization to the repository owner
+    # and the explicitly pinned review policy on the exact reviewed head.
+    require(actor_id == OWNER_ID, "CodeRabbit production authorization requires repository owner")
+    for path, blob in CODERABBIT_POLICY_BLOBS.items():
+        policy = get(prefix + "/contents/" + path + "?ref=" + head)
+        require(isinstance(policy, dict) and policy.get("type") == "file"
+                and policy.get("sha") == blob,
+                "CodeRabbit review policy differs from the approved configuration")
+    # App identity is pinned from the real GitHub CodeRabbit check. The check
+    # proves completion, while the separate APPROVED review proves no findings
+    # remain. Both must be bound to the same reviewed head and PR.
+    checks = get(prefix + "/commits/" + head + "/check-runs?check_name=CodeRabbit&filter=latest&per_page=100")
+    require(isinstance(checks, dict), "invalid CodeRabbit check response")
+    matching = []
+    for check in checks.get("check_runs", []):
+        app = check.get("app") or {}
+        if (check.get("name") == "CodeRabbit" and check.get("head_sha") == head
+                and app.get("id") == CODERABBIT_APP_ID and app.get("slug") == "coderabbitai"
+                and (app.get("owner") or {}).get("login") == "coderabbitai"
+                and any(p.get("number") == number
+                        and (p.get("head") or {}).get("sha") == head
+                        and ((p.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
+                        and ((p.get("base") or {}).get("repo") or {}).get("id") == REPO_ID
+                        for p in check.get("pull_requests", []))):
+            matching.append(check)
+    require(len(matching) == 1, "exact PR head CodeRabbit check missing or ambiguous")
+    check = matching[0]
+    require(check.get("status") == "completed" and check.get("conclusion") == "success"
+            and (check.get("output") or {}).get("summary", "").startswith("Result: Success - Review completed"),
+            "CodeRabbit must finish an actual successful review")
+    reviews = []
+    page = 1
+    while True:
+        batch = get(prefix + "/pulls/" + str(number) + "/reviews?per_page=100&page=" + str(page))
+        require(isinstance(batch, list), "invalid CodeRabbit reviews response")
+        for review in batch:
+            bot = review.get("user") or {}
+            if (bot.get("login") == "coderabbitai[bot]" and bot.get("id") == CODERABBIT_BOT_ID
+                    and bot.get("type") == "Bot" and review.get("state") != "PENDING"):
+                reviews.append(review)
+        if len(batch) < 100:
+            break
+        page += 1
+    require(bool(reviews), "CodeRabbit approval required (enable request_changes_workflow)")
+    review = max(reviews, key=lambda x: x["id"])
+    require(review.get("commit_id") == head and review.get("state") == "APPROVED",
+            "latest CodeRabbit review must approve the exact PR head")
+    try:
+        started = datetime.fromisoformat(check["started_at"].replace("Z", "+00:00"))
+        approved = datetime.fromisoformat(review["submitted_at"].replace("Z", "+00:00"))
+        require(started.tzinfo is not None and approved.tzinfo is not None and approved >= started,
+                "CodeRabbit approval predates latest review")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise RuntimeError("invalid CodeRabbit review timestamps") from exc
+    return "CodeRabbit"
+
+
 def verify_release(sha, actor, actor_id, get=api):
     prefix = "repos/" + REPO
     permission = get(prefix + "/collaborators/" + actor + "/permission")
@@ -132,20 +235,7 @@ def verify_release(sha, actor, actor_id, get=api):
     head = pr.get("head", {}).get("sha")
     require(isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
             "missing PR head")
-    comments = get(prefix + "/issues/" + str(pr["number"]) + "/comments?per_page=100")
-    receipts = []
-    for c in comments:
-        if c.get("user", {}).get("login") != "chatgpt-codex-connector[bot]":
-            continue
-        match = re.search(r"<!-- codex-review-state:v1 (.*?) -->", c.get("body") or "")
-        if match:
-            receipts.append(json.loads(match.group(1)).get("code_review") or {})
-    require(bool(receipts), "Codex review receipt missing")
-    latest = receipts[-1]
-    require(latest.get("commit_sha") == head and latest.get("status") == "completed"
-            and latest.get("has_any_findings") is False
-            and latest.get("has_unresolved_findings") is False,
-            "exact PR head must have clean Codex review")
+    verify_code_review(prefix, pr["number"], head, get, actor_id=actor_id)
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
@@ -154,7 +244,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
             event = json.load(f)
         verify_release(*event_authorization(os.environ, event))
-        print("Production command, actor, exact main CI and Codex verified")
+        print("Production command, actor, exact main CI and trusted review verified")
     except Exception as exc:
         print("Production blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
         sys.exit(1)
