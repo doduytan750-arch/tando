@@ -162,12 +162,8 @@ async function report(tx:Tx,b:Record<string,unknown>){
   const total=filtered?perOrder.reduce((sum,x)=>sum+(x._sum.lineTotalVnd??0n),0n):orderTotal._sum.totalVnd??0n;
   const grouped=new Map<string,SalesRow>();
   const monthly=period==="QUARTER"||period==="YEAR";
-  if(dimension==="TIME"){
-    for(let day=window.from.getTime();day<window.to.getTime();day+=dayMs){
-      const label=vnDay(new Date(day)).slice(0,monthly?7:10);
-      if(!grouped.has(label))add(grouped,label,label,0n,filtered?0:null,0);
-    }
-  }
+  // Only matching completed orders create buckets, including zero-price
+  // orders. Empty days/months must not consume pagination slots.
   if(filtered&&(dimension==="TIME"||dimension==="CUSTOMER")){
     for(let i=0;i<perOrder.length;i+=100){
       const chunk=perOrder.slice(i,i+100);

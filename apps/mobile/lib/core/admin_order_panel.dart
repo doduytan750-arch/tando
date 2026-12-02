@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
+import 'compact_ui.dart';
 import 'admin_client.dart';
 import 'manual_customer.dart';
 import 'customer_actions.dart';
@@ -146,18 +147,28 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
       if(widget.overviewHeader!=null)widget.overviewHeader!,
-      Text(widget.overview?'Tổng quan đơn hàng':'Tiếp nhận đơn hàng',style:Theme.of(context).textTheme.titleLarge),
-      Card(child:ListTile(leading:const Icon(Icons.receipt_long),title:const Text('Đơn mới chờ xác nhận'),
+      if(widget.overview)Card(child:ListTile(leading:const Icon(Icons.receipt_long),
+        title:const Text('Đơn mới chờ xác nhận'),
         trailing:Text(newCount?.toString()??'—',style:Theme.of(context).textTheme.headlineSmall),
-        onTap:widget.overview?widget.openOrders:busy?null:(){setState(()=>status='NEW');load();})),
-      if(!widget.overview)...[
-        FilledButton.icon(onPressed:busy?null:createOrder,icon:const Icon(Icons.add_shopping_cart),label:const Text('Tạo đơn hàng')),
-        TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
-          decoration:InputDecoration(labelText:'Tìm mã đơn, khách hàng, số điện thoại',counterText:'',
-            suffixIcon:IconButton(tooltip:'Tìm đơn',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
-        DropdownButtonFormField<String>(key:ValueKey(status),initialValue:status??'',decoration:const InputDecoration(labelText:'Trạng thái'),
-          items:[const DropdownMenuItem(value:'',child:Text('Tất cả')),for(final s in _statuses)DropdownMenuItem(value:s,child:Text(orderStatus(s)))],
-          onChanged:busy?null:(v){setState(()=>status=v==''?null:v);load();}),
+        onTap:widget.openOrders))
+      else ...[
+        CompactPair(firstFlex:3,secondFlex:2,
+          first:TextField(key:const ValueKey('orders-query'),controller:query,enabled:!busy,maxLength:100,
+            onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm đơn / khách / SĐT',counterText:'',
+              suffixIcon:IconButton(tooltip:'Tìm đơn',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
+          second:DropdownButtonFormField<String>(key:ValueKey(status),initialValue:status??'',isExpanded:true,
+            decoration:const InputDecoration(labelText:'Trạng thái'),
+            items:[const DropdownMenuItem(value:'',child:Text('Tất cả')),
+              for(final s in _statuses)DropdownMenuItem(value:s,
+                child:Text(orderStatus(s),maxLines:1,overflow:TextOverflow.ellipsis))],
+            onChanged:busy?null:(v){setState(()=>status=v==''?null:v);load();})),
+        const SizedBox(height:12),
+        CompactPair(
+          first:OutlinedButton(onPressed:busy?null:(){setState(()=>status='NEW');load();},
+            child:Text('Đơn mới · ${newCount??"—"}',textAlign:TextAlign.center)),
+          second:FilledButton.icon(onPressed:busy?null:createOrder,icon:const Icon(Icons.add),
+            label:const Text('Tạo đơn'))),
+        const SizedBox(height:8),
       ],
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Text(error!),
@@ -463,16 +474,19 @@ class _DirectOrderPageState extends State<_DirectOrderPage>{
           label:Text(c==null?'Chọn hoặc thêm khách hàng':asText(c['name']))),
         if(c!=null)...[
           Text(customerAccountLabel(c)),
-          DropdownButtonFormField<String>(key:ValueKey('${itemId(c)}:${addressId??""}'),initialValue:addressId??'',
+          const SizedBox(height:12),
+          DropdownButtonFormField<String>(key:ValueKey('${itemId(c)}:${addressId??""}'),initialValue:addressId??'',isExpanded:true,
             decoration:const InputDecoration(labelText:'Địa chỉ giao hàng'),
             items:[const DropdownMenuItem(value:'',child:Text('Nhận trực tiếp / nhập địa chỉ')),
-              for(final a in addresses)DropdownMenuItem(value:itemId(a),child:Text(asText(a['label'])))],
+              for(final a in addresses)DropdownMenuItem(value:itemId(a),child:Text(asText(a['label']),maxLines:1,overflow:TextOverflow.ellipsis))],
             onChanged:enabled?(v)=>setState(()=>selectAddress(v==null||v.isEmpty?null:v)):null),
-          TextField(controller:recipient,enabled:enabled&&addressId==null,maxLength:120,onChanged:(_)=>setState((){}),
+          const SizedBox(height:12),
+          CompactPair(first:TextField(controller:recipient,enabled:enabled&&addressId==null,maxLength:120,onChanged:(_)=>setState((){}),
             decoration:const InputDecoration(labelText:'Người nhận *',counterText:'')),
-          TextField(controller:phone,enabled:enabled&&addressId==null,maxLength:32,keyboardType:TextInputType.phone,
-            decoration:const InputDecoration(labelText:'Điện thoại',counterText:'')),
-          TextField(controller:address,enabled:enabled&&addressId==null,maxLength:500,
+            second:TextField(controller:phone,enabled:enabled&&addressId==null,maxLength:32,keyboardType:TextInputType.phone,
+              decoration:const InputDecoration(labelText:'Điện thoại',counterText:''))),
+          const SizedBox(height:12),
+          TextField(controller:address,enabled:enabled&&addressId==null,maxLength:500,maxLines:2,
             decoration:const InputDecoration(labelText:'Địa chỉ (nếu giao hàng)',counterText:'')),
           if(hasInvoice)CheckboxListTile(value:invoice,onChanged:enabled?(v)=>setState(()=>invoice=v??false):null,
             title:const Text('Dùng thông tin xuất hóa đơn đã lưu')),
@@ -493,6 +507,7 @@ class _DirectOrderPageState extends State<_DirectOrderPage>{
           if(x.valid)Text('Thành tiền: ${money(x.q!*x.p!)}'),
         ]))),
         OutlinedButton.icon(onPressed:enabled&&lines.length<40?add:null,icon:const Icon(Icons.add),label:const Text('Thêm mặt hàng')),
+        const SizedBox(height:12),
         TextField(controller:notes,enabled:enabled,maxLength:1000,maxLines:2,decoration:const InputDecoration(labelText:'Ghi chú',counterText:'')),
         if(error!=null)Text(error!),
         if(pending!=null&&!busy)const Text('Chưa xác định kết quả. Thử lại cùng yêu cầu, không lập đơn mới.'),
