@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'admin_client.dart';
 import 'manual_customer.dart';
-export 'admin_client.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
+export 'admin_client.dart';
 
 const _statuses = ['NEW','CONFIRMED','DELIVERING','COMPLETED','CANCELLED'];
 List<String> nextOrderStatuses(Object? status) => switch(status) {
@@ -82,6 +82,10 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
       initial:order,client:widget.client,sessionError:widget.sessionError));
     if(mounted)await load();
   }
+  Future<void> createOrder()async{
+    final created=await Navigator.of(context).push<String>(MaterialPageRoute(builder:(_)=>_DirectOrderPage(client:widget.client,sessionError:widget.sessionError)));
+    if(mounted&&created!=null)await load();
+  }
   @override
   Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
@@ -91,6 +95,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel>{
         trailing:Text(newCount?.toString()??'—',style:Theme.of(context).textTheme.headlineSmall),
         onTap:widget.overview?widget.openOrders:busy?null:(){setState(()=>status='NEW');load();})),
       if(!widget.overview)...[
+        FilledButton.icon(onPressed:busy?null:createOrder,icon:const Icon(Icons.add_shopping_cart),label:const Text('Tạo đơn hàng')),
         TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),
           decoration:InputDecoration(labelText:'Tìm mã đơn, khách hàng, số điện thoại',counterText:'',
             suffixIcon:IconButton(tooltip:'Tìm đơn',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
@@ -302,6 +307,139 @@ class _OrderEditDialogState extends State<_OrderEditDialog>{
       FilledButton(onPressed:valid?()=>Navigator.pop(context,{'reason':reason.text.trim(),'items':lines.map((x)=>x.data()).toList()}):null,child:const Text('Lưu thay đổi'))],
   );
 }
+
+class _DirectOrderPage extends StatefulWidget{
+  const _DirectOrderPage({required this.client,required this.sessionError});
+  final AdminOrderClient client;
+  final ValueChanged<AuthFailure> sessionError;
+  @override
+  State<_DirectOrderPage> createState()=>_DirectOrderPageState();
+}
+class _DirectOrderPageState extends State<_DirectOrderPage>{
+  Map<String,dynamic>? customer;
+  String? addressId;
+  final recipient=TextEditingController(),phone=TextEditingController(),address=TextEditingController(),notes=TextEditingController();
+  final lines=<_LineDraft>[];
+  bool invoice=false,busy=false;
+  String? error;
+  Map<String,Object?>? pending;
+  List<Map<String,dynamic>> get addresses=>customer?['addresses'] is List?rows(customer!['addresses']):[];
+  int get total=>lines.fold(0,(sum,x)=>sum+(x.valid?x.q!*x.p!:0));
+  bool get valid=>customer!=null&&recipient.text.trim().isNotEmpty&&lines.isNotEmpty&&lines.every((x)=>x.valid)&&total<=9007199254740991;
+  bool get enabled=>!busy&&pending==null;
+  @override
+  void dispose(){
+    for(final c in [recipient,phone,address,notes]){c.dispose();}
+    for(final x in lines){x.dispose();}
+    super.dispose();
+  }
+  void selectAddress(String? id){
+    addressId=id;
+    final found=addresses.where((a)=>a['id']==id).firstOrNull;
+    recipient.text=asText(found?['recipient']??customer?['name']);
+    phone.text=asText(found?['phone']??customer?['phone']);
+    address.text=asText(found?['address']);
+  }
+  Future<void> choose()async{
+    final c=await pickOrderCustomer(context,widget.client,widget.sessionError);
+    if(!mounted||c==null)return;
+    setState((){
+      customer=c;invoice=false;
+      selectAddress(addresses.isEmpty?null:itemId(addresses.first));
+    });
+  }
+  Future<void> add()async{
+    final picked=await showDialog<_LineDraft>(context:context,builder:(_)=>_OrderProductPicker(client:widget.client,sessionError:widget.sessionError));
+    if(picked==null)return;
+    if(!mounted){picked.dispose();return;}
+    if(lines.any((x)=>x.productId==picked.productId&&x.variantId==picked.variantId)){
+      picked.dispose();tandoToast(context,'Mặt hàng đã có. Sửa số lượng tại dòng hiện có.',error:true);return;
+    }
+    setState(()=>lines.add(picked));
+  }
+  Future<void> submit()async{
+    if(busy||(!valid&&pending==null))return;
+    if(pending==null){
+      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Xác nhận tạo đơn'),
+        content:Text('${asText(customer!['name'])}\n${lines.length} mặt hàng · ${money(total)}\nĐơn sẽ được lưu ở trạng thái mới.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Kiểm tra lại')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xác nhận'))]));
+      if(!mounted||yes!=true)return;
+      pending={'operationId':operationId(),'customerId':itemId(customer!),'addressId':addressId,
+        'recipient':recipient.text.trim(),'phone':phone.text.trim(),'address':address.text.trim(),
+        'invoice':invoice,'notes':notes.text.trim(),'items':lines.map((x)=>x.data()).toList()};
+    }
+    setState((){busy=true;error=null;});
+    try{
+      final order=row((await widget.client.call('orders/create',method:'POST',body:pending!)).data['order']);
+      if(!mounted)return;
+      tandoToast(context,'Đã tạo đơn hàng.');
+      Navigator.pop(context,itemId(order));
+    }catch(e){
+      if(!mounted)return;
+      setState((){
+        error=authMessage(e);
+        if(e is AuthFailure&&e.status>=400&&e.status<500){pending=null;}
+      });
+      if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override
+  Widget build(BuildContext context){
+    final c=customer;
+    final invoiceInfo=c?['invoice'];
+    final hasInvoice=invoiceInfo is Map&&asText(invoiceInfo['legalName']).isNotEmpty&&asText(invoiceInfo['billingAddress']).isNotEmpty;
+    return PopScope(canPop:enabled,child:Scaffold(
+      appBar:AppBar(title:const Text('Tạo đơn hàng')),
+      body:ListView(padding:const EdgeInsets.all(12),children:[
+        OutlinedButton.icon(onPressed:enabled?choose:null,icon:const Icon(Icons.person_search),
+          label:Text(c==null?'Chọn hoặc thêm khách hàng':asText(c['name']))),
+        if(c!=null)...[
+          Text(customerAccountLabel(c)),
+          DropdownButtonFormField<String>(key:ValueKey('${itemId(c)}:${addressId??""}'),initialValue:addressId??'',
+            decoration:const InputDecoration(labelText:'Địa chỉ giao hàng'),
+            items:[const DropdownMenuItem(value:'',child:Text('Nhận trực tiếp / nhập địa chỉ')),
+              for(final a in addresses)DropdownMenuItem(value:itemId(a),child:Text(asText(a['label'])))],
+            onChanged:enabled?(v)=>setState(()=>selectAddress(v==null||v.isEmpty?null:v)):null),
+          TextField(controller:recipient,enabled:enabled&&addressId==null,maxLength:120,onChanged:(_)=>setState((){}),
+            decoration:const InputDecoration(labelText:'Người nhận *',counterText:'')),
+          TextField(controller:phone,enabled:enabled&&addressId==null,maxLength:32,keyboardType:TextInputType.phone,
+            decoration:const InputDecoration(labelText:'Điện thoại',counterText:'')),
+          TextField(controller:address,enabled:enabled&&addressId==null,maxLength:500,
+            decoration:const InputDecoration(labelText:'Địa chỉ (nếu giao hàng)',counterText:'')),
+          if(hasInvoice)CheckboxListTile(value:invoice,onChanged:enabled?(v)=>setState(()=>invoice=v??false):null,
+            title:const Text('Dùng thông tin xuất hóa đơn đã lưu')),
+        ],
+        const Divider(),
+        for(final x in lines)Card(key:ObjectKey(x),child:Padding(padding:const EdgeInsets.all(8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Row(children:[Expanded(child:Text('${x.name}\n${x.sku} · ${x.unit}')),
+            IconButton(tooltip:'Bỏ mặt hàng',onPressed:enabled?(){
+              setState(()=>lines.remove(x));WidgetsBinding.instance.addPostFrameCallback((_)=>x.dispose());
+            }:null,icon:const Icon(Icons.delete_outline))]),
+          Row(children:[
+            Expanded(child:TextField(controller:x.quantity,enabled:enabled,keyboardType:TextInputType.number,
+              onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Số lượng'))),
+            const SizedBox(width:8),
+            Expanded(child:TextField(controller:x.price,enabled:enabled,keyboardType:TextInputType.number,
+              onChanged:(_)=>setState((){}),decoration:const InputDecoration(labelText:'Đơn giá (đ)'))),
+          ]),
+          if(x.valid)Text('Thành tiền: ${money(x.q!*x.p!)}'),
+        ]))),
+        OutlinedButton.icon(onPressed:enabled&&lines.length<40?add:null,icon:const Icon(Icons.add),label:const Text('Thêm mặt hàng')),
+        TextField(controller:notes,enabled:enabled,maxLength:1000,maxLines:2,decoration:const InputDecoration(labelText:'Ghi chú',counterText:'')),
+        if(error!=null)Text(error!),
+        if(pending!=null&&!busy)const Text('Chưa xác định kết quả. Thử lại cùng yêu cầu, không lập đơn mới.'),
+        if(busy)const LinearProgressIndicator(),
+      ]),
+      bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.all(12),child:Row(children:[
+        Expanded(child:Text('Tổng: ${money(total)}',style:Theme.of(context).textTheme.titleMedium)),
+        FilledButton(onPressed:!busy&&(valid||pending!=null)?submit:null,child:Text(pending!=null?'Thử lại':'Tạo đơn')),
+      ]))),
+    ));
+  }
+}
+
 class _OrderProductPicker extends StatefulWidget{
   const _OrderProductPicker({required this.client,required this.sessionError});
   final AdminOrderClient client;
