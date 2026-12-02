@@ -59,7 +59,18 @@ class CartPanel extends StatefulWidget {
   @override
   State<CartPanel> createState() => _CartPanelState();
 }
-class _CartPanelState extends State<CartPanel> {
+class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.cart, ReadDomain.profile};
+  @override
+  Duration get retainedTtl => const Duration(seconds: 30);
+  @override
+  bool get retainedBusy => locked;
+  @override
+  Future<void> reloadRetained() => load();
+
   Map<String,dynamic>? cart;
   List<Map<String,dynamic>> addresses = [];
   Map<String,dynamic>? invoice;
@@ -80,8 +91,13 @@ class _CartPanelState extends State<CartPanel> {
     }
     if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
   }
+  Future<void> refresh() async {
+    refreshReads(retainedApi,retainedDomains);
+    await load();
+  }
   Future<void> load() async {
     if (busy || pending != null) return;
+    retainedReadStarted();
     setState(() {busy = true;error = null;});
     try {
       final c = await widget.client.readCart();
@@ -92,13 +108,14 @@ class _CartPanelState extends State<CartPanel> {
       if (!mounted) return;
       setState(() {
         cart = c; addresses = a; invoice = bill;
+        retainedReadSucceeded();
         if (!a.any((x) => itemId(x) == addressId)) {
           final defaults = a.where((x) => x['isDefault'] == true);
           addressId = defaults.isNotEmpty ? itemId(defaults.first) : a.isEmpty ? null : itemId(a.first);
         }
       });
     } catch (e) { fail(e); }
-    finally { if (mounted) setState(() => busy = false); }
+    finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
   List<Map<String,dynamic>> get lines => cart == null ? [] : rows(cart!['lines']);
   bool get locked => busy || pending != null;
@@ -117,7 +134,7 @@ class _CartPanelState extends State<CartPanel> {
         tandoToast(context,'Đã cập nhật giỏ hàng.');
       }
     } catch (e) { fail(e, operation: true); }
-    finally { if (mounted) setState(() => busy = false); }
+    finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
   Future<void> submit() async {
     if (busy) return;
@@ -140,7 +157,7 @@ class _CartPanelState extends State<CartPanel> {
       if (e is AuthFailure && e.status >= 400 && e.status < 500) pending = null;
       fail(e, operation: true);
       if (pending != null) setState(() => error = 'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.');
-    } finally { if (mounted) setState(() => busy = false); }
+    } finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
   @override
   Widget build(BuildContext context) {
@@ -152,7 +169,7 @@ class _CartPanelState extends State<CartPanel> {
       if (busy) const LinearProgressIndicator(),
       if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
       if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
-      if (pending == null) TextButton.icon(onPressed: busy ? null : load,
+      if (pending == null) TextButton.icon(onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),
       if (cart != null && items.isEmpty) const Text('Giỏ hàng đang trống. Hãy chọn sản phẩm.'),
       for (var i = 0; i < items.length; i++) ...[
@@ -229,9 +246,21 @@ class PurchasedProductsPanel extends StatefulWidget {
   @override
   State<PurchasedProductsPanel> createState()=>_PurchasedProductsPanelState();
 }
-class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
+class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with RetainedReads<PurchasedProductsPanel> {
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.history};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 5);
+  @override
+  bool get retainedBusy => busy;
+  @override
+  Future<void> reloadRetained() => load(retain:true);
+
   List<Map<String,dynamic>> products=[];
   int? next;
+  int pages=1;
   bool busy=false;
   String? error;
   @override
@@ -249,19 +278,22 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
       widget.sessionError(e);
     }
   }
-  Future<void> load({bool more=false})async{
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null)){
       return;
     }
+    if(!more)retainedReadStarted();
     setState((){busy=true;error=null;});
     try{
-      final reply=await widget.client.call('orders/purchased-products',method:'POST',body:{'offset':more?next:0});
+      final reply=await retainedPages((offset)=>widget.client.call('orders/purchased-products',method:'POST',body:{'offset':offset}),'products',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['products']);
       if(mounted){
-        setState((){products=more?[...products,...data]:data;next=reply.data['nextOffset'] as int?;});
+        setState((){products=more?[...products,...data]:data;next=reply.data['nextOffset'] as int?;
+          if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
       }
     }catch(e){fail(e,loading:true);}
-    finally{if(mounted){setState(()=>busy=false);}}
+    finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> add(Map<String,dynamic> item)async{
     if(busy||item['available']!=true){
@@ -274,10 +306,10 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
         tandoToast(context,'Đã thêm vào giỏ hàng.');
       }
     }catch(e){fail(e);}
-    finally{if(mounted){setState(()=>busy=false);}}
+    finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   @override
-  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:()=>load(),child:ListView(
+  Widget build(BuildContext context)=>RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(12),children:[
       const Text('Sản phẩm từ đơn đã hoàn thành. Thêm lại theo giá hiện hành.'),
       TextButton.icon(onPressed:busy?null:widget.openCart,icon:const Icon(Icons.shopping_cart_outlined),label:const Text('Xem giỏ hàng')),
@@ -291,7 +323,7 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> {
           icon:const Icon(Icons.add_shopping_cart)),
       )),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+      TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại')),
     ],
   ));
 }
@@ -306,9 +338,21 @@ class OrdersPanel extends StatefulWidget {
   @override
   State<OrdersPanel> createState() => _OrdersPanelState();
 }
-class _OrdersPanelState extends State<OrdersPanel> {
+class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPanel> {
+  @override
+  AuthApi get retainedApi => widget.client.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.orders, ReadDomain.history};
+  @override
+  Duration get retainedTtl => const Duration(seconds: 45);
+  @override
+  bool get retainedBusy => busy||_openingOrder;
+  @override
+  Future<void> reloadRetained() => load(retain:true);
+
   List<Map<String,dynamic>> orders = [];
   int? next;
+  int pages=1;
   bool busy = false;
   String? error;
   String? _pendingOrder;
@@ -336,7 +380,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
     if(TickerMode.of(context)) WidgetsBinding.instance.addPostFrameCallback((_)=>_deliverOrder());
   }
   void _deliverOrder(){
-    if(!mounted||busy||_openingOrder||!TickerMode.of(context))return;
+    if(!mounted||busy||_openingOrder||!retainedVisible)return;
     final id=_pendingOrder;
     if(id==null)return;
     _pendingOrder=null;
@@ -345,6 +389,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
     open({'id':id}).whenComplete((){
       _openingOrder=false;
       _deliverOrder();
+      if(mounted)retainedFinished();
     });
   }
   void fail(Object e) {
@@ -352,20 +397,23 @@ class _OrdersPanelState extends State<OrdersPanel> {
     setState(() => error = authMessage(e));
     if (e is AuthFailure && e.invalidSession) widget.sessionError(e);
   }
-  Future<void> load({bool more=false}) async {
+  Future<void> refresh()async{refreshReads(retainedApi,retainedDomains);await load(retain:true);}
+  Future<void> load({bool more=false,bool retain=false}) async {
     if (busy || (more && next == null)) return;
+    if(!more)retainedReadStarted();
     setState(() {busy = true;error = null;});
     try {
-      final result = await widget.client.call('orders/search',method:'POST',body:{'offset':more?next:0});
+      final result=await retainedPages((offset)=>widget.client.call('orders/search',method:'POST',body:{'offset':offset}),'orders',retain?pages:1,start:more?next!:0);
       final data = rows(result.data['orders']);
       if (mounted) {
         setState(() {
           orders = more ? [...orders,...data] : data;
           next = result.data['nextOffset'] as int?;
+          if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}
         });
       }
     } catch (e) { fail(e); }
-    finally { if (mounted) {setState(() => busy=false); _deliverOrder();} }
+    finally { if (mounted) {setState(() => busy=false); _deliverOrder(); retainedFinished();} }
   }
   Future<void> open(Map<String,dynamic> summary) async {
     if (busy) return;
@@ -373,7 +421,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
     Map<String,dynamic>? order;
     try { order = row((await widget.client.call('orders/${itemId(summary)}')).data['order']); }
     catch(e) { fail(e); }
-    finally { if(mounted) setState(() => busy=false); }
+    finally { if(mounted) {setState(() => busy=false);retainedFinished();} }
     if (!mounted || order == null) return;
     final detail = order;
     final items = rows(detail['items']);
@@ -430,10 +478,10 @@ class _OrdersPanelState extends State<OrdersPanel> {
         if(e is AuthFailure&&e.invalidSession){widget.sessionError(e);}
       }
     }
-    finally { if(mounted) setState(() => busy=false); }
+    finally { if(mounted) {setState(() => busy=false);retainedFinished();} }
   }
   @override
-  Widget build(BuildContext context) => RefreshIndicator(onRefresh:()=>load(),child:ListView(
+  Widget build(BuildContext context) => RefreshIndicator(onRefresh:refresh,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
       Text('Lịch sử đơn hàng',style:Theme.of(context).textTheme.titleLarge),
       if(busy) const LinearProgressIndicator(),
@@ -443,7 +491,7 @@ class _OrdersPanelState extends State<OrdersPanel> {
         subtitle:Text('${orderStatus(o['status'])} · ${orderTime(o['createdAt'])}'),
         trailing:Text(money(o['totalVnd'])),onTap:busy?null:()=>open(o))),
       if(next != null) TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-      TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại')),
+      TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại')),
     ],
   ));
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'retained_tabs.dart';
 import 'catalog_images.dart';
 import 'price_import.dart';
 import 'ui_feedback.dart';
@@ -51,12 +52,24 @@ class CatalogPanel extends StatefulWidget {
   State<CatalogPanel> createState() => _CatalogPanelState();
 }
 
-class _CatalogPanelState extends State<CatalogPanel> {
+class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogPanel> {
+  @override
+  AuthApi get retainedApi => widget.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.groups, ReadDomain.products};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 5);
+  @override
+  bool get retainedBusy => _busy;
+  @override
+  Future<void> reloadRetained() => _load(retain:true);
+
   final _query = TextEditingController();
   List<Map<String, dynamic>> _groups = [];
   List<Map<String, dynamic>> _products = [];
   String? _group;
   int? _next;
+  int _pages = 1;
   String _appliedQuery = '';
   bool _busy = false;
   String? _error;
@@ -74,17 +87,22 @@ class _CatalogPanelState extends State<CatalogPanel> {
     _error = authMessage(error);
     if (error is AuthFailure && error.invalidSession) widget.sessionError(error);
   }
-  Future<void> _load({bool more = false}) async {
+  Future<void> _refresh() async {
+    refreshReads(retainedApi,retainedDomains);
+    await _load(retain:true);
+  }
+  Future<void> _load({bool more = false,bool retain = false}) async {
     if (_busy || (more && _next == null)) return;
+    if (!more) retainedReadStarted();
     setState(() { _busy = true; _error = null; });
     try {
-      final query = more ? _appliedQuery : _query.text.trim();
+      final query = more || retain ? _appliedQuery : _query.text.trim();
       final groups = more ? _groups : rows((await _call('groups')).data['groups']);
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
-      final reply = await _call('products/search', method: 'POST', body: {
-        'groupId': group, 'query': query, 'offset': more ? _next : 0,
-      });
+      final reply = await retainedPages((offset)=>_call('products/search', method:'POST',body:{
+        'groupId':group,'query':query,'offset':offset,
+      }), 'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       final products = rows(reply.data['products']);
       for (final p in products) { itemId(p); }
       if (!mounted) return;
@@ -94,8 +112,9 @@ class _CatalogPanelState extends State<CatalogPanel> {
       _products = more ? [..._products, ...products] : products;
       final next = reply.data['nextOffset'];
       _next = next is int ? next : null;
+      if (more) { _pages++; } else { if (!retain) _pages=1; retainedReadSucceeded(); }
     } catch (error) { _fail(error); }
-    finally { if (mounted) setState(() => _busy = false); }
+    finally { if (mounted) {setState(() => _busy = false);retainedFinished();} }
   }
 
   Future<void> _open(Map<String, dynamic> summary) async {
@@ -154,7 +173,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
       _GroupEditor(group: group, call: _call, sessionError: widget.sessionError));
     if (mounted && saved != null) {
       tandoToast(context, 'Đã lưu danh mục.');
-      await _load();
+      await _load(retain:true);
     }
   }
   Future<void> _editProduct(Map<String, dynamic>? product) async {
@@ -166,7 +185,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
       if (saved == true) {
         tandoToast(context, 'Đã lưu sản phẩm.');
       }
-      await _load();
+      await _load(retain:true);
     }
   }
 
@@ -175,7 +194,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
       PriceImportDialog(call: _call, sessionError: widget.sessionError));
     if (mounted && count != null) {
       tandoToast(context, 'Đã cập nhật giá $count mã.');
-      await _load();
+      await _load(retain:true);
     }
   }
 
@@ -243,7 +262,7 @@ class _CatalogPanelState extends State<CatalogPanel> {
     ])),
     if (_busy) const LinearProgressIndicator(),
     if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
-    Expanded(child: RefreshIndicator(onRefresh: () => _load(), child: ListView(
+    Expanded(child: RefreshIndicator(onRefresh: _refresh, child: ListView(
       physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12),
       children: [
         if (!_busy && _products.isEmpty) const Padding(padding: EdgeInsets.all(24),

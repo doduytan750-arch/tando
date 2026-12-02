@@ -68,6 +68,8 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
   StreamSubscription<Set<ReadDomain>>? _changes;
   Duration? _loadedAt;
   Map<ReadDomain,int> _revisions = {};
+  Map<ReadDomain,int> _startedRevisions = {};
+  Duration? _startedAt;
 
   bool get retainedVisible => _visible;
 
@@ -79,12 +81,17 @@ mixin RetainedReads<T extends StatefulWidget> on State<T> {
       retainedDomains.any((domain) => _revisions[domain] != api.readRevision(domain));
   }
 
-  void retainedReadSucceeded() {
+  void retainedReadStarted() {
     final api = retainedApi;
     if (api is SessionManager) {
-      _loadedAt = api.readTime;
-      _revisions = {for (final d in retainedDomains) d: api.readRevision(d)};
+      _startedAt = api.readTime;
+      _startedRevisions = {for (final d in retainedDomains) d: api.readRevision(d)};
     }
+  }
+
+  void retainedReadSucceeded() {
+    _loadedAt = _startedAt;
+    _revisions = _startedRevisions;
   }
 
   void retainedFinished() {

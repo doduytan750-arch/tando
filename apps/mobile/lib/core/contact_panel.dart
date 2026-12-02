@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'retained_tabs.dart';
 import 'ui_feedback.dart';
 
 bool validContactPhone(String phone) => RegExp(r'^0[0-9]{9,10}$').hasMatch(phone);
@@ -12,8 +13,20 @@ class ContactSettings extends StatefulWidget {
   @override
   State<ContactSettings> createState() => _ContactSettingsState();
 }
-class _ContactSettingsState extends State<ContactSettings> {
+class _ContactSettingsState extends State<ContactSettings> with RetainedReads<ContactSettings> {
+  @override
+  AuthApi get retainedApi => widget.api;
+  @override
+  Set<ReadDomain> get retainedDomains => {ReadDomain.contact};
+  @override
+  Duration get retainedTtl => const Duration(minutes: 30);
+  @override
+  bool get retainedBusy => busy || (loaded && controller.text != savedValue);
+  @override
+  Future<void> reloadRetained() => load();
+
   final controller = TextEditingController();
+  String savedValue='';
   bool busy = false, loaded = false;
   @override
   void initState() { super.initState(); load(); }
@@ -23,6 +36,7 @@ class _ContactSettingsState extends State<ContactSettings> {
     if (busy) {
       return;
     }
+    if(!save)retainedReadStarted();
     setState(() => busy = true);
     try {
       final reply = await widget.api.call('/api/v1/admin/settings/contact', token: widget.token,
@@ -33,6 +47,8 @@ class _ContactSettingsState extends State<ContactSettings> {
       }
       if (mounted) {
         controller.text = value;
+        savedValue=value;
+        if(!save)retainedReadSucceeded();
         setState(() => loaded = true);
         if (save) {
           tandoToast(context, 'Đã lưu số liên hệ.');
@@ -48,6 +64,7 @@ class _ContactSettingsState extends State<ContactSettings> {
     } finally {
       if (mounted) {
         setState(() => busy = false);
+        retainedFinished();
       }
     }
   }
@@ -60,7 +77,7 @@ class _ContactSettingsState extends State<ContactSettings> {
       TextField(controller: controller, enabled: loaded && !busy, keyboardType: TextInputType.phone,
         maxLength: 20, decoration: const InputDecoration(labelText: 'Số liên hệ', hintText: '09xxxxxxxx')),
       if (busy) const LinearProgressIndicator(),
-      if (!loaded) TextButton(onPressed: busy ? null : () => load(), child: const Text('Tải lại')),
+      if (!loaded) TextButton(onPressed: busy ? null : () {refreshReads(retainedApi,retainedDomains);load();}, child: const Text('Tải lại')),
       FilledButton(onPressed: busy || !loaded ? null : () => load(save: true), child: const Text('Lưu số liên hệ')),
     ]),
   ));
