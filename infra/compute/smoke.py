@@ -10,7 +10,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin, *, catalog=False, ordering=False, intake=False):
+def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False):
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
@@ -40,6 +40,11 @@ def verify(origin, *, catalog=False, ordering=False, intake=False):
             ("/api/v1/admin/orders", 401, {"error": "unauthorized"}),
             ("/api/v1/me/notifications", 401, {"error": "unauthorized"}),
         ])
+    if crm:
+        checks.extend([
+            ("/api/v1/admin/customers/search", 401, {"error": "unauthorized"}),
+            ("/api/v1/admin/reports/sales", 401, {"error": "unauthorized"}),
+        ])
     for path, status, expected in checks:
         ok = False
         for _ in range(6):
@@ -64,5 +69,6 @@ if __name__ == "__main__":
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--ordering", action="store_true")
     parser.add_argument("--intake", action="store_true")
+    parser.add_argument("--crm", action="store_true")
     args = parser.parse_args()
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake)
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm)

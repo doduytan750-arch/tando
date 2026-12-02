@@ -713,6 +713,16 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   console.log("Turso preflight state: " + before.state + "; schema objects: " + before.objects);
   if (!["EMPTY", "INITIALIZED"].includes(before.state))
     throw new Refusal("Unexpected schema. No automatic repair.");
+  if (mode === "verify-intake") {
+    // LOT 07 uses exactly the LOT 06 schema. Verify all pinned receipts and
+    // integrity without a write transaction, DDL, or backup assertion.
+    if (before.state !== "INITIALIZED" || before.intake !== true)
+      throw new Refusal("Verified LOT 06 intake schema and receipts required.");
+    const fk = await client.execute("PRAGMA foreign_key_check");
+    if (fk.rows.length !== 0) throw new Refusal("Intake foreign key check failed.");
+    console.log("LOT 06 intake schema, receipts and foreign keys verified (read only)");
+    return before;
+  }
   if (mode === "migrate-catalog") return migrateCatalog(client, plan);
   if (mode === "migrate-intake") return migrateIntake(client, plan);
   if (mode === "migrate-ordering") return migrateOrdering(client, plan);
@@ -724,7 +734,7 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
 
 async function main() {
   const mode = process.argv[2];
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);

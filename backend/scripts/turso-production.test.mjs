@@ -386,13 +386,22 @@ test("intake migration requires ordering receipts, preserves existing data and r
   await migrateOrdering(db,plan);
   await db.execute("INSERT INTO product_groups (id,name,updatedAt) VALUES ('g','Synthetic group',CURRENT_TIMESTAMP)");
   const before=await inspect(db,plan);
+  await assert.rejects(runMaintenance(db,"verify-intake",plan),/Verified LOT 06/);
+  assert.deepEqual(await inspect(db,plan),before);
   assert.equal(intakePlan().schema.length,4);
   const after=await migrateIntake(db,plan);
   assert.equal(after.objects,before.objects+4);assert.equal(after.intake,true);
   assert.deepEqual(await migrateIntake(db,plan),after);
+  const readOnly={execute:async(sql)=>{
+    const statement=typeof sql==="string"?sql:sql.sql;
+    assert.match(statement,/^\s*(SELECT|PRAGMA foreign_key_check)/i);
+    return db.execute(sql);
+  }};
+  assert.deepEqual(await runMaintenance(readOnly,"verify-intake",plan),after);
   assert.equal(Number((await db.execute('SELECT count(*) AS n FROM product_groups')).rows[0].n),1);
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202000000_intake'");
   await assert.rejects(migrateIntake(db,plan));
+  await assert.rejects(runMaintenance(db,"verify-intake",plan));
 }));
 
 test("provider recovery requires a fresh parent-verified readable fork and matching source counts before DDL", async()=>local(async source=>local(async backup=>{

@@ -65,7 +65,7 @@ class ProductionGateTests(unittest.TestCase):
         self.assertEqual(pages, [1, 2])
 
     def test_intake_release_requires_actual_completed_migration(self):
-        def get(path, fail=False):
+        def get(path, fail=False, read_only=False):
             if "/git/ref/" in path:
                 return {"object":{"sha":SHA}}
             if "/actions/runs?" in path:
@@ -82,9 +82,12 @@ class ProductionGateTests(unittest.TestCase):
                     {"name":"Require actual deployment and read-only smoke","status":"completed","conclusion":"success"}]}]}
             if "/actions/runs/3/jobs?" in path:
                 return {"jobs":[{"name":"database","status":"completed","conclusion":"success","steps":[
-                    {"name":"Verify deployed intake API after migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
+                    {"name":"Verify existing intake schema and receipts (read only)" if read_only else "Verify deployed intake API after migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
             raise AssertionError(path)
         gate.verify_intake_rollout(SHA,get)
+        gate.verify_intake_rollout(SHA,lambda p:get(p,read_only=True))
+        with self.assertRaisesRegex(RuntimeError,"successful intake migration"):
+            gate.verify_intake_rollout(SHA,lambda p:get(p,True,True))
         with self.assertRaisesRegex(RuntimeError,"successful intake migration"):
             gate.verify_intake_rollout(SHA,lambda p:get(p,True))
 

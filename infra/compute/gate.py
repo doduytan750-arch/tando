@@ -80,12 +80,13 @@ def verify_main_ci(sha, get=api):
             "main advanced; send a new command")
 
 def verify_intake_rollout(sha, get=api):
-    """Require actual exact-main API deployment and intake migration before LOT 06 APK publication."""
+    """Require exact-main API deployment and proof of the pinned intake schema before APK publication."""
     verify_main_ci(sha, get)
     prefix = "repos/" + REPO
     requirements = {
-        ".github/workflows/api-production.yml": ("deploy", "Require actual deployment and read-only smoke"),
-        ".github/workflows/turso-production.yml": ("database", "Verify deployed intake API after migration"),
+        ".github/workflows/api-production.yml": ("deploy", ("Require actual deployment and read-only smoke",)),
+        ".github/workflows/turso-production.yml": ("database", ("Verify deployed intake API after migration",
+            "Verify existing intake schema and receipts (read only)")),
     }
     proven = set()
     page = 1
@@ -97,17 +98,17 @@ def verify_intake_rollout(sha, get=api):
                     or run.get("head_branch") != "main" or run.get("event") != "issue_comment"
                     or run.get("status") != "completed" or run.get("conclusion") != "success"):
                 continue
-            job_name, step_name = requirements[path]
+            job_name, step_names = requirements[path]
             jobs = get(prefix + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
             if any(j.get("name") == job_name and j.get("status") == "completed"
                    and j.get("conclusion") == "success" and any(
-                       s.get("name") == step_name and s.get("status") == "completed" and s.get("conclusion") == "success"
+                       s.get("name") in step_names and s.get("status") == "completed" and s.get("conclusion") == "success"
                        for s in j.get("steps", [])) for j in jobs):
                 proven.add(path)
         if len(entries) < 100:
             break
         page += 1
-    require(proven == set(requirements), "LOT 06 requires exact-main production API and successful intake migration")
+    require(proven == set(requirements), "Release requires exact-main production API and successful intake migration or read-only schema verification")
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 

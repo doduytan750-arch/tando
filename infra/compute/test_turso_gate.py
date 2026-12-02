@@ -16,13 +16,14 @@ class TursoGateTests(unittest.TestCase):
 
     def test_exact_owner_commands(self):
         self.assertEqual(turso_gate.authorize(*self.owner("/turso inspect " + SHA))[0], "inspect")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-intake " + SHA))[0], "verify-intake")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize " + SHA + " backup-confirmed"))[0],
                          "initialize")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso initialize-empty " + SHA))[0], "initialize-empty")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-catalog " + SHA + " backup-confirmed"))[0], "migrate-catalog")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-ordering " + SHA + " backup-confirmed"))[0], "migrate-ordering")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-intake " + SHA + " backup-confirmed"))[0], "migrate-intake")
-        for body in ["/turso migrate-intake " + SHA, "/turso migrate-intake " + SHA + " provider-recovery", "/turso migrate-intake " + HEAD + " backup-confirmed", "/turso migrate-ordering " + SHA, "/turso migrate-ordering " + HEAD + " backup-confirmed","/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
+        for body in ["/turso verify-intake " + HEAD, "/turso verify-intake " + SHA + " extra", "/turso migrate-intake " + SHA, "/turso migrate-intake " + SHA + " provider-recovery", "/turso migrate-intake " + HEAD + " backup-confirmed", "/turso migrate-ordering " + SHA, "/turso migrate-ordering " + HEAD + " backup-confirmed","/turso migrate-catalog " + SHA, "/turso migrate-catalog " + HEAD + " backup-confirmed",
                      "/turso inspect", "/turso initialize " + SHA,
                      "/turso initialize-empty " + HEAD, "/turso initialize-empty " + SHA + " extra",
                      "/turso initialize " + HEAD + " backup-confirmed",

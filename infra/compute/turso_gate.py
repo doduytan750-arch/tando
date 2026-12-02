@@ -17,6 +17,9 @@ def authorize(env, event):
     if body == "/turso inspect " + sha:
         mode = "inspect"
         args = gate.event_authorization(env, event, command="/turso inspect", require_sha=True)
+    elif body == "/turso verify-intake " + sha:
+        mode = "verify-intake"
+        args = gate.event_authorization(env, event, command="/turso verify-intake", require_sha=True)
     elif body == "/turso initialize-empty " + sha:
         mode = "initialize-empty"
         args = gate.event_authorization(env, event, command="/turso initialize-empty", require_sha=True)
