@@ -7,7 +7,7 @@ import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
 import { zaloNumbers } from "./customer-contacts";
-import { withOrderCode } from "./order-code";
+import { nextOrderCode, withOrderCode } from "./order-code";
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
@@ -157,9 +157,9 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     return old;
   }
   if(!await directSalesReady(db))throw new ApiError(503,"direct_sales_not_ready");
-  return withOrderCode(code => db.$transaction(async tx=>{
+  return withOrderCode(() => db.$transaction(async tx=>{
     const existing=await replay(tx);if(existing)return existing;
-    const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true}});
+    const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true,name:true,storeName:true}});
     if(!customer)throw new ApiError(404,"not_found");
     const delivery=addressId?await tx.customerAddress.findFirst({where:{id:addressId,customerId},include:{location:true}}):null;
     if(addressId&&!delivery)return bad("address_required");
@@ -171,8 +171,9 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     const bill=wantsInvoice?await tx.customerInvoice.findUnique({where:{customerId}}):null;
     if(wantsInvoice&&(!bill?.legalName||!bill.billingAddress))return bad("invoice_required");
     const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
-    const details:Snapshot={source:"ADMIN",addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
+    const details:Snapshot={source:"ADMIN",customerIdentity:{name:customer.name,storeName:customer.storeName},addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
       longitude:delivery?.location?.longitude??null,invoice,lines};
+    const code=await nextOrderCode(tx);
     const order=await tx.order.create({data:{id:operationId,customerId,code,idempotencyKey:operationId,
       totalVnd:amount,recipient:delivery?.recipient??recipient,phone:delivery?.phone??phone,
       addressSnapshot:delivery?.address??(address||"Nhận trực tiếp"),notes,
@@ -212,14 +213,32 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
           status=b.status as OrderStatus;
         }
       }
-      const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(query?{OR:[
-        {code:{contains:query}},{recipient:{contains:query}},{phone:{contains:query}},
-        {customer:{name:{contains:query}}},{customer:{storeName:{contains:query}}}]}:{})};
-      const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
-        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,customer:{select:{name:true,storeName:true}}}}),
+      // Search both the live profile and the historical order identity. Bind
+      // user input as values (never interpolate SQL). Page IDs in SQL first.
+      const matches=query?await db.$queryRaw<{id:string}[]>`
+        SELECT o."id" FROM "orders" o
+        JOIN "customers" c ON c."id"=o."customerId"
+        LEFT JOIN "order_checkouts" s ON s."orderId"=o."id"
+        WHERE (${status} IS NULL OR o."status"=${status}) AND (
+          instr(lower(o."code"),lower(${query}))>0 OR
+          instr(lower(o."recipient"),lower(${query}))>0 OR
+          instr(lower(o."phone"),lower(${query}))>0 OR
+          instr(lower(c."name"),lower(${query}))>0 OR
+          instr(lower(coalesce(c."storeName",'')),lower(${query}))>0 OR
+          instr(lower(coalesce(json_extract(s."snapshotJson",'$.customerIdentity.name'),'')),lower(${query}))>0 OR
+          instr(lower(coalesce(json_extract(s."snapshotJson",'$.customerIdentity.storeName'),'')),lower(${query}))>0
+        )
+        ORDER BY o."createdAt" DESC,o."id" DESC LIMIT 21 OFFSET ${offset}
+      `:null;
+      const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(matches?{id:{in:matches.map(o=>o.id)}}:{})};
+      const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:matches?0:offset,take:21,
+        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,
+          checkout:{select:{snapshotJson:true}},customer:{select:{name:true,storeName:true}}}}),
         db.order.count({where:{status:"NEW"}})]);
       const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
-      send(res,200,{newCount,orders:page.map(({customerId,...o})=>({...o,totalVnd:Number(o.totalVnd),customer:{...o.customer,zalo:phones.get(customerId)??null}})),nextOffset:orders.length>20?offset+20:null});
+      send(res,200,{newCount,orders:page.map(({customerId,checkout,...o})=>({...o,totalVnd:Number(o.totalVnd),
+        customerIdentity:snapshot({checkout})?.customerIdentity??null,customer:{...o.customer,zalo:phones.get(customerId)??null}})),
+        nextOffset:(matches?.length??orders.length)>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){

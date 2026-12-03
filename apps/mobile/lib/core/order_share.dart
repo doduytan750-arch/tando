@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'catalog_panel.dart' show asText, row, rows, money;
 import 'customer_actions.dart';
+import 'order_presentation.dart';
 import 'ordering_panel.dart' show orderStatus, orderTime;
 import 'ui_feedback.dart';
 import 'platform/native_channel.dart';
@@ -9,19 +10,21 @@ import 'platform/native_channel.dart';
 /// Export only business-facing snapshot fields. No audit, activation email,
 /// internal IDs, access tokens, or customer history.
 String orderShareText(Map<String,dynamic> order){
-  final customer=order['customer'] is Map?row(order['customer']):<String,dynamic>{};
   final items=rows(order['items']);
-  final name=[asText(customer['name']),asText(customer['storeName'])].where((x)=>x.isNotEmpty).join(' · ');
+  final store=orderStoreName(order),owner=orderOwnerName(order);
+  final maps=orderMapUri(order);
   final buf=StringBuffer()
     ..writeln('TÂN ĐÔ — ĐƠN HÀNG')
     ..writeln('Mã đơn: ${asText(order['code'])}')
     ..writeln('Ngày đặt: ${orderTime(order['createdAt'])}')
     ..writeln('Trạng thái: ${orderStatus(order['status'])}');
-  if(name.isNotEmpty)buf.writeln('Khách: $name');
+  if(store.isNotEmpty)buf.writeln('Cửa hàng: $store');
+  if(owner.isNotEmpty)buf.writeln(store.isNotEmpty?'Chủ cửa hàng: $owner':'Khách hàng: $owner');
   buf..writeln('Người nhận: ${asText(order['recipient'])}')
     ..writeln('Điện thoại: ${asText(order['phone'])}')
-    ..writeln('Địa chỉ: ${asText(order['address'])}')
-    ..writeln('────────────────────────')
+    ..writeln('Địa chỉ: ${asText(order['address'])}');
+  if(maps!=null)buf..writeln(hasGps(order)?'Google Maps:':'Google Maps (tìm theo địa chỉ):')..writeln(maps);
+  buf..writeln('────────────────────────')
     ..writeln('MẶT HÀNG');
   for(var i=0;i<items.length;i++){
     final item=items[i];

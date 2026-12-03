@@ -63,12 +63,16 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     cart=(await call("cart","a","PUT",{version:cart.version,items:refs})).data.cart;
     assert.equal(cart.totalVnd,1400);
     body={...body,version:cart.version};
+    const profile=await db.user.findUniqueOrThrow({where:{authSubject:prefix+"a"},include:{customer:true}});
+    await db.customer.update({where:{id:profile.customer!.id},data:{name:"Synthetic owner",storeName:"Synthetic original store"}});
     const sent=await call("cart/checkout","a","POST",body);
     assert.equal(sent.status,200);const order=sent.data.order;
     assert.equal(order.totalVnd,1400);assert.equal(order.status,"NEW");
-    assert.match(order.code,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
+    assert.match(order.code,/^DH-[0-9]{6,11}$/);
     assert.equal(order.items.length,3);assert.equal(order.invoice.taxCode,"123");
     assert.equal(order.latitude,9);
+    assert.deepEqual(order.customerIdentity,{name:"Synthetic owner",storeName:"Synthetic original store"});
+    await db.customer.update({where:{id:profile.customer!.id},data:{name:"Renamed owner",storeName:"Renamed store"}});
     const replayed=(await call("cart/checkout","a","POST",body)).data.order;
     assert.equal(replayed.id,order.id);assert.equal(replayed.code,order.code);
     assert.equal((await call("cart/checkout","a","POST",{...body,notes:"Different"})).data.error,"order_conflict");
@@ -94,6 +98,7 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.equal(historical.totalVnd,1400);
     assert.equal(historical.invoice.taxCode,"123");
     assert.equal(historical.address,addr.address);
+    assert.deepEqual(historical.customerIdentity,order.customerIdentity);
     const current=(await call("cart","a")).data.cart;
     const reorder=await call("orders/"+order.id+"/reorder","a","POST",{version:current.version});
     assert.equal(reorder.status,200);

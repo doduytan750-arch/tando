@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'admin_order_card.dart';
+import 'order_presentation.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'compact_ui.dart';
@@ -160,7 +163,7 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
       else ...[
         CompactPair(firstFlex:3,secondFlex:2,
           first:TextField(key:const ValueKey('orders-query'),controller:query,enabled:!busy,maxLength:100,
-            onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm đơn / khách / SĐT',counterText:'',
+            onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm đơn / cửa hàng / SĐT',counterText:'',
               suffixIcon:IconButton(tooltip:'Tìm đơn',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
           second:DropdownButtonFormField<String>(key:ValueKey(status),initialValue:status??'',isExpanded:true,
             decoration:const InputDecoration(labelText:'Trạng thái'),
@@ -183,21 +186,12 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
       if(busy&&!_shareDialogOpen)const LinearProgressIndicator(),
       if(error!=null)Text(error!),
       if(!busy&&error==null&&orders.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có đơn hàng.')),
-      for(final order in orders)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(
-        title:Text(asText(order['recipient']),style:const TextStyle(fontWeight:FontWeight.w600)),
-        subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-          OrderStatusBadge(order['status']),
-          const SizedBox(height:4),
-          Text(orderTime(order['createdAt'])),
-          OrderCodeLabel(order['code']),
-        ]),
-        trailing:Text(money(order['totalVnd'])),onTap:busy?null:()=>open(itemId(order))),
-        Wrap(alignment:WrapAlignment.end,children:[
-          if(order['customer'] is Map&&contactNumber(row(order['customer'])['zalo'])!=null)
-            IconButton(tooltip:'Zalo khách',icon:const Icon(Icons.chat_bubble_outline),onPressed:busy?null:()=>openContact(context,contactNumber(row(order['customer'])['zalo'])!,'zalo')),
-          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:busy?null:()=>exportOrder(itemId(order))),
-        ]),
-      ])),
+      for(final order in orders)AdminOrderCard(
+        order:order,onOpen:busy?null:()=>open(itemId(order)),
+        onExport:busy?null:()=>exportOrder(itemId(order)),
+        onZalo:busy||order['customer'] is! Map||contactNumber(row(order['customer'])['zalo'])==null
+          ?null:()=>openContact(context,contactNumber(row(order['customer'])['zalo'])!,'zalo'),
+      ),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
@@ -265,6 +259,24 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
       items:rows(detail['items']),client:widget.client,sessionError:widget.sessionError));
     if(mounted&&result!=null)await change('edit',result);
   }
+  Future<void> copyCode()async{
+    try{
+      await Clipboard.setData(ClipboardData(text:asText(detail['code'])));
+      if(mounted)tandoToast(context,'Đã sao chép mã đơn.');
+    }catch(_){if(mounted)tandoToast(context,'Không sao chép được mã đơn.',error:true);}
+  }
+  Widget section(String title)=>Padding(padding:const EdgeInsets.only(top:8,bottom:5),
+    child:Text(title,style:Theme.of(context).textTheme.labelLarge?.copyWith(
+      color:Theme.of(context).colorScheme.onSurfaceVariant,fontWeight:FontWeight.w700)));
+  Widget field(String label,Object? value){
+    final text=asText(value).trim();
+    if(text.isEmpty)return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.symmetric(vertical:3),child:Text.rich(TextSpan(
+      style:Theme.of(context).textTheme.bodyMedium,children:[
+        TextSpan(text:'$label: ',style:TextStyle(color:Theme.of(context).colorScheme.onSurfaceVariant)),
+        TextSpan(text:text),
+      ])));
+  }
   @override
   Widget build(BuildContext context){
     final bill=detail['invoice']==null?null:row(detail['invoice']);
@@ -274,31 +286,67 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
     titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
     contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      title:SelectableText(asText(detail['code'])),
-      content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        OrderStatusBadge(detail['status']),
-        Text('Ngày đặt: ${orderTime(detail['createdAt'])}'),
-        if(customer!=null)Text('Khách: ${asText(customer['name'])} · ${asText(customer['storeName'])}'),
-        Text('Người nhận: ${asText(detail['recipient'])} · ${asText(detail['phone'])}\n${asText(detail['address'])}'),
-        if(detail['latitude']!=null&&detail['longitude']!=null)Text('GPS: ${detail['latitude']}, ${detail['longitude']}'),
-        if(bill!=null)Text('Hóa đơn: ${[bill['legalName'],bill['taxCode'],bill['billingAddress'],bill['invoiceEmail']].whereType<String>().join(' · ')}'),
-        if(asText(detail['notes']).isNotEmpty)Text('Ghi chú: ${detail['notes']}'),
+      title:Row(children:[
+        Expanded(child:SelectableText(asText(detail['code']),style:Theme.of(context).textTheme.titleLarge)),
+        IconButton(tooltip:'Sao chép mã đơn',onPressed:copyCode,icon:const Icon(Icons.copy_outlined)),
+      ]),
+      content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+          OrderStatusBadge(detail['status']),Text(orderTime(detail['createdAt'])),
+        ]),
         const Divider(),
-        for(final i in rows(detail['items']))ListTile(contentPadding:EdgeInsets.zero,title:Text(asText(i['name'])),
-          subtitle:Text('${i['sku']} · ${i['quantity']} ${i['unit']} × ${money(i['unitPriceVnd'])}'),trailing:Text(money(i['lineTotalVnd']))),
-        Text('Tổng: ${money(detail['totalVnd'])}',style:Theme.of(context).textTheme.titleLarge),
+        section(orderStoreName(detail).isNotEmpty?'CỬA HÀNG':'KHÁCH HÀNG'),
+        Text(orderCustomerTitle(detail),style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w700)),
+        if(orderStoreName(detail).isNotEmpty)field('Chủ cửa hàng',orderOwnerName(detail)),
         const Divider(),
-        Wrap(spacing:8,runSpacing:6,children:[
-          if(customer!=null&&contactNumber(customer['zalo'])!=null)IconButton(tooltip:'Zalo khách',icon:const Icon(Icons.chat_outlined),
-            onPressed:locked?null:()=>openContact(context,contactNumber(customer['zalo'])!,'zalo')),
-          IconButton(tooltip:'Xuất đơn',icon:const Icon(Icons.ios_share),onPressed:locked?null:()=>showOrderShare(context,detail,admin:true)),
+        section('THÔNG TIN GIAO HÀNG'),
+        field('Người nhận',detail['recipient']),
+        field('Điện thoại',detail['phone']),
+        field('Địa chỉ',detail['address']),
+        if(orderMapUri(detail)!=null)Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+          onPressed:locked?null:()=>openDirections(context,[detail]),
+          icon:const Icon(Icons.map_outlined),label:Text(hasGps(detail)?'Mở Google Maps':'Tìm địa chỉ trên Google Maps'))),
+        if(asText(detail['notes']).trim().isNotEmpty)Container(
+          padding:const EdgeInsets.all(10),
+          decoration:BoxDecoration(color:Theme.of(context).colorScheme.surfaceContainerHighest,borderRadius:BorderRadius.circular(8)),
+          child:field('Ghi chú',detail['notes'])),
+        const Divider(),
+        section('SẢN PHẨM · ${rows(detail['items']).length} MẶT HÀNG'),
+        for(final i in rows(detail['items']))Padding(
+          padding:const EdgeInsets.symmetric(vertical:6),
+          child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(asText(i['name']),style:const TextStyle(fontWeight:FontWeight.w600)),
+              Text('${i['sku']} · ${i['quantity']} ${i['unit']} × ${money(i['unitPriceVnd'])}',
+                style:Theme.of(context).textTheme.bodySmall),
+            ])),const SizedBox(width:8),
+            Flexible(child:Align(alignment:Alignment.topRight,child:Text(money(i['lineTotalVnd']),
+              style:const TextStyle(fontWeight:FontWeight.w600),textAlign:TextAlign.right))),
+          ])),
+        const Divider(),
+        Row(children:[
+          const Expanded(child:Text('TỔNG CỘNG',style:TextStyle(fontWeight:FontWeight.w700))),
+          Flexible(child:Align(alignment:Alignment.centerRight,child:Text(money(detail['totalVnd']),
+            textAlign:TextAlign.right,style:Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight:FontWeight.w800,color:Theme.of(context).colorScheme.primary)))),
+        ]),
+        if(bill!=null)ExpansionTile(tilePadding:EdgeInsets.zero,childrenPadding:const EdgeInsets.only(bottom:8),
+          title:const Text('Thông tin hóa đơn'),leading:const Icon(Icons.receipt_long_outlined),
+          expandedCrossAxisAlignment:CrossAxisAlignment.start,
+          children:[field('Tên pháp lý',bill['legalName']),field('Mã số thuế',bill['taxCode']),
+            field('Địa chỉ hóa đơn',bill['billingAddress']),field('Email hóa đơn',bill['invoiceEmail'])]),
+        TextButton.icon(onPressed:busy?null:()=>showDialog<void>(context:context,builder:(_)=>_AuditDialog(
+          client:widget.client,id:id,sessionError:widget.sessionError)),
+          icon:const Icon(Icons.history),label:const Text('Lịch sử chỉnh sửa')),
+        const Divider(),
+        Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+          if(contactNumber(detail['phone'])!=null)IconButton(tooltip:'Gọi người nhận',
+            onPressed:locked?null:()=>openContact(context,contactNumber(detail['phone'])!,'call'),icon:const Icon(Icons.phone_outlined)),
+          if(customer!=null&&contactNumber(customer['zalo'])!=null)
+            AdminOrderAction(zalo:true,onPressed:locked?null:()=>openContact(context,contactNumber(customer['zalo'])!,'zalo')),
+          AdminOrderAction(zalo:false,onPressed:locked?null:()=>showOrderShare(context,detail,admin:true)),
           if(['NEW','CONFIRMED'].contains(detail['status']))OutlinedButton.icon(onPressed:locked?null:edit,
-            icon:const Icon(Icons.edit),label:const Text('Chỉnh sửa đơn')),
-          for(final s in nextOrderStatuses(detail['status']))
-            s=='CANCELLED'?OutlinedButton(onPressed:locked?null:()=>status(s),child:const Text('Hủy đơn')):
-              FilledButton(onPressed:locked?null:()=>status(s),child:Text(orderStatus(s))),
-          OutlinedButton(onPressed:busy?null:()=>showDialog<void>(context:context,builder:(_)=>_AuditDialog(
-            client:widget.client,id:id,sessionError:widget.sessionError)),child:const Text('Lịch sử chỉnh sửa')),
+            icon:const Icon(Icons.edit),label:const Text('Sửa đơn')),
         ]),
         if(busy)const LinearProgressIndicator(),
         if(pending!=null)...[
@@ -307,7 +355,13 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
         ],
         TextButton(onPressed:busy?null:refresh,child:const Text('Tải lại đơn')),
       ]))),
-      actions:[TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Đóng'))],
+      actions:[
+        for(final s in nextOrderStatuses(detail['status']))
+          s=='CANCELLED'?TextButton(onPressed:locked?null:()=>status(s),
+            style:TextButton.styleFrom(foregroundColor:Theme.of(context).colorScheme.error),child:const Text('Hủy đơn')):
+            FilledButton(onPressed:locked?null:()=>status(s),child:Text(s=='CONFIRMED'?'Xác nhận đơn':s=='DELIVERING'?'Bắt đầu giao':'Hoàn thành')),
+        TextButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Đóng')),
+      ],
     ));
   }
 }

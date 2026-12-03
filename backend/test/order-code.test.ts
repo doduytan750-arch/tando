@@ -1,23 +1,28 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {newOrderCode,withOrderCode} from "../src/order-code";
+import {formatOrderCode,withOrderCode} from "../src/order-code";
 
 const conflict={code:"P2002",meta:{modelName:"Order",target:["code"]}};
-test("short code is canonical and uses an unambiguous alphabet",()=>{
-  for(let i=0;i<64;i++)assert.match(newOrderCode(),/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
+test("numeric codes are compact, grow without reset and reject overflow",()=>{
+  assert.equal(formatOrderCode(1),"DH-000001");
+  assert.equal(formatOrderCode(999999),"DH-999999");
+  assert.equal(formatOrderCode(1000000),"DH-1000000");
+  assert.equal(formatOrderCode(99999999999),"DH-99999999999");
+  for(const n of [0,-1,1.5,100000000000,NaN])assert.throws(()=>formatOrderCode(n));
 });
 
-test("only an explicitly identified code collision retries the transaction",async()=>{
-  let attempts=0,replays=0;
-  const result=await withOrderCode(async code=>{
-    attempts++;
-    assert.match(code,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
-    if(attempts===1)throw conflict;
-    return code;
-  },async()=>{replays++;return null;});
-  assert.match(result,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
-  assert.equal(attempts,2);assert.equal(replays,1);
-  attempts=0;
+test("only explicit code collisions or write conflicts retry allocation",async()=>{
+  for(const failure of [conflict,{code:"P2034"},{code:"P2010",meta:{code:"SQLITE_BUSY"}}]){
+    let attempts=0,replays=0;
+    const result=await withOrderCode(async()=>{
+      attempts++;
+      if(attempts===1)throw failure;
+      return formatOrderCode(attempts);
+    },async()=>{replays++;return null;});
+    assert.equal(result,"DH-000002");
+    assert.equal(attempts,2);assert.equal(replays,1);
+  }
+  let attempts=0;
   await assert.rejects(withOrderCode(async()=>{attempts++;throw conflict;},async()=>null),e=>e===conflict);
   assert.equal(attempts,3);
   const other={code:"P2002",meta:{modelName:"Order",target:["customerId","idempotencyKey"]}};

@@ -39,14 +39,22 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal(customer.code,null);assert.equal(customer.userId,null);assert.equal(customer.zalo,"0900000001");
     assert.equal((await call("admin/customers/create","admin",create)).data.customer.id,id);
     assert.equal(await db.customerChange.count({where:{customerId:id}}),1);
-    const edit=await call("admin/customers/"+id+"/edit","admin",{...create,operationId:randomUUID(),revision:customer.updatedAt,name:"LOT07A Renamed",address:"Synthetic"});
+    const edit=await call("admin/customers/"+id+"/edit","admin",{...create,operationId:randomUUID(),revision:customer.updatedAt,name:"LOT07A Renamed",storeName:"LOT07A Original Shop",address:"Synthetic"});
     assert.equal(edit.status,200);assert.equal(edit.data.customer.name,"LOT07A Renamed");
     const order={operationId:randomUUID(),customerId:id,addressId:null,recipient:"Fixture",phone:"",address:"",invoice:false,notes:"",
       items:[{itemId:null,productId:product.id,variantId:product.variants[0]!.id,quantity:2,unitPriceVnd:7000}]};
     assert.equal((await call("admin/orders/create","other",order)).status,403);
     const direct=await call("admin/orders/create","admin",order);assert.equal(direct.status,200);
     const o=direct.data.order;assert.equal(o.totalVnd,14000);assert.equal(o.source,"ADMIN");
-    assert.match(o.code,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
+    assert.match(o.code,/^DH-[0-9]{6,11}$/);
+    assert.deepEqual(o.customerIdentity,{name:"LOT07A Renamed",storeName:"LOT07A Original Shop"});
+    await db.customer.update({where:{id},data:{storeName:"LOT07A New Shop"}});
+    const byOldShop=await call("admin/orders/search","admin",{query:"LOT07A Original Shop",offset:0,status:null});
+    assert.equal(byOldShop.status,200);
+    assert.deepEqual(byOldShop.data.orders[0]?.customerIdentity,o.customerIdentity);
+    assert.equal(byOldShop.data.orders[0]?.customer.storeName,"LOT07A New Shop");
+    const byNewShop=await call("admin/orders/search","admin",{query:"LOT07A New Shop",offset:0,status:null});
+    assert.equal(byNewShop.data.orders[0]?.id,o.id);
     const replayed=(await call("admin/orders/create","admin",order)).data.order;
     assert.equal(replayed.id,o.id);assert.equal(replayed.code,o.code);
     const byCode=await call("admin/orders/search","admin",{query:o.code,offset:0,status:null});
@@ -75,7 +83,9 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal((await call("me/profile","invited",{zalo:"invalid"},"PATCH")).status,400);
     assert.equal((await call("me/profile","invited",{zalo:"+84900000002"},"PATCH")).data.profile.zalo,"0900000002");
     assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,"0900000002");
-    assert.equal((await call("admin/orders/"+o.id+"/export","admin")).data.order.totalVnd,14000);
+    const exported=(await call("admin/orders/"+o.id+"/export","admin")).data.order;
+    assert.equal(exported.totalVnd,14000);
+    assert.deepEqual(exported.customerIdentity,o.customerIdentity);
     assert.equal((await call("admin/orders/"+o.id+"/export","other")).status,403);
     const search=await call("admin/customers/search","admin",{query:"LOT07A Renamed",filter:"ALL",offset:0});
     assert.equal(search.status,200);assert.equal(search.data.customers[0].zalo,"0900000002");

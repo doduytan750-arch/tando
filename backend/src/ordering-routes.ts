@@ -5,7 +5,7 @@ import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
-import { withOrderCode } from "./order-code";
+import { nextOrderCode, withOrderCode } from "./order-code";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
@@ -88,8 +88,9 @@ const progressSize=30;
 const progressSort=[{createdAt:"desc" as const},{id:"desc" as const}];
 export const orderInclude={items:{orderBy:{id:"asc"}},checkout:true,history:{orderBy:progressSort,take:progressSize+1}} satisfies Prisma.OrderInclude;
 type FullOrder=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
-export type Snapshot={source?:"ADMIN";addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
-export function snapshot(order:FullOrder):Snapshot|null {
+export type OrderCustomerIdentity={name:string;storeName:string|null};
+export type Snapshot={source?:"ADMIN";customerIdentity?:OrderCustomerIdentity;addressLabel:string;latitude:number|null;longitude:number|null;invoice:Record<string,string|null>|null;lines:Line[]};
+export function snapshot(order:{checkout:{snapshotJson:string}|null}):Snapshot|null {
   return order.checkout?JSON.parse(order.checkout.snapshotJson) as Snapshot:null;
 }
 function orderSummary(o:{id:string;code:string;status:string;totalVnd:bigint;createdAt:Date}) {
@@ -105,7 +106,7 @@ export function orderDetail(o:FullOrder) {
   const s=snapshot(o);
   return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
     ...progressPage(o.history),
-    source:s?.source??"CUSTOMER",invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
+    source:s?.source??"CUSTOMER",customerIdentity:s?.customerIdentity??null,invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,
       sku:i.skuSnapshot,name:i.nameSnapshot,unit:i.unitSnapshot,quantity:i.quantity,
@@ -125,7 +126,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
   const wantsInvoice=b.invoice;
   const notes=optionalField(b,"notes",1000)??null;
   const hash=createHash("sha256").update(JSON.stringify([addressId,wantsInvoice,notes])).digest("hex");
-  return withOrderCode(code => db.$transaction(async tx=>{
+  return withOrderCode(() => db.$transaction(async tx=>{
       const previous=await existing(tx,customerId,revision,hash);
       if(previous) return previous;
       const cart=await readCart(tx,customerId);
@@ -140,8 +141,10 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
       const bill=wantsInvoice?await tx.customerInvoice.findUnique({where:{customerId}}):null;
       if(wantsInvoice&&(!bill?.legalName||!bill.billingAddress)) return bad("invoice_required");
       const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
-      const details:Snapshot={addressLabel:address.label,latitude:address.location?.latitude??null,
+      const customerIdentity=await tx.customer.findUniqueOrThrow({where:{id:customerId},select:{name:true,storeName:true}});
+      const details:Snapshot={customerIdentity,addressLabel:address.label,latitude:address.location?.latitude??null,
         longitude:address.location?.longitude??null,invoice,lines};
+      const code=await nextOrderCode(tx);
       const o=await tx.order.create({data:{customerId,code,idempotencyKey:revision,
         totalVnd:BigInt(total(lines)),recipient:address.recipient,phone:address.phone,addressSnapshot:address.address,notes,
         items:{create:lines.map(l=>({productId:l.productId,skuSnapshot:l.sku,
