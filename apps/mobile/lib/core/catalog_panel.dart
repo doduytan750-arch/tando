@@ -109,6 +109,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   bool _serverMode = false;
   bool get _blocked => _busy || _searchQueued || _query.text.trim() != _appliedQuery;
   String? _error;
+  SessionManager? get _manager => widget.api is SessionManager ? widget.api as SessionManager : null;
+  CustomerOffline? get _offline => widget.admin ? null : _manager?.offline;
   String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
 
   @override
@@ -162,6 +164,32 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     refreshReads(retainedApi,retainedDomains);
     await _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery);
   }
+  Future<List<Map<String,dynamic>>> _loadGroups() async {
+    final offline=_offline;
+    if(offline==null)return rows((await _call('groups')).data['groups']);
+    await _manager!.credential(widget.token);
+    final snapshot=await offline.readCatalog('groups');
+    if(snapshot?.fresh==true)return snapshot!.rows;
+    try{
+      final result=offlineGroups((await _call('groups')).data['groups']);
+      await offline.saveCatalog('groups',result);
+      return result;
+    }catch(error){
+      if(snapshot!=null&&offlineUnavailable(error))return snapshot.rows;
+      rethrow;
+    }
+  }
+
+  Future<void> _saveDraft(Map<String,dynamic> product,List<Map<String,Object?>> items) async {
+    final offline=_offline;
+    if(offline==null)throw const AuthFailure('storage');
+    await _manager!.credential(widget.token);
+    await offline.addDraft(draftLines(product,items));
+    if(mounted)tandoToast(context,offline.memoryOnly
+      ? 'Đã lưu nháp trong RAM. Có thể mất khi đóng trang.'
+      : 'Đã lưu giỏ nháp trên thiết bị.');
+  }
+
   Future<void> _load({bool more = false,bool retain = false}) async {
     if (_busy || (more && (_next == null || _activeSearch == null || _blocked))) return;
     if (!more && !retain) { _searchTimer?.cancel(); _searchQueued = false; }
@@ -171,7 +199,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     setState(() { _busy = true; _reading = true; _error = null; });
     try {
       final query = more || retain ? _appliedQuery : _query.text.trim();
-      final groups = more ? _groups : rows((await request.waitFor(_call('groups'))).data['groups']);
+      final groups = more ? _groups : await request.waitFor(_loadGroups());
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final search = more ? _activeSearch! :
@@ -219,8 +247,15 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if (_blocked) return;
     setState(() { _busy = true; _error = null; });
     Map<String, dynamic>? product;
+    var draftOnly=false;
     try { product = row((await _call('products/${itemId(summary)}')).data['product']); }
-    catch (error) { _fail(error); }
+    catch (error) {
+      if(_offline!=null&&offlineUnavailable(error)){
+        product=_activeSearch?.localProduct(itemId(summary));
+        draftOnly=product!=null;
+      }
+      if(product==null)_fail(error);
+    }
     finally { if (mounted) setState(() => _busy = false); }
     if (!mounted || product == null) return;
     if (widget.admin) {
@@ -229,6 +264,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       final detail = product;
       await showDialog<void>(context: context, barrierDismissible: false,
         builder: (_) => ProductCartDialog(product: detail, onAdd: widget.onAdd!,
+          onDraft: _offline==null?null:(items)=>_saveDraft(detail,items), draftOnly:draftOnly,
           sessionError: widget.sessionError));
     } else {
       final detail = product;
@@ -440,6 +476,9 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
         importPrices:_busy?null:_importPrices,
       )),
     ])),
+    if (_offline!=null)
+      const Padding(padding:EdgeInsets.symmetric(horizontal:12,vertical:4),
+        child:Text('Danh mục lưu trên thiết bị · Giá tham khảo. Có thể lưu giỏ nháp khi mất mạng.')),
     if (_serverMode && _query.text.trim().isNotEmpty)
       Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
         const Expanded(child:Text('Tìm trên máy chủ: dùng đúng tên có dấu hoặc SKU.')),
@@ -466,8 +505,12 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           ]) : Text('${priceRange(p)} / ${asText(p['unit'])}\n'
             '${internalCatalogSku(p['sku']) && p['hasVariants'] == true ? '' : '${asText(p['sku'])} · '}${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
             '${p['active'] == false ? ' · Ngừng bán' : ''}'),
-          trailing: widget.quick ? IconButton(tooltip: 'Thêm nhanh', onPressed: _blocked ? null : () => _quickAdd(p),
-            icon: const Icon(Icons.add_shopping_cart)) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
+          trailing: widget.quick ? Row(mainAxisSize:MainAxisSize.min,children:[
+            if(_offline!=null) IconButton(tooltip:'Lưu nháp',onPressed:_blocked?null:()=>_open(p),
+              icon:const Icon(Icons.edit_note)),
+            IconButton(tooltip: 'Thêm nhanh', onPressed: _blocked ? null : () => _quickAdd(p),
+              icon: const Icon(Icons.add_shopping_cart)),
+          ]) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
           onTap: _blocked ? null : () => _open(p),
         )),
         if (_next != null) TextButton(onPressed: _blocked ? null : () => _load(more: true),
@@ -750,9 +793,12 @@ class _ProductEditorState extends State<_ProductEditor> {
 }
 
 class ProductCartDialog extends StatefulWidget {
-  const ProductCartDialog({super.key, required this.product, required this.onAdd, required this.sessionError});
+  const ProductCartDialog({super.key, required this.product, required this.onAdd, required this.sessionError,
+    this.onDraft,this.draftOnly=false});
   final Map<String,dynamic> product;
   final Future<void> Function(List<Map<String,Object?>>) onAdd;
+  final Future<void> Function(List<Map<String,Object?>>)? onDraft;
+  final bool draftOnly;
   final ValueChanged<AuthFailure> sessionError;
   @override
   State<ProductCartDialog> createState() => _ProductCartDialogState();
@@ -767,11 +813,11 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       if (next >= 0 && next <= 999) quantities[id] = next;
     });
   }
-  Future<void> add() async {
-    if (busy) return;
+  Future<void> add({bool draft=false}) async {
+    if (busy || (draft && widget.onDraft==null) || (!draft && widget.draftOnly)) return;
     setState(() => busy = true);
     try {
-      await widget.onAdd([
+      await (draft?widget.onDraft!:widget.onAdd)([
         for (final entry in quantities.entries)
           if (entry.value > 0) {'productId': itemId(widget.product),
             'variantId': entry.key, 'quantity': entry.value},
@@ -815,6 +861,7 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
           Center(child: CatalogImage(imageKey: p['imageKey'], size: 180)),
           Text(priceRange(p), style: catalogPriceStyle(context, base: Theme.of(context).textTheme.titleLarge)),
           Text('Đơn vị: ${asText(p['unit'])}'),
+          if(widget.draftOnly) const Text('Mất kết nối · Giá tham khảo, chỉ lưu nháp.'),
           if (catalogPackNote(p).isNotEmpty) catalogPackHint(context, catalogPackNote(p)),
           if (catalogDescription(p).isNotEmpty) Text(catalogDescription(p)),
           const Divider(),
@@ -836,7 +883,9 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       ))),
       actions: [
         TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('Đóng')),
-        FilledButton(onPressed: busy || !quantities.values.any((q) => q > 0) ? null : add,
+        if(widget.onDraft!=null) OutlinedButton(onPressed:busy||!quantities.values.any((q)=>q>0)?null:()=>add(draft:true),
+          child:const Text('Lưu nháp')),
+        if(!widget.draftOnly) FilledButton(onPressed: busy || !quantities.values.any((q) => q > 0) ? null : ()=>add(),
           child: const Text('Thêm vào giỏ')),
       ],
     ));

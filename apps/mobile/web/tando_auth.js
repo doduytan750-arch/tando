@@ -45,6 +45,13 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         text += decoder.decode();
         const data = JSON.parse(text);
         if (!data || typeof data !== "object" || Array.isArray(data)) return failure(503, "invalid_response");
+        // IDB scope changes share the cookie request lock.
+        try {
+          if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
+            await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
+          if (response.ok && path === "/api/v1/auth/logout" && match && data.ok === true)
+            await globalThis.tandoOfflineRequest?.("purge", handle, "", null);
+        } catch (_) {}
         return JSON.stringify({status: response.status, body: data});
       } finally {
         await reader.cancel().catch(() => {});

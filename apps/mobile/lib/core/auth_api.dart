@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, kIsWeb;
 import 'auth_contract.dart';
+import 'customer_offline.dart';
 import 'platform/auth_transport_unsupported.dart'
     if (dart.library.io) 'platform/auth_transport_io.dart'
     if (dart.library.js_interop) 'platform/auth_transport_web.dart';
@@ -9,6 +10,7 @@ import 'platform/session_store_android.dart';
 import 'platform/browser_session_factory.dart';
 
 export 'auth_contract.dart';
+export 'customer_offline.dart';
 export 'platform/auth_transport_unsupported.dart'
     if (dart.library.io) 'platform/auth_transport_io.dart'
     if (dart.library.js_interop) 'platform/auth_transport_web.dart';
@@ -43,6 +45,8 @@ class SessionManager implements AuthApi {
   final void Function(AuthFailure) onInvalid;
   final void Function() onStorageFailure;
   final _SessionReadCache _reads;
+  late final CustomerOffline? offline = kIsWeb && store is BrowserSessionStore && browserAccountId(handle)!=null
+      ? CustomerOffline(handle) : null;
   // RAM-only badge for this validated login; no optimistic count or polling.
   final _cartQuantity = ValueNotifier<int?>(null);
   int? _cartQuantityRevision;
@@ -123,6 +127,7 @@ class SessionManager implements AuthApi {
   void _reject(AuthFailure error) {
     if (_closed || invalidated) return;
     _rejection = error;
+    offline?.close();
     _reads.clear();
     _cartQuantity.value = null;
     lock();
@@ -132,6 +137,7 @@ class SessionManager implements AuthApi {
   Future<void> close({bool forSignOut = false}) async {
     if (forSignOut) _signOutRequested = true;
     _closed = true;
+    offline?.close();
     _reads.clear();
     _cartQuantity.value = null;
     unawaited(_reads.changes.close());

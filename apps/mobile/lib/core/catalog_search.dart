@@ -180,6 +180,14 @@ class CatalogSearch {
   bool _serverFallback;
   bool _oldServer = false;
   bool get usingServerFallback => _serverFallback;
+  CustomerOffline? get _offline => _manager?.offline;
+  List<SearchProduct>? _localIndex;
+  SearchProduct? localProduct(String id) {
+    final rows=_localIndex;
+    if(rows==null)return null;
+    for(final p in rows){if(p['id']==id)return {...p,'variants':p['searchVariants']};}
+    return null;
+  }
   SessionManager? get _manager => api is SessionManager ? api as SessionManager : null;
 
   Future<void> _checkSession() async {
@@ -222,7 +230,7 @@ class CatalogSearch {
     return AuthReply({...reply.data,'products':products});
   }
 
-  Future<List<SearchProduct>> _load() async {
+  Future<List<SearchProduct>> _loadNetwork() async {
     final manager = api is SessionManager ? api as SessionManager : null;
     final revision = manager?.readRevision(ReadDomain.products);
     final entries = <SearchProduct>[], seen = <String>{};
@@ -264,11 +272,27 @@ class CatalogSearch {
     throw const AuthFailure('catalog_search_limit');
   }
 
+  Future<List<SearchProduct>> _load() async {
+    final offline=_offline;
+    if(offline==null)return _loadNetwork();
+    final snapshot=await offline.readCatalog('catalog');
+    if(snapshot?.fresh==true)return snapshot!.rows;
+    try {
+      final rows=offlineCatalog(await _loadNetwork());
+      await offline.saveCatalog('catalog',rows);
+      return rows;
+    } catch(error) {
+      // Never mask a session/permission failure or splice partial pages.
+      if(snapshot!=null&&offlineUnavailable(error))return snapshot.rows;
+      rethrow;
+    }
+  }
+
   Future<AuthReply> page({required String query, String? groupId,
       required int offset, bool sellableOnly = false,
       CatalogReadRequest? request}) async {
     request?.check();
-    if (query.trim().isEmpty || _serverFallback) {
+    if ((_offline==null && query.trim().isEmpty) || _serverFallback) {
       return _waitFor(_serverPage(query,groupId,offset,sellableOnly,request),request);
     }
     await _waitFor(_checkSession(),request);
@@ -308,6 +332,7 @@ class CatalogSearch {
     if (manager?.readRevision(ReadDomain.products) != revision) {
       throw const AuthFailure('data_changed');
     }
+    _localIndex=index;
     return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly);
   }
 }

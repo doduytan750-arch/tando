@@ -1,0 +1,211 @@
+import 'dart:convert';
+import 'auth_contract.dart';
+import 'platform/offline_bridge_stub.dart'
+    if (dart.library.js_interop) 'platform/offline_bridge_web.dart';
+
+typedef OfflineRow = Map<String,dynamic>;
+
+bool offlineUnavailable(Object error) => error is AuthFailure && !error.invalidSession &&
+    (const {'unavailable','service_unavailable','not_configured'}.contains(error.code) ||
+      error.status>=500 && error.status<600);
+final _id=RegExp(r'^[A-Za-z0-9_-]{1,100}$');
+bool _validId(Object? v)=>v is String&&_id.stringMatch(v)==v;
+bool _text(Object? v,int max)=>v is String&&v.length<=max;
+bool _price(Object? v)=>v is int&&v>=0&&v<=1000000000000;
+OfflineRow _row(Object? v){
+  if(v is! Map<String,dynamic>)throw const AuthFailure('invalid_response');
+  return v;
+}
+List<OfflineRow> _rows(Object? v){
+  if(v is! List||v.any((x)=>x is! Map<String,dynamic>))throw const AuthFailure('invalid_response');
+  return v.cast<OfflineRow>();
+}
+Never _bad()=>throw const AuthFailure('invalid_response');
+
+/// Project only the public, explicitly allowlisted fields.
+List<OfflineRow> offlineGroups(Object? raw){
+  final rows=_rows(raw);
+  if(rows.length>300)_bad();
+  return [for(final g in rows) _group(g)];
+}
+OfflineRow _group(OfflineRow g){
+  if(!_validId(g['id'])||!_text(g['name'],120)||g['active']!=true||
+      g['sortOrder'] is! int||(g['sortOrder'] as int)<0||(g['sortOrder'] as int)>100000)_bad();
+  return {for(final k in ['id','name','active','sortOrder']) k:g[k]};
+}
+List<OfflineRow> offlineCatalog(Object? raw){
+  final rows=_rows(raw);
+  if(rows.length>5000)_bad();
+  final seen=<String>{};
+  return [for(final p in rows) _product(p,seen)];
+}
+OfflineRow _product(OfflineRow p,Set<String> seen){
+  if(!_validId(p['id'])||!seen.add(p['id'] as String)||!_validId(p['groupId'])||
+      !_text(p['groupName'],120)||!_text(p['sku'],512)||!_text(p['name'],160)||
+      !_text(p['unit'],40)||p['active']!=true||p['groupActive']!=true||
+      p['hasVariants'] is! bool||(p['imageKey']!=null&&!_text(p['imageKey'],256))||
+      !['priceVnd','minPriceVnd','maxPriceVnd','sellableMinPriceVnd','sellableMaxPriceVnd']
+        .every((key)=>_price(p[key])))_bad();
+  final variants=_rows(p['searchVariants']);
+  if(variants.length>40||p['hasVariants']!=variants.isNotEmpty)_bad();
+  final ids=<String>{},clean=<OfflineRow>[];
+  for(final v in variants){
+    if(!_validId(v['id'])||!ids.add(v['id'] as String)||!_text(v['sku'],512)||
+        !_text(v['value1'],60)||(v['value2']!=null&&!_text(v['value2'],60))||
+        v['active']!=true||!_price(v['priceVnd']))_bad();
+    clean.add({for(final k in ['id','sku','value1','value2','active','priceVnd']) k:v[k]});
+  }
+  return {
+    for(final k in ['id','groupId','groupName','sku','name','unit','active','imageKey','priceVnd',
+      'minPriceVnd','maxPriceVnd','hasVariants','groupActive','sellableMinPriceVnd','sellableMaxPriceVnd']) k:p[k],
+    'searchVariants':clean,
+  };
+}
+class OfflineSnapshot{
+  const OfflineSnapshot(this.savedAt,this.rows);
+  final int savedAt;
+  final List<OfflineRow> rows;
+  bool get fresh {
+    final age=DateTime.now().millisecondsSinceEpoch-savedAt;
+    return age>=0&&age<5*60*1000;
+  }
+}
+class DraftSnapshot{
+  const DraftSnapshot(this.version,this.items);
+  final String? version;
+  final List<OfflineRow> items;
+  static const empty=DraftSnapshot(null,[]);
+}
+List<OfflineRow> _draftItems(Object? raw){
+  final rows=_rows(raw),seen=<String>{};
+  if(rows.length>40)throw const AuthFailure('cart_limit');
+  return [for(final x in rows) _draftItem(x,seen)];
+}
+OfflineRow _draftItem(OfflineRow x,Set<String> seen){
+  final q=x['quantity'];
+  if(!_validId(x['productId'])||(x['variantId']!=null&&!_validId(x['variantId']))||
+      !seen.add(jsonEncode([x['productId'],x['variantId']]))||q is! int||q<1||q>999||
+      !_text(x['name'],160)||!_text(x['variantName'],180))throw const AuthFailure('cart_limit');
+  return {for(final key in ['productId','variantId','quantity','name','variantName']) key:x[key]};
+}
+List<OfflineRow> draftLines(OfflineRow product,List<Map<String,Object?>> refs){
+  final variants=product['hasVariants']==true?_rows(product['variants']):<OfflineRow>[];
+  final result=<OfflineRow>[];
+  for(final ref in refs){
+    if(ref['productId']!=product['id']||(product['hasVariants']==true)!=(ref['variantId']!=null))_bad();
+    final variant=variants.where((v)=>v['id']==ref['variantId']).firstOrNull;
+    if(ref['variantId']!=null&&variant==null)_bad();
+    result.add({'productId':product['id'],'variantId':ref['variantId'],'quantity':ref['quantity'],
+      'name':product['name'],'variantName':variant==null?'':[variant['value1'],variant['value2']]
+        .whereType<String>().where((s)=>s.isNotEmpty).join(' / ')});
+  }
+  return _draftItems(result);
+}
+Future<OfflineRow> _bridge(String op,String scope,String key,[Object? value])async{
+  try{return _row(jsonDecode(await offlineBridge(op,scope,key,value==null?null:jsonEncode(value))));}
+  catch(_){return {'state':'disabled'};}
+}
+Future<void> purgeCustomerOffline(String scope)async{
+  if(browserAccountId(scope)!=null)await _bridge('purge',scope,'');
+}
+
+/// One already online-validated login. Storage is never an auth authority.
+class CustomerOffline{
+  CustomerOffline(this.scope);
+  final String scope;
+  bool _closed=false,_memoryOnly=false;
+  bool get memoryOnly=>_memoryOnly;
+  final _ram=<String,OfflineSnapshot>{};
+  DraftSnapshot _draft=DraftSnapshot.empty;
+  int _draftAt=0,_version=0;
+  Future<void> _tail=Future<void>.value();
+  void close(){_closed=true;_ram.clear();_draft=DraftSnapshot.empty;}
+  void _check(){if(_closed)throw const AuthFailure('session_changed');}
+  Future<OfflineRow> _call(String op,String key,[Object? value])async{
+    _check();
+    // Once degraded, keep RAM isolated for the rest of this local scope;
+    // never replay draft operations or silently switch to another snapshot.
+    if(_memoryOnly)return {'state':'disabled'};
+    final reply=await _bridge(op,scope,key,value);
+    _check();
+    if(reply['state']=='blocked'){
+      _ram.clear();_draft=DraftSnapshot.empty;
+      throw const AuthFailure('session_changed');
+    }
+    if(reply['state']=='disabled')_memoryOnly=true;
+    return reply;
+  }
+  Future<OfflineSnapshot?> readCatalog(String key)async{
+    final reply=await _call('read',key);
+    if(reply['state']=='disabled'){
+      final cached=_ram[key];
+      final age=cached==null?-1:DateTime.now().millisecondsSinceEpoch-cached.savedAt;
+      return age>=0&&age<86400000?cached:null;
+    }
+    if(reply['state']!='ok'||reply['value']==null)return null;
+    final data=_row(reply['value']),at=data['savedAt'];
+    if(at is! int)return null;
+    try{
+      final rows=key=='groups'?offlineGroups(data['data']):offlineCatalog(data['data']);
+      return OfflineSnapshot(at,rows);
+    }on AuthFailure{return null;}
+  }
+  Future<void> saveCatalog(String key,List<OfflineRow> rows)async{
+    final clean=key=='groups'?offlineGroups(rows):offlineCatalog(rows);
+    if(utf8.encode(jsonEncode(clean)).length>(key=='groups'?128*1024:4*1024*1024))return;
+    final reply=await _call('write',key,clean);
+    if(reply['state']=='disabled')_ram[key]=OfflineSnapshot(DateTime.now().millisecondsSinceEpoch,clean);
+  }
+  DraftSnapshot _decodeDraft(Object? value){
+    if(value==null)return DraftSnapshot.empty;
+    final v=_row(value),version=v['version'];
+    if(version is! String)throw const AuthFailure('storage');
+    return DraftSnapshot(version,_draftItems(v['items']));
+  }
+  DraftSnapshot _ramDraft(){
+    final age=DateTime.now().millisecondsSinceEpoch-_draftAt;
+    if(age<0||age>=7*86400000)_draft=DraftSnapshot.empty;
+    return _draft;
+  }
+  Future<DraftSnapshot> readDraft()async{
+    final reply=await _call('read','draft');
+    if(reply['state']=='disabled')return _ramDraft();
+    if(reply['state']!='ok')throw const AuthFailure('storage');
+    final value=reply['value'];
+    return value==null?DraftSnapshot.empty:_decodeDraft(_row(value)['data']);
+  }
+  Future<DraftSnapshot> _mutate(String op,Object value)async{
+    final reply=await _call(op,'draft',value);
+    switch(reply['state']){
+      case 'ok':return _decodeDraft(reply['value']);
+      case 'limit':throw const AuthFailure('cart_limit');
+      case 'conflict':throw const AuthFailure('data_changed');
+      case 'disabled':
+        final previous=_ramDraft();
+        late List<OfflineRow> next;
+        if(op=='draftAdd'){
+          next=previous.items.map((x)=>Map<String,dynamic>.of(x)).toList();
+          for(final item in _draftItems(value)){
+            final i=next.indexWhere((x)=>x['productId']==item['productId']&&x['variantId']==item['variantId']);
+            if(i<0){next.add(item);}else{next[i]['quantity']=(next[i]['quantity'] as int)+(item['quantity'] as int);}
+          }
+        }else{
+          final body=_row(value);
+          if(body['version']!=previous.version)throw const AuthFailure('data_changed');
+          next=_draftItems(body['items']);
+        }
+        _draft=DraftSnapshot('ram-${++_version}',_draftItems(next));
+        _draftAt=DateTime.now().millisecondsSinceEpoch;
+        return _draft;
+      default:throw const AuthFailure('storage');
+    }
+  }
+  Future<DraftSnapshot> _queue(String op,Object value){
+    final operation=_tail.then((_)=>_mutate(op,value));
+    _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
+    return operation;
+  }
+  Future<DraftSnapshot> addDraft(List<OfflineRow> items)=>_queue('draftAdd',_draftItems(items));
+  Future<DraftSnapshot> replaceDraft(DraftSnapshot expected,List<OfflineRow> items)=>
+    _queue('draftReplace',{'version':expected.version,'items':_draftItems(items)});
+}

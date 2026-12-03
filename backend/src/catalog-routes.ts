@@ -44,7 +44,7 @@ export const summarySelect={id:true,groupId:true,sku:true,name:true,unit:true,ac
   group:{select:{name:true}},variants:{select:{active:true,priceVnd:true}}} satisfies Prisma.ProductSelect;
 type SummaryItem=Prisma.ProductGetPayload<{select:typeof summarySelect}>;
 const searchIndexSelect={...summarySelect,group:{select:{name:true,active:true}},
-  variants:{select:{active:true,priceVnd:true,sku:true,value1:true,value2:true},
+  variants:{select:{id:true,active:true,priceVnd:true,sku:true,value1:true,value2:true},
     orderBy:{id:"asc"}}} satisfies Prisma.ProductSelect;
 const searchIndexPageSize=100;
 // Keep every response below the mobile transport's 256 KiB byte limit.
@@ -267,7 +267,7 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
         const item={...presentSummary(p,admin),groupActive:p.group.active,
           sellableMinPriceVnd:sellable.minPriceVnd,sellableMaxPriceVnd:sellable.maxPriceVnd,
           searchVariants:(admin?p.variants:p.variants.filter(v=>v.active)).map(v=>({
-            sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,
+            id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,
             priceVnd:Number(v.priceVnd??p.priceVnd),
           }))};
         const size=Buffer.byteLength(JSON.stringify(item),"utf8")+1;

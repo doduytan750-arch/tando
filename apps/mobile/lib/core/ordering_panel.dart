@@ -4,6 +4,7 @@ import 'catalog_panel.dart';
 import 'ui_feedback.dart';
 import 'retained_tabs.dart';
 import 'order_share.dart';
+import 'offline_draft_panel.dart';
 
 String orderTime(Object? value) {
   final time = DateTime.tryParse(asText(value));
@@ -155,6 +156,19 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
     } catch (e) { fail(e); }
     finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
+  SessionManager? get _manager => widget.client.api is SessionManager ? widget.client.api as SessionManager : null;
+  Future<void> openDraft() async {
+    final manager=_manager;
+    if(manager?.offline==null||locked)return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
+      manager:manager!,token:widget.client.token,sessionError:widget.sessionError,apply:(items)async{
+        // Force an online read; never trust a cached cart revision or price.
+        refreshReads(widget.client.api,{ReadDomain.cart});
+        final current=await widget.client.readCart();
+        await widget.client.replace(current,items);
+      })));
+    if(mounted)await refresh();
+  }
   List<Map<String,dynamic>> get lines => cart == null ? [] : rows(cart!['lines']);
   bool get locked => busy || pending != null;
   Future<void> edit({int? index,int? quantity}) async {
@@ -229,6 +243,8 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
       if (busy) const LinearProgressIndicator(),
       if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
       if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
+      if (_manager?.offline!=null && pending==null) OutlinedButton.icon(onPressed:locked?null:openDraft,
+        icon:const Icon(Icons.edit_note),label:const Text('Giỏ nháp offline')),
       if (pending == null) TextButton.icon(onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),
       if (cart != null && items.isEmpty) const Text('Giỏ hàng đang trống. Hãy chọn sản phẩm.'),
