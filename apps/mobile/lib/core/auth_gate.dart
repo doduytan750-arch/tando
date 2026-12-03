@@ -337,7 +337,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   }
 
   Future<void> _submit() async {
-    if (_busy || !_form.currentState!.validate()) return;
+    if (_busy) return;
+    if (_showPassword) setState(() => _showPassword = false);
+    if (!_form.currentState!.validate()) return;
     final email = _email.text.trim();
     final password = _password.text;
     final otp = _otp.text.trim();
