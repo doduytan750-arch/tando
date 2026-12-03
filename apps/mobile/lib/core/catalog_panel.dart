@@ -186,9 +186,11 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if(offline==null)throw const AuthFailure('storage');
     await _manager!.credential(widget.token);
     await offline.addDraft(draftLines(product,items));
-    if(mounted)tandoToast(context,offline.memoryOnly
-      ? 'Đã lưu nháp trong RAM. Có thể mất khi đóng trang.'
-      : 'Đã lưu giỏ nháp trên thiết bị.');
+    if(mounted){
+      tandoToast(context,offline.memoryOnly
+        ? 'Đã lưu nháp trong RAM. Có thể mất khi đóng trang.'
+        : 'Đã lưu giỏ nháp trên thiết bị.');
+    }
   }
 
   Future<void> _load({bool more = false,bool retain = false,bool forceNetwork=false}) async {

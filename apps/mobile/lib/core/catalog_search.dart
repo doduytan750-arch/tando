@@ -287,8 +287,9 @@ class CatalogSearch {
       return (rows,DateTime.now().millisecondsSinceEpoch+86400000);
     } catch(error) {
       // Never mask a session/permission failure or splice partial pages.
-      if(snapshot!=null&&offlineUnavailable(error)&&DateTime.now().millisecondsSinceEpoch<snapshot.savedAt+86400000)
+      if(snapshot!=null&&offlineUnavailable(error)&&DateTime.now().millisecondsSinceEpoch<snapshot.savedAt+86400000){
         return (snapshot.rows,snapshot.savedAt+86400000);
+      }
       rethrow;
     }
   }

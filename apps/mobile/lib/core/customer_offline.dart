@@ -30,7 +30,9 @@ List<OfflineRow> offlineGroups(Object? raw){
 }
 OfflineRow _group(OfflineRow g){
   if(!_validId(g['id'])||!_text(g['name'],120)||g['active']!=true||
-      g['sortOrder'] is! int||(g['sortOrder'] as int)<0||(g['sortOrder'] as int)>100000)_bad();
+      g['sortOrder'] is! int||(g['sortOrder'] as int)<0||(g['sortOrder'] as int)>100000){
+    _bad();
+  }
   return {for(final k in ['id','name','active','sortOrder']) k:g[k]};
 }
 List<OfflineRow> offlineCatalog(Object? raw){
@@ -45,14 +47,18 @@ OfflineRow _product(OfflineRow p,Set<String> seen){
       !_text(p['unit'],40)||p['active']!=true||p['groupActive']!=true||
       p['hasVariants'] is! bool||(p['imageKey']!=null&&!_text(p['imageKey'],256))||
       !['priceVnd','minPriceVnd','maxPriceVnd','sellableMinPriceVnd','sellableMaxPriceVnd']
-        .every((key)=>_price(p[key])))_bad();
+        .every((key)=>_price(p[key]))){
+    _bad();
+  }
   final variants=_rows(p['searchVariants']);
   if(variants.length>40||p['hasVariants']!=variants.isNotEmpty)_bad();
   final ids=<String>{},clean=<OfflineRow>[];
   for(final v in variants){
     if(!_validId(v['id'])||!ids.add(v['id'] as String)||!_text(v['sku'],512)||
         !_text(v['value1'],60)||(v['value2']!=null&&!_text(v['value2'],60))||
-        v['active']!=true||!_price(v['priceVnd']))_bad();
+        v['active']!=true||!_price(v['priceVnd'])){
+      _bad();
+    }
     clean.add({for(final k in ['id','sku','value1','value2','active','priceVnd']) k:v[k]});
   }
   return {
@@ -85,7 +91,9 @@ OfflineRow _draftItem(OfflineRow x,Set<String> seen){
   final q=x['quantity'];
   if(!_validId(x['productId'])||(x['variantId']!=null&&!_validId(x['variantId']))||
       !seen.add(jsonEncode([x['productId'],x['variantId']]))||q is! int||q<1||q>999||
-      !_text(x['name'],160)||!_text(x['variantName'],180))throw const AuthFailure('cart_limit');
+      !_text(x['name'],160)||!_text(x['variantName'],180)){
+    throw const AuthFailure('cart_limit');
+  }
   return {for(final key in ['productId','variantId','quantity','name','variantName']) key:x[key]};
 }
 List<OfflineRow> draftLines(OfflineRow product,List<Map<String,Object?>> refs){
