@@ -159,7 +159,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   SessionManager? get _manager => widget.client.api is SessionManager ? widget.client.api as SessionManager : null;
   Future<void> openDraft() async {
     final manager=_manager;
-    if(manager?.offline==null||locked)return;
+    if(manager?.offline==null||pending!=null)return;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
       manager:manager!,token:widget.client.token,sessionError:widget.sessionError,apply:(items)async{
         // Force an online read; never trust a cached cart revision or price.
@@ -243,7 +243,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
       if (busy) const LinearProgressIndicator(),
       if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
       if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
-      if (_manager?.offline!=null && pending==null) OutlinedButton.icon(onPressed:locked?null:openDraft,
+      if (_manager?.offline!=null && pending==null) OutlinedButton.icon(onPressed:openDraft,
         icon:const Icon(Icons.edit_note),label:const Text('Giỏ nháp offline')),
       if (pending == null) TextButton.icon(onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),

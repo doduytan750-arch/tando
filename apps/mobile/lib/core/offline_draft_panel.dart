@@ -71,6 +71,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
         if(mounted)tandoToast(context,'Đã cập nhật giỏ online, nhưng nháp đã thay đổi hoặc chưa xóa được.');
       }
       if(mounted){
+        setState(()=>busy=false);
         tandoToast(context,'Đã chuyển nháp. Kiểm tra giá trong giỏ trước khi đặt.');
         Navigator.pop(context);
       }

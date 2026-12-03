@@ -93,7 +93,8 @@ List<OfflineRow> draftLines(OfflineRow product,List<Map<String,Object?>> refs){
   final result=<OfflineRow>[];
   for(final ref in refs){
     if(ref['productId']!=product['id']||(product['hasVariants']==true)!=(ref['variantId']!=null))_bad();
-    final variant=variants.where((v)=>v['id']==ref['variantId']).firstOrNull;
+    OfflineRow? variant;
+    for(final v in variants){if(v['id']==ref['variantId']){variant=v;break;}}
     if(ref['variantId']!=null&&variant==null)_bad();
     result.add({'productId':product['id'],'variantId':ref['variantId'],'quantity':ref['quantity'],
       'name':product['name'],'variantName':variant==null?'':[variant['value1'],variant['value2']]
@@ -125,7 +126,16 @@ class CustomerOffline{
     _check();
     // Once degraded, keep RAM isolated for the rest of this local scope;
     // never replay draft operations or silently switch to another snapshot.
-    if(_memoryOnly)return {'state':'disabled'};
+    if(_memoryOnly){
+      // Still honor an accessible tombstone after another tab logs out.
+      final probe=await _bridge('read',scope,'draft');
+      _check();
+      if(probe['state']=='blocked'){
+        _ram.clear();_draft=DraftSnapshot.empty;
+        throw const AuthFailure('session_changed');
+      }
+      return {'state':'disabled'};
+    }
     final reply=await _bridge(op,scope,key,value);
     _check();
     if(reply['state']=='blocked'){
@@ -137,24 +147,27 @@ class CustomerOffline{
   }
   Future<OfflineSnapshot?> readCatalog(String key)async{
     final reply=await _call('read',key);
-    if(reply['state']=='disabled'){
+    if(reply['state']!='ok'||reply['value']==null){
       final cached=_ram[key];
       final age=cached==null?-1:DateTime.now().millisecondsSinceEpoch-cached.savedAt;
       return age>=0&&age<86400000?cached:null;
     }
-    if(reply['state']!='ok'||reply['value']==null)return null;
     final data=_row(reply['value']),at=data['savedAt'];
     if(at is! int)return null;
     try{
       final rows=key=='groups'?offlineGroups(data['data']):offlineCatalog(data['data']);
-      return OfflineSnapshot(at,rows);
+      final age=DateTime.now().millisecondsSinceEpoch-at;
+      if(age<0||age>=86400000)return null;
+      return _ram[key]=OfflineSnapshot(at,rows);
     }on AuthFailure{return null;}
   }
   Future<void> saveCatalog(String key,List<OfflineRow> rows)async{
     final clean=key=='groups'?offlineGroups(rows):offlineCatalog(rows);
     if(utf8.encode(jsonEncode(clean)).length>(key=='groups'?128*1024:4*1024*1024))return;
-    final reply=await _call('write',key,clean);
-    if(reply['state']=='disabled')_ram[key]=OfflineSnapshot(DateTime.now().millisecondsSinceEpoch,clean);
+    await _call('write',key,clean);
+    // Keep a bounded L1 fallback even when a quota/transaction failure means
+    // L2 could not persist the new snapshot.
+    _ram[key]=OfflineSnapshot(DateTime.now().millisecondsSinceEpoch,clean);
   }
   DraftSnapshot _decodeDraft(Object? value){
     if(value==null)return DraftSnapshot.empty;
@@ -172,12 +185,25 @@ class CustomerOffline{
     if(reply['state']=='disabled')return _ramDraft();
     if(reply['state']!='ok')throw const AuthFailure('storage');
     final value=reply['value'];
-    return value==null?DraftSnapshot.empty:_decodeDraft(_row(value)['data']);
+    final snapshot=value==null?DraftSnapshot.empty:_decodeDraft(_row(value)['data']);
+    _draft=snapshot;
+    _draftAt=value==null?DateTime.now().millisecondsSinceEpoch:(_row(value)['savedAt'] as int);
+    return snapshot;
   }
   Future<DraftSnapshot> _mutate(String op,Object value)async{
-    final reply=await _call(op,'draft',value);
+    var reply=await _call(op,'draft',value);
+    if(reply['state']=='quota'){
+      // Quota abort is atomic. Recover the last committed draft first; if it
+      // cannot be read, fail rather than replay a possibly ambiguous write.
+      await readDraft();
+      _memoryOnly=true;
+      reply={'state':'disabled'};
+    }
     switch(reply['state']){
-      case 'ok':return _decodeDraft(reply['value']);
+      case 'ok':
+        _draft=_decodeDraft(reply['value']);
+        _draftAt=DateTime.now().millisecondsSinceEpoch;
+        return _draft;
       case 'limit':throw const AuthFailure('cart_limit');
       case 'conflict':throw const AuthFailure('data_changed');
       case 'disabled':

@@ -80,7 +80,7 @@
       const timer=setTimeout(()=>{try{tx.abort();}catch{}},1800);
       const finish=value=>{clearTimeout(timer);resolve(value);};
       tx.oncomplete=()=>finish(result);
-      tx.onabort=()=>finish(status("error"));
+      tx.onabort=()=>finish(status(tx.error?.name==="QuotaExceededError"?"quota":"error"));
       tx.onerror=()=>{try{tx.abort();}catch{}};
       (async()=>{
         const meta=await request(store.get("@scope"));
@@ -98,7 +98,8 @@
           }
           result=status("ok");return;
         }
-        if(meta?.scope!==scope||meta.blocked){result=status("blocked");return;}
+        if(!meta){result=status("disabled");return;}
+        if(meta.scope!==scope||meta.blocked){result=status("blocked");return;}
         if(!Object.hasOwn(limits,key)){result=status("error");return;}
         let old=await request(store.get(key));
         if(!usable(old,scope,key,Date.now())){

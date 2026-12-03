@@ -162,20 +162,21 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   }
   Future<void> _refresh() async {
     refreshReads(retainedApi,retainedDomains);
-    await _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery);
+    if(_offline!=null)_serverMode=false;
+    await _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery,forceNetwork:true);
   }
-  Future<List<Map<String,dynamic>>> _loadGroups() async {
+  Future<List<Map<String,dynamic>>> _loadGroups({required bool forceNetwork}) async {
     final offline=_offline;
     if(offline==null)return rows((await _call('groups')).data['groups']);
     await _manager!.credential(widget.token);
     final snapshot=await offline.readCatalog('groups');
-    if(snapshot?.fresh==true)return snapshot!.rows;
+    if(!forceNetwork&&snapshot?.fresh==true)return snapshot!.rows;
     try{
       final result=offlineGroups((await _call('groups')).data['groups']);
       await offline.saveCatalog('groups',result);
       return result;
     }catch(error){
-      if(snapshot!=null&&offlineUnavailable(error))return snapshot.rows;
+      if(snapshot!=null&&offlineUnavailable(error)&&DateTime.now().millisecondsSinceEpoch<snapshot.savedAt+86400000)return snapshot.rows;
       rethrow;
     }
   }
@@ -190,7 +191,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       : 'Đã lưu giỏ nháp trên thiết bị.');
   }
 
-  Future<void> _load({bool more = false,bool retain = false}) async {
+  Future<void> _load({bool more = false,bool retain = false,bool forceNetwork=false}) async {
     if (_busy || (more && (_next == null || _activeSearch == null || _blocked))) return;
     if (!more && !retain) { _searchTimer?.cancel(); _searchQueued = false; }
     retainedReadStarted();
@@ -199,11 +200,11 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     setState(() { _busy = true; _reading = true; _error = null; });
     try {
       final query = more || retain ? _appliedQuery : _query.text.trim();
-      final groups = more ? _groups : await request.waitFor(_loadGroups());
+      final groups = more ? _groups : await request.waitFor(_loadGroups(forceNetwork:forceNetwork));
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final search = more ? _activeSearch! :
-        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode,indexFlight:_indexFlight);
+        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode,indexFlight:_indexFlight,forceNetwork:forceNetwork);
       final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset,request:request),
         'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       request.check();

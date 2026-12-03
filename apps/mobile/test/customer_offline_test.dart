@@ -1,0 +1,44 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/catalog_search.dart';
+
+const handle='web.customer1.12345678-1234-4234-8234-123456789abc';
+const variant={'id':'v1','sku':'DAU','value1':'Dâu','value2':'','active':true,'priceVnd':11000};
+const product={'id':'p1','groupId':'g1','groupName':'Siro','sku':'P1','name':'Siro dâu','unit':'Chai',
+  'active':true,'groupActive':true,'imageKey':null,'priceVnd':10000,'minPriceVnd':11000,
+  'maxPriceVnd':11000,'sellableMinPriceVnd':11000,'sellableMaxPriceVnd':11000,
+  'hasVariants':true,'searchVariants':[variant]};
+const line={'productId':'p1','variantId':'v1','quantity':2,'name':'Siro dâu','variantName':'Dâu'};
+
+void main(){
+  test('catalog projection strips unrelated fields and retains real variant ID',(){
+    final rows=offlineCatalog([<String,dynamic>{...product,'email':'hidden','token':'fixture',
+      'searchVariants':[<String,dynamic>{...variant,'secret':'hidden'}]}]);
+    expect(rows.single.containsKey('email'),isFalse);
+    expect(rows.single.containsKey('token'),isFalse);
+    expect((rows.single['searchVariants'] as List).single['id'],'v1');
+    expect((rows.single['searchVariants'] as List).single.containsKey('secret'),isFalse);
+    final result=filterCatalogIndex(rows,query:'siro dau',offset:0);
+    expect((result.data['products'] as List).single['id'],'p1');
+    expect(()=>offlineCatalog([<String,dynamic>{...product,'active':false}]),throwsA(isA<AuthFailure>()));
+  });
+  test('draft projects identity/quantity only, rejects a foreign variant',(){
+    final detail=<String,dynamic>{...product,'variants':[variant]};
+    final items=draftLines(detail,[{'productId':'p1','variantId':'v1','quantity':2,'priceVnd':123}]);
+    expect(items,[line]);
+    expect(()=>draftLines(detail,[{'productId':'p1','variantId':'wrong','quantity':1}]),throwsA(isA<AuthFailure>()));
+  });
+  test('native stub RAM fallback is bounded, revision checked, and fenced on close',()async{
+    final store=CustomerOffline(handle);
+    final first=await store.addDraft([Map<String,dynamic>.of(line)]);
+    expect(store.memoryOnly,isTrue);
+    final second=await store.addDraft([Map<String,dynamic>.of(line)]);
+    expect(second.items.single['quantity'],4);
+    await expectLater(store.replaceDraft(first,[]),throwsA(isA<AuthFailure>()));
+    await expectLater(store.addDraft([<String,dynamic>{...line,'quantity':999}]),throwsA(isA<AuthFailure>()));
+    await store.saveCatalog('catalog',offlineCatalog([product]));
+    expect((await store.readCatalog('catalog'))!.rows.single['id'],'p1');
+    store.close();
+    await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
+  });
+}
