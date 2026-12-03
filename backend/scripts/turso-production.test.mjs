@@ -5,6 +5,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { decodeInitialCatalog, initialCatalogOperation } from "./initial-catalog.mjs";
 import { homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
@@ -585,4 +588,36 @@ test("LOT 09B pinned additive migration preserves existing rows, verifies receip
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261202040000_home_content'");
   await assert.rejects(runMaintenance(db,"verify-home",plan));
   await assert.rejects(migrateHome(db,plan));
+}));
+
+test("initial catalog seed preserves company SKU identity, per-variant prices, pack notes and existing rows",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await migrateContact(db,plan);await migrateSalesPolish(db,plan);await migrateHome(db,plan);
+  const fixture={format:1,groups:[[1,"Synthetic"]],products:[
+    [1,"FIXTURE-A","Synthetic single","Chai",1100,null,"1 thùng: 12 chai",[]],
+    [1,"TD-FAM-AABBCCDDEEFF","Synthetic family","Chai",2100,"Hương vị","",[
+      ["FIXTURE-B","A",2100,"1 thùng: 6 chai"],["FIXTURE-C","B",3100,"1 thùng: 12 chai"]]],
+  ]};
+  const encoded=Buffer.from(JSON.stringify(fixture));
+  const expected={sha256:createHash("sha256").update(encoded).digest("hex"),groups:1,products:2,variants:2,sellable:3};
+  const data=decodeInitialCatalog(gzipSync(encoded).toString("base64"),expected);
+  assert.throws(()=>decodeInitialCatalog(gzipSync(encoded).toString("base64")),/digest/);
+  await db.execute("INSERT INTO product_groups(id,name,updatedAt) VALUES ('existing','Existing','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO products(id,groupId,sku,name,unit,priceVnd,updatedAt) VALUES ('existing','existing','OTHER','Existing','Chai',800,'2026-12-02T00:00:00Z')");
+  const before=await initialCatalogOperation(db,data,{plan});
+  assert.equal(before.sellable,3);assert.equal(before.newProducts,2);
+  assert.equal((await db.execute("SELECT count(*) n FROM products")).rows[0].n,1);
+  const seeded=await initialCatalogOperation(db,data,{plan,write:true});
+  assert.deepEqual(seeded,before);
+  assert.equal((await db.execute("SELECT priceVnd FROM products WHERE sku='OTHER'")).rows[0].priceVnd,800);
+  const prices=(await db.execute("SELECT sku,priceVnd FROM product_variants ORDER BY sku")).rows;
+  assert.deepEqual(prices.map(r=>[r.sku,Number(r.priceVnd)]),[["FIXTURE-B",2100],["FIXTURE-C",3100]]);
+  assert.match((await db.execute("SELECT description FROM product_details WHERE optionName1 IS NOT NULL")).rows[0].description,/SKU FIXTURE-C: 1 thùng: 12 chai/);
+  const repeat=await initialCatalogOperation(db,data,{plan,write:true});
+  assert.equal(repeat.newProducts,0);assert.equal(repeat.newVariants,0);
+  await db.execute("UPDATE product_variants SET priceVnd=9900 WHERE sku='FIXTURE-B'");
+  await assert.rejects(initialCatalogOperation(db,data,{plan,write:true}),/conflicts/);
+  assert.equal(Number((await db.execute("SELECT priceVnd FROM product_variants WHERE sku='FIXTURE-B'")).rows[0].priceVnd),9900);
 }));

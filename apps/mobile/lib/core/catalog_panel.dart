@@ -40,6 +40,25 @@ String priceRange(Map<String, dynamic> product) =>
     ? money(product['minPriceVnd'])
     : '${money(product['minPriceVnd'])} – ${money(product['maxPriceVnd'])}';
 
+// Initial import stores optional carton hints in the existing editable
+// description. These are informational only, never order units or prices.
+final _variantPackLine = RegExp(r'^SKU ([A-Z0-9][A-Z0-9._-]{0,63}): (1 thùng: [1-9][0-9]{0,5} [^\r\n]+)$');
+String catalogPackNote(Map<String, dynamic> product, [Object? sku]) {
+  for (final line in asText(product['description']).split('\n')) {
+    final match = _variantPackLine.firstMatch(line);
+    if (sku != null && match?.group(1) == sku) return match!.group(2)!;
+    if (sku == null && line.startsWith('1 thùng: ')) return line;
+  }
+  return '';
+}
+String catalogDescription(Map<String, dynamic> product) => asText(product['description'])
+  .split('\n').where((line) => !line.startsWith('1 thùng: ') &&
+    !(product['hasVariants'] == true && _variantPackLine.hasMatch(line))).join('\n').trim();
+bool internalCatalogSku(Object? sku) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(asText(sku));
+Widget catalogPackHint(BuildContext context, String note) => Text(note,
+  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+    color: Theme.of(context).colorScheme.onSurfaceVariant));
+
 class CatalogPanel extends StatefulWidget {
   const CatalogPanel({super.key, required this.admin, required this.api, required this.token,
     required this.sessionError, this.onAdd, this.quick = false, this.initialGroupId});
@@ -149,7 +168,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             Text(priceRange(detail), style: Theme.of(ctx).textTheme.titleLarge),
             Text('Đơn vị: ${asText(detail['unit'])}'),
             const SizedBox(height: 12),
-            if (asText(detail['description']).isNotEmpty) Text(asText(detail['description'])),
+            if (catalogPackNote(detail).isNotEmpty) catalogPackHint(ctx, catalogPackNote(detail)),
+            if (catalogDescription(detail).isNotEmpty) Text(catalogDescription(detail)),
             if (detail['hasVariants'] == true) ...[
               const Divider(),
               Text([detail['optionName1'], detail['optionName2']].whereType<String>().join(' / ')),
@@ -158,7 +178,11 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
                 leading: CatalogImage(imageKey: variant['imageKey'] ?? detail['imageKey'], size: 48),
                 title: Text([asText(variant['value1']), asText(variant['value2'])]
                   .where((v) => v.isNotEmpty).join(' · ')),
-                subtitle: Text(asText(variant['sku'])),
+                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(asText(variant['sku'])),
+                  if (catalogPackNote(detail, variant['sku']).isNotEmpty)
+                    catalogPackHint(ctx, catalogPackNote(detail, variant['sku'])),
+                ]),
                 trailing: Text(money(variant['priceVnd'])),
               ),
             ] else Text('Mã sản phẩm: ${asText(detail['sku'])}'),
@@ -273,7 +297,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           leading: CatalogImage(imageKey: p['imageKey'], size: 56),
           title: Text(asText(p['name'])),
           subtitle: Text('${priceRange(p)} / ${asText(p['unit'])}\n'
-            '${asText(p['sku'])} · ${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
+            '${internalCatalogSku(p['sku']) && p['hasVariants'] == true ? '' : '${asText(p['sku'])} · '}${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
             '${p['active'] == false ? ' · Ngừng bán' : ''}'),
           trailing: widget.quick ? IconButton(tooltip: 'Thêm nhanh', onPressed: _busy ? null : () => _quickAdd(p),
             icon: const Icon(Icons.add_shopping_cart)) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
@@ -513,7 +537,8 @@ class _ProductEditorState extends State<_ProductEditor> {
         TextButton.icon(onPressed: _locked ? null : _createGroup, icon: const Icon(Icons.create_new_folder_outlined),
           label: const Text('Tạo danh mục mới')),
         const SizedBox(height: 8),
-        _input(_sku, 'Mã sản phẩm', 64, fixed: widget.product != null),
+        _input(_sku, internalCatalogSku(widget.product?['sku']) ? 'Mã nhóm nội bộ' : 'Mã sản phẩm',
+          64, fixed: widget.product != null),
         _input(_name, 'Tên sản phẩm', 160),
         CompactPair(first:_input(_unit, 'Đơn vị tính', 40),
           second:_input(_price, 'Giá mặc định (đ)', 13, numeric: true)),
@@ -595,9 +620,10 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       }
     }
   }
-  Widget quantity(String? id, String label, Object? price) => Column(
+  Widget quantity(String? id, String label, Object? price, {String packNote = ''}) => Column(
     crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label, style: Theme.of(context).textTheme.titleSmall),
+      if (packNote.isNotEmpty) catalogPackHint(context, packNote),
       Row(children: [
         Expanded(child: Text(money(price))),
         IconButton(tooltip: 'Giảm số lượng', onPressed: busy || (quantities[id] ?? 0) == 0 ? null : () => change(id,-1),
@@ -622,7 +648,8 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
           Center(child: CatalogImage(imageKey: p['imageKey'], size: 180)),
           Text(priceRange(p), style: Theme.of(context).textTheme.titleLarge),
           Text('Đơn vị: ${asText(p['unit'])}'),
-          if (asText(p['description']).isNotEmpty) Text(asText(p['description'])),
+          if (catalogPackNote(p).isNotEmpty) catalogPackHint(context, catalogPackNote(p)),
+          if (catalogDescription(p).isNotEmpty) Text(catalogDescription(p)),
           const Divider(),
           if (variants) ...[
             Text([p['optionName1'],p['optionName2']].whereType<String>().join(' / ')),
@@ -631,7 +658,8 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
                 CatalogImage(imageKey: v['imageKey'] ?? p['imageKey'], size: 48),
                 const SizedBox(width: 8),
                 Expanded(child: quantity(itemId(v), [v['value1'],v['value2'],v['sku']]
-                  .map(asText).where((s) => s.isNotEmpty).join(' · '),v['priceVnd'])),
+                  .map(asText).where((s) => s.isNotEmpty).join(' · '),v['priceVnd'],
+                  packNote: catalogPackNote(p, v['sku']))),
               ]),
               const Divider(),
             ],
