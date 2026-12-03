@@ -6,11 +6,12 @@ import 'ui_feedback.dart';
 /// explicit user action and a fresh online cart revision.
 class OfflineDraftPanel extends StatefulWidget {
   const OfflineDraftPanel({super.key,required this.manager,required this.token,
-    required this.sessionError,required this.apply});
+    required this.sessionError,required this.readOnlineCart,required this.apply});
   final SessionManager manager;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
-  final Future<void> Function(List<Map<String,Object?>> items) apply;
+  final Future<Map<String,dynamic>> Function() readOnlineCart;
+  final Future<void> Function(Map<String,dynamic> cart,List<Map<String,Object?>> items) apply;
   @override
   State<OfflineDraftPanel> createState()=>_OfflineDraftPanelState();
 }
@@ -39,7 +40,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
     finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> edit(int index,int quantity)async{
-    if(busy||transferred!=null||index>=draft.items.length)return;
+    if(busy||transferred!=null||draft.claimed||index>=draft.items.length)return;
     final next=draft.items.map((x)=>Map<String,dynamic>.of(x)).toList();
     if(quantity==0){next.removeAt(index);}else{next[index]['quantity']=quantity;}
     setState((){busy=true;error=null;});
@@ -51,7 +52,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
     finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> transfer()async{
-    if(busy||transferred!=null||draft.items.isEmpty)return;
+    if(busy||transferred!=null||draft.claimed||store.memoryOnly||draft.items.isEmpty)return;
     final selected=draft;
     final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Thay giỏ hàng online?'),
@@ -62,16 +63,25 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
     setState((){busy=true;error=null;});
     try{
       await widget.manager.credential(widget.token);
-      final latest=await store.readDraft();
-      if(latest.version!=selected.version)throw const AuthFailure('data_changed');
-      await widget.apply([for(final x in selected.items){
+      // Read the current server cart BEFORE claiming. A failed/offline GET
+      // leaves the draft editable. The subsequent PUT uses exactly this
+      // revision; server CAS rejects intervening online cart changes.
+      final online=await widget.readOnlineCart();
+      final claimed=await store.claimDraft(selected);
+      if(!mounted)return;
+      setState(()=>draft=claimed);
+      await widget.apply(online,[for(final x in claimed.items){
         'productId':x['productId'],'variantId':x['variantId'],'quantity':x['quantity']}]);
       if(!mounted)return;
-      setState(()=>transferred=selected);
+      setState(()=>transferred=claimed);
       await finishCleanup();
     }catch(e){
       fail(e);
-      if(mounted&&offlineUnavailable(e))setState(()=>error='Chưa xác nhận được giỏ online. Nháp vẫn giữ nguyên. Kiểm tra giỏ trước khi thử lại.');
+      if(mounted&&draft.claimed){
+        setState(()=>error='Chưa xác nhận được kết quả chuyển giỏ. Nháp đã khóa, không gửi lại. Kiểm tra giỏ online trước khi xóa nháp.');
+      }else if(mounted&&offlineUnavailable(e)){
+        setState(()=>error='Chưa kết nối được giỏ online. Nháp vẫn giữ nguyên.');
+      }
     }finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> finishCleanup()async{
@@ -98,6 +108,24 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
     }finally{if(mounted)setState(()=>busy=false);}
   }
 
+  Future<void> discardClaimed()async{
+    final selected=draft;
+    if(busy||!selected.claimed||store.memoryOnly)return;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Xóa nháp đã khóa?'),
+      content:const Text('Chỉ xóa bản nháp trên thiết bị. Thao tác này không hủy yêu cầu online có thể đang xử lý. Hãy kiểm tra giỏ online trước.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Hủy')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xóa nháp'))]));
+    if(!mounted||confirmed!=true||busy)return;
+    setState((){busy=true;error=null;});
+    try{
+      await widget.manager.credential(widget.token);
+      if(!await store.clearTransferredDraft(selected))throw const AuthFailure('storage');
+      if(mounted)setState(()=>draft=DraftSnapshot.empty);
+    }catch(e){fail(e);}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+
   @override
   Widget build(BuildContext context)=>PopScope(canPop:!busy,child:Scaffold(
     appBar:AppBar(title:const Text('Giỏ nháp offline')),
@@ -108,6 +136,13 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
       if(transferred==null)TextButton.icon(onPressed:busy?null:load,icon:const Icon(Icons.refresh),label:const Text('Tải lại nháp')),
+      if(store.memoryOnly&&draft.items.isNotEmpty)
+        const Text('Nháp RAM không thể khóa giữa các tab. Khi có mạng, hãy thêm sản phẩm trực tiếp vào giỏ online.'),
+      if(draft.claimed&&transferred==null)...[
+        const Text('Nháp đang khóa chuyển giỏ hoặc chưa rõ kết quả. Không gửi lại; kiểm tra giỏ online trước khi xóa.'),
+        OutlinedButton(onPressed:busy||store.memoryOnly?null:discardClaimed,child:const Text('Xóa nháp đã khóa')),
+        FilledButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Về giỏ online')),
+      ],
       if(transferred!=null)...[
         OutlinedButton(onPressed:busy||store.memoryOnly?null:finishCleanup,child:const Text('Thử xóa nháp đã chuyển')),
         FilledButton(onPressed:busy?null:()=>Navigator.pop(context),child:const Text('Về giỏ online')),
@@ -118,12 +153,12 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
           Text(draft.items[i]['name'] as String,style:Theme.of(context).textTheme.titleMedium),
           if((draft.items[i]['variantName'] as String).isNotEmpty)Text(draft.items[i]['variantName'] as String),
           Row(children:[
-            IconButton(tooltip:'Giảm nháp',onPressed:busy||transferred!=null||(draft.items[i]['quantity'] as int)<=1?null:()=>edit(i,(draft.items[i]['quantity'] as int)-1),icon:const Icon(Icons.remove_circle_outline)),
+            IconButton(tooltip:'Giảm nháp',onPressed:busy||transferred!=null||draft.claimed||(draft.items[i]['quantity'] as int)<=1?null:()=>edit(i,(draft.items[i]['quantity'] as int)-1),icon:const Icon(Icons.remove_circle_outline)),
             Text('${draft.items[i]['quantity']}'),
-            IconButton(tooltip:'Tăng nháp',onPressed:busy||transferred!=null||(draft.items[i]['quantity'] as int)>=999?null:()=>edit(i,(draft.items[i]['quantity'] as int)+1),icon:const Icon(Icons.add_circle_outline)),
-            const Spacer(),IconButton(tooltip:'Xóa nháp',onPressed:busy||transferred!=null?null:()=>edit(i,0),icon:const Icon(Icons.delete_outline)),
+            IconButton(tooltip:'Tăng nháp',onPressed:busy||transferred!=null||draft.claimed||(draft.items[i]['quantity'] as int)>=999?null:()=>edit(i,(draft.items[i]['quantity'] as int)+1),icon:const Icon(Icons.add_circle_outline)),
+            const Spacer(),IconButton(tooltip:'Xóa nháp',onPressed:busy||transferred!=null||draft.claimed?null:()=>edit(i,0),icon:const Icon(Icons.delete_outline)),
           ]),
         ]))),
-      if(transferred==null&&draft.items.isNotEmpty)FilledButton(onPressed:busy?null:transfer,child:const Text('Chuyển nháp vào giỏ online')),
+      if(transferred==null&&!draft.claimed&&draft.items.isNotEmpty)FilledButton(onPressed:busy||store.memoryOnly?null:transfer,child:const Text('Chuyển nháp vào giỏ online')),
     ])));
 }

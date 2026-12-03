@@ -208,7 +208,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await offline("read",handle,"draft")).state,"blocked");
     assert.equal((await offline("draftAdd",handle,"draft",[line])).state,"blocked");
     const restored=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
-    assert.deepEqual(restored,{status:200,body:{session:null}});
+    assert.deepEqual(restored,{status:200,body:{session:null,offlineCleanupConfirmed:true}});
     // A new login for the SAME account must survive an old tab's retry.
     const next=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
     const nextHandle=next.body.session;
@@ -228,20 +228,47 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await offline("draftClear",nextHandle,"draft",{version:nextDraft.version})).state,"ok");
     assert.equal((await offline("read",nextHandle,"draft")).value,null);
     assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"ok");
-    // Simulate a failed durable purge, then recover. The cookie may be gone
-    // but the logout result must not claim successful cleanup.
+    // Competing claims for one revision cannot both win, even with two
+    // concurrent IndexedDB transactions. A claimed draft survives reload
+    // without allowing another send or edit.
+    const claimSource=(await offline("read",nextHandle,"draft")).value.data;
+    const claims=await Promise.all([
+      offline("draftClaim",nextHandle,"draft",{version:claimSource.version}),
+      offline("draftClaim",nextHandle,"draft",{version:claimSource.version})
+    ]);
+    assert.deepEqual(claims.map(c=>c.state).sort(),["conflict","ok"]);
+    const claimed=claims.find(c=>c.state==="ok").value;
+    assert.equal(claimed.claimed,true);
+    assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"claimed");
+    assert.equal((await offline("draftReplace",nextHandle,"draft",{version:claimed.version,items:[line]})).state,"claimed");
+    assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
+    // Simulate a failed durable purge. No network logout may occur until
+    // the tombstone commits, so loss of the pending tab marker is safe.
     await evaluate("globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purge'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
     const failedCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
     assert.deepEqual(failedCleanup,{status:503,body:{error:"offline_cleanup_pending"}});
-    assert.deepEqual(await cookies(),[]);
-    assert.equal(revocations,2);
-    assert.deepEqual(revoked,[name+"=renewed.signed",name+"=first.signed"]);
+    assert.equal((await cookies()).length,1);
+    assert.equal(revocations,1);
     await evaluate("globalThis.tandoOfflineRequest=originalOfflineRequest; true");
     assert.equal((await offline("read",nextHandle,"draft")).value.data.items[0].quantity,2);
     const retryCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
-    assert.deepEqual(retryCleanup,{status:200,body:{ok:true,outcome:"absent",revocationConfirmed:false}});
+    assert.deepEqual(retryCleanup,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
     assert.equal((await offline("read",nextHandle,"draft")).state,"blocked");
     assert.equal(revocations,2);
+    assert.deepEqual(revoked,[name+"=renewed.signed",name+"=first.signed"]);
+    // Independently deleted cookie (expiry/legacy rollback) is distinguishable
+    // from confirmed local cleanup. Verify recovery under the cookie lock.
+    const third=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    const thirdHandle=third.body.session;
+    assert.equal((await offline("draftAdd",thirdHandle,"draft",[line])).state,"ok");
+    await cdp.send("Network.deleteCookies",{name,url:origin});
+    await evaluate("globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purgeAbsent'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
+    const absentFailed=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(absentFailed,{status:200,body:{session:null,offlineCleanupConfirmed:false}});
+    await evaluate("globalThis.tandoOfflineRequest=originalOfflineRequest; true");
+    const absentClean=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(absentClean,{status:200,body:{session:null,offlineCleanupConfirmed:true}});
+    assert.equal((await offline("read",thirdHandle,"draft")).state,"blocked");
   }finally{
     cdp?.socket.close();
     if(chrome && chrome.exitCode===null && chrome.signalCode===null){

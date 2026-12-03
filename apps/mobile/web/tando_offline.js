@@ -6,7 +6,7 @@
   const DAY=86400000;
   const limits={catalog:4*1024*1024,groups:128*1024,draft:64*1024};
   const ttl={catalog:DAY,groups:DAY,draft:7*DAY};
-  const empty=()=>({version:null,items:[]});
+  const empty=()=>({version:null,items:[],claimed:false});
   const status=(state,value=null)=>({state,value});
   const text=(v,n)=>typeof v==="string"&&v.length<=n;
   const id=v=>typeof v==="string"&&idPattern.test(v);
@@ -38,7 +38,8 @@
       new Set(v.map(x=>JSON.stringify([x.productId,x.variantId]))).size===v.length;
   }
   const valid=(key,v)=>key==="catalog"?catalog(v):key==="groups"?groups(v):
-    key==="draft"&&exact(v,["version","items"])&&typeof v.version==="string"&&text(v.version,64)&&items(v.items);
+    key==="draft"&&exact(v,["version","items","claimed"])&&typeof v.version==="string"&&text(v.version,64)&&
+    (v.claimed===undefined||typeof v.claimed==="boolean")&&items(v.items);
   const sizeOk=(key,v)=>new TextEncoder().encode(JSON.stringify(v)).length<=limits[key];
   let opening;
   function database(){
@@ -69,7 +70,7 @@
       e.savedAt<=now&&e.expiresAt===e.savedAt+ttl[key]&&e.expiresAt>now&&valid(key,e.value)&&sizeOk(key,e.value);
   }
   async function operate(op,scope,key,payload){
-    if(typeof scope!=="string"||!scopePattern.test(scope))return status("blocked");
+    if(op==="purgeAbsent"?scope!==null:typeof scope!=="string"||!scopePattern.test(scope))return status("blocked");
     let db;
     try{db=await database();}catch{return status("disabled");}
     let tx;
@@ -86,6 +87,13 @@
       tx.onerror=event=>{if(event.target?.error?.name==="QuotaExceededError")abortState="quota";};
       (async()=>{
         const meta=await request(store.get("@scope"));
+        if(op==="purgeAbsent"){
+          // Called only while the same-origin cookie lock is held and the
+          // edge has confirmed no session. Preserve a tombstone for old tabs.
+          await request(store.clear());
+          await request(store.put({key:"@scope",scope:meta?.scope??null,blocked:true}));
+          result=status("ok");return;
+        }
         if(op==="activate"){
           if(meta?.scope===scope){result=status(meta.blocked?"blocked":"ok");return;}
           await request(store.clear());
@@ -122,6 +130,17 @@
           if(old)await request(store.delete("draft"));
           result=status("ok");return;
         }
+        if(op==="draftClaim"){
+          if(!old||draft.claimed===true||!record(payload)||payload.version!==draft.version||draft.items.length===0){
+            result=status("conflict");return;
+          }
+          // Exactly one tab may claim the selected revision. A new revision
+          // remains locked even if the server response or tab is lost.
+          const value={version:crypto.randomUUID(),items:draft.items,claimed:true};
+          await request(store.put(entry(scope,"draft",value)));
+          result=status("ok",value);return;
+        }
+        if(draft.claimed===true){result=status("claimed");return;}
         let next;
         if(op==="draftAdd"&&items(payload)){
           next=draft.items.map(x=>({...x}));
@@ -134,7 +153,7 @@
           next=payload.items;
         }else{result=status("error");return;}
         if(!items(next)){result=status("limit");return;}
-        const value={version:crypto.randomUUID(),items:next};
+        const value={version:crypto.randomUUID(),items:next,claimed:false};
         if(!sizeOk("draft",value)){result=status("limit");return;}
         await request(store.put(entry(scope,"draft",value)));
         result=status("ok",value);

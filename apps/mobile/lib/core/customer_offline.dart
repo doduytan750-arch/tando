@@ -77,9 +77,10 @@ class OfflineSnapshot{
   }
 }
 class DraftSnapshot{
-  const DraftSnapshot(this.version,this.items);
+  const DraftSnapshot(this.version,this.items,{this.claimed=false});
   final String? version;
   final List<OfflineRow> items;
+  final bool claimed;
   static const empty=DraftSnapshot(null,[]);
 }
 List<OfflineRow> _draftItems(Object? raw){
@@ -129,7 +130,7 @@ class CustomerOffline{
   Future<void> _tail=Future<void>.value();
   void close(){_closed=true;_ram.clear();_draft=DraftSnapshot.empty;}
   void _check(){if(_closed)throw const AuthFailure('session_changed');}
-  Future<OfflineRow> _call(String op,String key,[Object? value])async{
+  Future<OfflineRow> _call(String op,String key,[Object? value,bool requireDurable=false])async{
     _check();
     // Once degraded, keep RAM isolated for the rest of this local scope;
     // never replay draft operations or silently switch to another snapshot.
@@ -141,6 +142,7 @@ class CustomerOffline{
         _ram.clear();_draft=DraftSnapshot.empty;
         throw const AuthFailure('session_changed');
       }
+      if(requireDurable)throw const AuthFailure('storage');
       return {'state':'disabled'};
     }
     final reply=await _operation(op,scope,key,value);
@@ -149,7 +151,10 @@ class CustomerOffline{
       _ram.clear();_draft=DraftSnapshot.empty;
       throw const AuthFailure('session_changed');
     }
-    if(reply['state']=='disabled')_memoryOnly=true;
+    if(reply['state']=='disabled'){
+      if(requireDurable)throw const AuthFailure('storage');
+      _memoryOnly=true;
+    }
     return reply;
   }
   OfflineSnapshot? _validRam(String key){
@@ -190,15 +195,15 @@ class CustomerOffline{
     if(value==null)return DraftSnapshot.empty;
     final v=_row(value),version=v['version'];
     if(version is! String)throw const AuthFailure('storage');
-    return DraftSnapshot(version,_draftItems(v['items']));
+    return DraftSnapshot(version,_draftItems(v['items']),claimed:v['claimed']==true);
   }
   DraftSnapshot _ramDraft(){
     final age=DateTime.now().millisecondsSinceEpoch-_draftAt;
     if(age<0||age>=7*86400000)_draft=DraftSnapshot.empty;
     return _draft;
   }
-  Future<DraftSnapshot> readDraft()async{
-    final reply=await _call('read','draft');
+  Future<DraftSnapshot> readDraft({bool requireDurable=false})async{
+    final reply=await _call('read','draft',null,requireDurable);
     if(reply['state']=='disabled')return _ramDraft();
     if(reply['state']!='ok')throw const AuthFailure('storage');
     final value=reply['value'];
@@ -212,7 +217,8 @@ class CustomerOffline{
     if(reply['state']=='quota'){
       // Quota abort is atomic. Recover the last committed draft first; if it
       // cannot be read, fail rather than replay a possibly ambiguous write.
-      await readDraft();
+      final recovered=await readDraft(requireDurable:true);
+      if(recovered.claimed)throw const AuthFailure('draft_claimed');
       _memoryOnly=true;
       reply={'state':'disabled'};
     }
@@ -223,8 +229,10 @@ class CustomerOffline{
         return _draft;
       case 'limit':throw const AuthFailure('cart_limit');
       case 'conflict':throw const AuthFailure('data_changed');
+      case 'claimed':throw const AuthFailure('draft_claimed');
       case 'disabled':
         final previous=_ramDraft();
+        if(previous.claimed)throw const AuthFailure('draft_claimed');
         late List<OfflineRow> next;
         if(op=='draftAdd'){
           next=previous.items.map((x)=>Map<String,dynamic>.of(x)).toList();
@@ -248,6 +256,24 @@ class CustomerOffline{
     _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
     return operation;
   }
+  /// Claim a durable revision before dispatching any online mutation. RAM-only
+  /// drafts remain editable but cannot prove exclusive ownership across tabs.
+  Future<DraftSnapshot> claimDraft(DraftSnapshot expected){
+    final operation=_tail.then((_)async{
+      if(expected.claimed||expected.items.isEmpty)throw const AuthFailure('draft_claimed');
+      final reply=await _call('draftClaim','draft',{'version':expected.version},true);
+      if(reply['state']=='conflict')throw const AuthFailure('data_changed');
+      if(reply['state']!='ok')throw const AuthFailure('storage');
+      final claimed=_decodeDraft(reply['value']);
+      if(!claimed.claimed)throw const AuthFailure('storage');
+      _draft=claimed;
+      _draftAt=DateTime.now().millisecondsSinceEpoch;
+      return claimed;
+    });
+    _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
+    return operation;
+  }
+
   /// Cleanup after an acknowledged online transfer must never pretend that
   /// RAM-only deletion also removed a durable draft. False means explicitly
   /// unconfirmed persistent cleanup; conflicts/errors remain exceptions.

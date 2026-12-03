@@ -68,6 +68,24 @@ void main(){
     expect(store.memoryOnly,isFalse);
   });
 
+  test('quota recovery requires a successful durable read, not a stale RAM view',()async{
+    final calls=<String>[];
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      calls.add(op);
+      return {'state':op=='draftAdd'?'quota':'disabled'};
+    });
+    await expectLater(store.addDraft([Map<String,dynamic>.of(line)]),throwsA(isA<AuthFailure>()));
+    expect(calls,['draftAdd','read']);
+    expect(store.memoryOnly,isFalse);
+  });
+
+  test('RAM-only draft cannot claim a cross-tab transfer',()async{
+    final store=CustomerOffline(handle);
+    final selected=await store.addDraft([Map<String,dynamic>.of(line)]);
+    await expectLater(store.claimDraft(selected),throwsA(isA<AuthFailure>()));
+    expect((await store.readDraft()).items,[line]);
+  });
+
   test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
     var failClear=true;
     final calls=<String>[];

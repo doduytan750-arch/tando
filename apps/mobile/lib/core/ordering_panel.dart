@@ -161,10 +161,11 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
     final manager=_manager;
     if(manager?.offline==null||pending!=null)return;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
-      manager:manager!,token:widget.client.token,sessionError:widget.sessionError,apply:(items)async{
+      manager:manager!,token:widget.client.token,sessionError:widget.sessionError,readOnlineCart:()async{
         // Force an online read; never trust a cached cart revision or price.
         refreshReads(widget.client.api,{ReadDomain.cart});
-        final current=await widget.client.readCart();
+        return widget.client.readCart();
+      },apply:(current,items)async{
         await widget.client.replace(current,items);
       })));
     if(mounted)await refresh();
