@@ -113,14 +113,14 @@ HomeMap _item(Object? value, String kind) {
 /// A normalized, editable document. No seed content or unrecognized keys
 /// reach the write API. Keep server revision separate from local edits.
 class HomeDraft {
-  HomeDraft._(this.blocks, this.heroSlideSeconds, this.banners, this.promotions,
+  HomeDraft._(this.blocks, this.heroSlideSeconds, this.popupSlideSeconds, this.banners, this.promotions,
     this.popups, this.featuredProductIds, this.featuredCategoryIds);
   final List<HomeMap> blocks, banners, promotions, popups;
-  int heroSlideSeconds;
+  int heroSlideSeconds, popupSlideSeconds;
   final List<String> featuredProductIds, featuredCategoryIds;
 
   factory HomeDraft.empty() => HomeDraft._(
-    [for (final kind in homeKinds) {'kind': kind, 'enabled': false}], 5, [], [], [], [], []);
+    [for (final kind in homeKinds) {'kind': kind, 'enabled': false}], 5, 5, [], [], [], [], []);
 
   factory HomeDraft.fromJson(Object? value) {
     final m = _map(value);
@@ -135,6 +135,7 @@ class HomeDraft {
       _list(m[homeLists[kind]], homeLimits[kind]!).map((v) => _item(v, kind)).toList(), (v) => v['id'] as String);
     List<String> ids(String key) => _unique(_list(m[key], 30).map(_id).toList(), (v) => v);
     final result = HomeDraft._(blocks, _integer(m['heroSlideSeconds'], 2, 60),
+      m.containsKey('popupSlideSeconds') ? _integer(m['popupSlideSeconds'], 2, 60) : 5,
       items('hero'), items('promotions'), items('popup'), ids('featuredProductIds'), ids('featuredCategoryIds'));
     final promotions = result.promotions.map((v) => v['id']).toSet();
     for (final item in [...result.banners, ...result.popups]) {
@@ -152,6 +153,7 @@ class HomeDraft {
     return result;
   }
   HomeMap toJson() => {'blocks': blocks, 'heroSlideSeconds': heroSlideSeconds,
+    'popupSlideSeconds': popupSlideSeconds,
     'banners': banners, 'promotions': promotions, 'popups': popups,
     'featuredProductIds': featuredProductIds, 'featuredCategoryIds': featuredCategoryIds};
   HomeDraft copy() => HomeDraft.fromJson(toJson());
@@ -257,14 +259,14 @@ class HomeAdminClient {
 /// Server projection contains only published, currently eligible content.
 class CustomerHomeSnapshot {
   CustomerHomeSnapshot._(this.serverTime, this.nextChangeAt, this.refreshAfter, this.blocks,
-    this.slideSeconds, this.banners, this.promotions, this.products, this.categories, this.popup);
+    this.slideSeconds, this.popupSlideSeconds, this.banners, this.promotions, this.products, this.categories, this.popups);
   final DateTime serverTime;
   final DateTime? nextChangeAt;
   final Duration refreshAfter;
   final List<String> blocks;
-  final int slideSeconds;
-  final List<HomeMap> banners, promotions, products, categories;
-  final HomeMap? popup;
+  final int slideSeconds, popupSlideSeconds;
+  final List<HomeMap> banners, promotions, products, categories, popups;
+  HomeMap? get popup => popups.isEmpty ? null : popups.first;
 
   factory CustomerHomeSnapshot.fromJson(HomeMap m) {
     final serverTime = DateTime.parse(_utc(m['serverTime']) ?? _invalid('Thiếu giờ máy chủ.'));
@@ -277,6 +279,11 @@ class CustomerHomeSnapshot {
       (v) => v['id'] as String);
     final banners = content('hero'), promotions = content('promotions');
     final popup = m['popup'] == null ? null : _item(m['popup'], 'popup');
+    final popups = m.containsKey('popups') ? content('popup') : <HomeMap>[?popup];
+    if (m.containsKey('popups') &&
+        (popups.isEmpty ? popup != null : popup == null || jsonEncode(popup) != jsonEncode(popups.first))) {
+      return _invalid('Danh sách popup không đồng nhất.');
+    }
     List<HomeMap> catalog(String key, bool product) => _unique(_list(m[key], 30).map((v) {
       final item = _map(v);
       if (item['active'] != true) return _invalid('Mục nổi bật không hợp lệ.');
@@ -292,11 +299,11 @@ class CustomerHomeSnapshot {
     final products = catalog('featuredProducts', true), categories = catalog('featuredCategories', false);
     final counts = {'hero': banners.length, 'promotions': promotions.length,
       'featuredProducts': products.length, 'featuredCategories': categories.length,
-      'popup': popup == null ? 0 : 1};
+      'popup': popups.length};
     for (final kind in homeKinds) {
       if (blocks.contains(kind) != (counts[kind]! > 0)) return _invalid('Danh sách khối không đồng nhất.');
     }
-    for (final item in [...banners, ...promotions, ?popup]) {
+    for (final item in [...banners, ...promotions, ...popups]) {
       if (!activeAt(item, serverTime)) return _invalid('Lịch hiển thị không đồng nhất.');
     }
     final change = _utc(m['nextChangeAt']);
@@ -304,7 +311,9 @@ class CustomerHomeSnapshot {
     if (nextChange != null && !nextChange.isAfter(serverTime)) return _invalid('Lịch làm mới không hợp lệ.');
     return CustomerHomeSnapshot._(serverTime, nextChange,
       Duration(seconds: _integer(m['refreshAfterSeconds'], 1, 300)), blocks,
-      _integer(m['heroSlideSeconds'], 2, 60), banners, promotions, products, categories, popup);
+      _integer(m['heroSlideSeconds'], 2, 60),
+      m.containsKey('popupSlideSeconds') ? _integer(m['popupSlideSeconds'], 2, 60) : 5,
+      banners, promotions, products, categories, popups);
   }
 
   static bool activeAt(HomeMap item, DateTime now) {

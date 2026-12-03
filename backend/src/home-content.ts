@@ -11,6 +11,7 @@ type Popup = Schedule & {id:string,title:string,imageKey:string|null,description
 export type HomeContent = {
   blocks:{kind:HomeKind,enabled:boolean}[];
   heroSlideSeconds:number;
+  popupSlideSeconds:number;
   banners:Banner[];
   promotions:Promotion[];
   popups:Popup[];
@@ -19,7 +20,7 @@ export type HomeContent = {
 };
 
 export function emptyHome():HomeContent {
-  return {blocks:homeKinds.map(kind=>({kind,enabled:false})),heroSlideSeconds:5,
+  return {blocks:homeKinds.map(kind=>({kind,enabled:false})),heroSlideSeconds:5,popupSlideSeconds:5,
     banners:[],promotions:[],popups:[],featuredProductIds:[],featuredCategoryIds:[]};
 }
 const invalid=():never=>{throw new ApiError(400,"invalid_home_content");};
@@ -75,7 +76,7 @@ function action(raw:unknown):Action{
 }
 export function parseHome(raw:unknown):HomeContent{
   const b=record(raw);
-  keys(b,["blocks","heroSlideSeconds","banners","promotions","popups","featuredProductIds","featuredCategoryIds"]);
+  keys(b,["blocks","heroSlideSeconds","popupSlideSeconds","banners","promotions","popups","featuredProductIds","featuredCategoryIds"]);
   const blocks=unique(array(b.blocks,homeKinds.length,value=>{
     const x=record(value);keys(x,["kind","enabled"]);
     if(typeof x.kind!=="string"||!homeKinds.includes(x.kind as HomeKind))return invalid();
@@ -108,6 +109,7 @@ export function parseHome(raw:unknown):HomeContent{
     if(item.action.type==="promotion"&&!promotionIds.has(item.action.targetId))return invalid();
   }
   return {blocks,heroSlideSeconds:homeInteger(b.heroSlideSeconds,2,60),
+    popupSlideSeconds:b.popupSlideSeconds===undefined?5:homeInteger(b.popupSlideSeconds,2,60),
     banners,promotions,popups,featuredProductIds,featuredCategoryIds};
 }
 export function activeAt(item:Schedule,now:number):boolean{

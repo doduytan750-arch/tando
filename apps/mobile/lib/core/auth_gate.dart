@@ -3,6 +3,7 @@ import 'auth_api.dart';
 import 'ui_feedback.dart';
 import 'brand_logo.dart';
 import 'notification_panel.dart';
+import 'glass_surface.dart';
 
 typedef AuthenticatedBuilder = Widget Function(
   AuthAccount account, String token, AuthApi api, VoidCallback logout,
@@ -446,15 +447,21 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _Mode.reset => 'Đặt lại mật khẩu',
     };
     return Scaffold(
-      appBar: AppBar(title: Text(_title), actions: [
+      appBar: AppBar(title: Text(_title), backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent, elevation: 0, scrolledUnderElevation: 0,
+        flexibleSpace: const GlassSurface(radius: 0), actions: [
         if (widget.checkUpdate != null)
           IconButton(tooltip: 'Kiểm tra cập nhật', onPressed: widget.checkUpdate,
               icon: const Icon(Icons.system_update_outlined)),
       ]),
-      body: SafeArea(child: Center(child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+      body: Stack(fit: StackFit.expand, children: [
+        LoginBackdrop(admin: widget.admin),
+        SafeArea(child: Center(child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          child: GlassSurface(opacity: .92, radius: 24, child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             ?widget.updatePanel,
             Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
             const SizedBox(height: 12),
@@ -514,9 +521,10 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                 TextButton(onPressed: _busy ? null : () => _switch(_Mode.forgot), child: const Text('Quên mật khẩu?')),
               ] else TextButton(onPressed: _busy ? null : () => _switch(_Mode.login), child: const Text('Về đăng nhập')),
             ])),
-          ]),
+          ]))),
         ),
       ))),
+      ]),
     );
   }
 }

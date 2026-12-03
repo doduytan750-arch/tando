@@ -22,14 +22,15 @@ HomeMap product() => {'id': 'p1', 'name': 'Mặt hàng thử', 'active': true, '
   'imageKey': null, 'hasVariants': false, 'variants': [], 'description': ''};
 
 class HomeFixture implements AuthApi {
-  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false});
+  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false});
   final Duration Function() elapsed;
-  final bool campaign, cta, promo, personal;
+  final bool campaign, cta, promo, personal, multi;
   bool failDismiss = false;
   Duration firstHomeLatency = Duration.zero;
   Duration refreshLatency = Duration.zero;
   Duration? dismissedUntil;
   int homeReads = 0, dismissAttempts = 0, orderReads = 0;
+  final dismissedIds = <String>[];
   List<Map<String, dynamic>> cartItems = [];
   final paths = <String>[];
 
@@ -42,7 +43,9 @@ class HomeFixture implements AuthApi {
         dismissedUntil != null && elapsed() < dismissedUntil! ? instant(epoch.add(dismissedUntil!)) : null,
       'blocks': [if (showPromo) 'promotions', if (show) 'popup'],
       'heroSlideSeconds': 2, 'banners': [], 'promotions': [if (showPromo) promotion()],
-      'featuredProducts': [], 'featuredCategories': [], 'popup': show ? popup(cta: cta) : null};
+      'featuredProducts': [], 'featuredCategories': [], 'popup': show ? popup(cta: cta) : null,
+      if (multi) 'popupSlideSeconds': 2,
+      if (multi) 'popups': [if (show) popup(cta: cta), if (show) {...popup(), 'id': 'second', 'title': 'Ưu đãi thứ hai'}]};
   }
 
   @override
@@ -59,7 +62,9 @@ class HomeFixture implements AuthApi {
     }
     if (path == '/api/v1/me/home/popup/dismiss') {
       expect(method, 'POST');
-      expect(body, {'campaignId': 'campaign'});
+      final id = body?['campaignId'];
+      expect(multi ? ['campaign', 'second'] : ['campaign'], contains(id));
+      dismissedIds.add(id as String);
       dismissAttempts++;
       if (failDismiss) throw const AuthFailure('unavailable', 503);
       dismissedUntil ??= elapsed() + const Duration(seconds: 60);
@@ -168,6 +173,21 @@ void main() {
     expect(api.cartItems, [{'productId': 'p1', 'variantId': null, 'quantity': 1}]);
     expect(find.byTooltip('Đóng popup'), findsNothing);
     expect(api.paths.any((path) => path.contains('checkout')), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('multiple popups advance inside one overlay and close together', (tester) async {
+    final api = HomeFixture(clock(tester), multi: true);
+    await mount(tester, api);
+    expect(find.text('Ưu đãi thử'), findsOneWidget);
+    expect(find.byTooltip('Đóng popup'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('Ưu đãi thứ hai'), findsOneWidget);
+    expect(api.dismissAttempts, 0);
+    await tap(tester, find.byTooltip('Đóng popup'));
+    expect(api.dismissedIds, ['campaign', 'second']);
+    expect(find.byTooltip('Đóng popup'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

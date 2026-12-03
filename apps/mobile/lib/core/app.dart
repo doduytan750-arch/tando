@@ -15,6 +15,7 @@ import 'catalog_panel.dart';
 import 'ordering_panel.dart';
 import 'update_gate.dart';
 import 'retained_tabs.dart';
+import 'glass_surface.dart';
 
 enum AppChannel { admin, customer }
 
@@ -133,8 +134,16 @@ class _FoundationShellState extends State<_FoundationShell> {
             ('Đơn hàng', Icons.receipt_long_outlined),
             ('Tài khoản', Icons.person_outline),
           ];
-    return Scaffold(
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+      begin: Alignment.topLeft, end: Alignment.bottomRight,
+      colors: [scheme.primaryContainer.withValues(alpha: .60), scheme.surface,
+        scheme.secondaryContainer.withValues(alpha: .45)])), child: Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
+        backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
+        elevation: 0, scrolledUnderElevation: 0,
+        flexibleSpace: const GlassSurface(radius: 0),
         leading: cartOpen ? IconButton(tooltip: 'Quay lại', icon: const Icon(Icons.arrow_back),
           onPressed: () => setState(() => cartOpen = false)) : Padding(
           padding: const EdgeInsets.all(8),
@@ -206,7 +215,9 @@ class _FoundationShellState extends State<_FoundationShell> {
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: GlassSurface(radius: 22, child: NavigationBar(
+        backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
+        elevation: 0, indicatorColor: scheme.primaryContainer.withValues(alpha: .85),
         selectedIndex: selected,
         onDestinationSelected: (index) {
           HapticFeedback.selectionClick();
@@ -217,7 +228,7 @@ class _FoundationShellState extends State<_FoundationShell> {
             NavigationDestination(icon: AnimatedScale(scale: selected == i ? 1.12 : 1,
               duration: const Duration(milliseconds: 160), child: Icon(tabs[i].$2)), label: tabs[i].$1),
         ],
-      ),
-    );
+      )),
+    ));
   }
 }

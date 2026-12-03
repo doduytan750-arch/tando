@@ -6,6 +6,7 @@ import 'package:tando/core/app.dart';
 import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/auth_gate.dart';
+import 'package:tando/core/glass_surface.dart';
 
 class FakeStore implements SessionStore {
   FakeStore([this.token]);
@@ -226,10 +227,20 @@ void main() {
       final api = FakeApi(admin ? 'ADMIN' : 'CUSTOMER');
       await open(tester, channel, api, FakeStore());
       final logo = find.byKey(const ValueKey('tando-brand-logo'));
+      final backdrop = find.byType(LoginBackdrop);
+      expect(backdrop, findsOneWidget);
+      expect(tester.widget<LoginBackdrop>(backdrop).admin, admin);
+      final photo = find.descendant(of: backdrop, matching: find.byType(Image));
+      expect(photo, findsOneWidget);
+      expect((tester.widget<Image>(photo).image as AssetImage).assetName, LoginBackdrop.asset(admin));
+      final imageBytes = await rootBundle.load(LoginBackdrop.asset(admin));
+      expect(imageBytes.lengthInBytes, greaterThan(1000));
       expect(logo, findsOneWidget);
       expect((tester.widget<Image>(logo).image as AssetImage).assetName, expected);
       await login(tester);
+      expect(find.byType(LoginBackdrop), findsNothing);
       expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.ancestor(of: find.byType(NavigationBar), matching: find.byType(GlassSurface)), findsOneWidget);
       expect(logo, findsOneWidget);
       expect((tester.widget<Image>(logo).image as AssetImage).assetName, expected);
     });
