@@ -86,6 +86,29 @@ void main(){
     expect((await store.readDraft()).items,[line]);
   });
 
+  test('a persisted claim locks the revision and cannot be sent again',()async{
+    var claimed=false;
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      if(op=='read'){
+        return {'state':'ok','value':{'savedAt':DateTime.now().millisecondsSinceEpoch,
+          'data':{'version':claimed?'claimed':'pending','items':[line],'claimed':claimed}}};
+      }
+      if(op=='draftClaim'){
+        expect(value,{'version':'pending'});
+        if(claimed)return {'state':'conflict'};
+        claimed=true;
+        return {'state':'ok','value':{'version':'claimed','items':[line],'claimed':true}};
+      }
+      throw StateError('Unexpected operation');
+    });
+    final pending=await store.readDraft();
+    final claimedDraft=await store.claimDraft(pending);
+    expect(claimedDraft.claimed,isTrue);
+    expect(claimedDraft.version,'claimed');
+    await expectLater(store.claimDraft(pending),throwsA(isA<AuthFailure>()));
+    await expectLater(store.claimDraft(claimedDraft),throwsA(isA<AuthFailure>()));
+  });
+
   test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
     var failClear=true;
     final calls=<String>[];

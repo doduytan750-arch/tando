@@ -56,6 +56,17 @@ class _RestoreClearApi implements AuthApi {
   }
 }
 
+class _AbsentCleanupApi implements AuthApi {
+  bool reachable = false, cleanupConfirmed = false;
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    expect(path,'/api/v1/auth/session');
+    if(!reachable)throw const AuthFailure('unavailable');
+    return AuthReply({'session':null,'offlineCleanupConfirmed':cleanupConfirmed});
+  }
+}
+
 class _LogoutApi implements AuthApi {
   bool failLogout = true;
   final paths = <String>[];
@@ -178,6 +189,28 @@ void main() {
       expect(api.paths,['/api/v1/auth/session','/api/v1/auth/session',
         '/api/v1/auth/session','/api/v1/auth/logout']);
     } finally {
+      await store.finishLogout();
+    }
+  });
+
+  testWidgets('explicit device clear requires confirmed orphan cleanup when cookie is absent', (tester) async {
+    final store=defaultSessionStore() as BrowserSessionStore;
+    await store.finishLogout();
+    final api=_AbsentCleanupApi();
+    try{
+      await tester.pumpWidget(TandoApp(channel:AppChannel.customer,authApi:api,sessionStore:store));
+      await tester.pumpAndSettle();
+      api.reachable=true;
+      await tester.tap(find.text('Xóa phiên trên thiết bị'));
+      await tester.pumpAndSettle();
+      expect(store.pendingLogout,browserRestoreHandle);
+      expect(find.byType(TextFormField),findsNothing);
+      api.cleanupConfirmed=true;
+      await tester.tap(find.text('Xóa phiên trên thiết bị'));
+      await tester.pumpAndSettle();
+      expect(store.pendingLogout,isNull);
+      expect(find.byType(TextFormField),findsWidgets);
+    }finally{
       await store.finishLogout();
     }
   });

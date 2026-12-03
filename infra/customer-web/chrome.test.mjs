@@ -242,6 +242,10 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"claimed");
     assert.equal((await offline("draftReplace",nextHandle,"draft",{version:claimed.version,items:[line]})).state,"claimed");
     assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
+    await cdp.send("Page.reload");
+    await until(()=>evaluate("typeof globalThis.tandoOfflineRequest === 'function'"));
+    assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
+    assert.equal((await offline("draftClaim",nextHandle,"draft",{version:claimed.version})).state,"conflict");
     // Simulate a failed durable purge. No network logout may occur until
     // the tombstone commits, so loss of the pending tab marker is safe.
     await evaluate("globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purge'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
