@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
+import 'platform/native_channel.dart';
 
 bool validContactPhone(String phone) => RegExp(r'^0[0-9]{9,10}$').hasMatch(phone);
 
@@ -174,11 +175,16 @@ class _ContactButtonState extends State<ContactButton> {
         actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
         title: const Text('Liên hệ Tân Đô'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(phone),
-          ListTile(leading: const Icon(Icons.phone_outlined), title: const Text('Gọi điện'),
-            onTap: () => Navigator.pop(ctx, 'call')),
-          ListTile(leading: const Icon(Icons.chat_outlined), title: const Text('Nhắn Zalo'),
-            onTap: () => Navigator.pop(ctx, 'zalo')),
+          if (NativeChannel.available) ...[
+            Text(phone),
+            ListTile(leading: const Icon(Icons.phone_outlined), title: const Text('Gọi điện'),
+              onTap: () => Navigator.pop(ctx, 'call')),
+            ListTile(leading: const Icon(Icons.chat_outlined), title: const Text('Nhắn Zalo'),
+              onTap: () => Navigator.pop(ctx, 'zalo')),
+          ] else ...[
+            SelectableText(phone),
+            const Text('Sao chép số để liên hệ. Mở ứng dụng liên hệ trên Web sẽ được bổ sung sau.'),
+          ],
         ]),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Đóng'))],
       ));

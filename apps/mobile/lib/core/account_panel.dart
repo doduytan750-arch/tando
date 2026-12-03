@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'platform/native_channel.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
@@ -216,7 +216,7 @@ class _AccountEditor extends StatefulWidget {
 }
 class _AccountEditorState extends State<_AccountEditor> {
   late final controllers={for(final f in widget.fields) f.$1:TextEditingController(text:asText(widget.data?[f.$1]))};
-  static const _locationChannel=MethodChannel('vn.tando/delivery_location');
+  static const _locationChannel=NativeChannel('vn.tando/delivery_location');
   late double? latitude=(widget.location?['latitude'] as num?)?.toDouble();
   late double? longitude=(widget.location?['longitude'] as num?)?.toDouble();
   bool busy=false,locating=false;
@@ -224,7 +224,7 @@ class _AccountEditorState extends State<_AccountEditor> {
   @override
   void dispose(){for(final controller in controllers.values){controller.dispose();}super.dispose();}
   Future<void> locate() async {
-    if(locked) return;
+    if(locked||!NativeChannel.available) return;
     setState(()=>locating=true);
     try{
       final value=await _locationChannel.invokeMapMethod<String,dynamic>('current');
@@ -280,8 +280,10 @@ class _AccountEditorState extends State<_AccountEditor> {
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       for(final field in inputs())Padding(padding:const EdgeInsets.only(bottom:12),child:field),
       if(widget.gps) ...[
-        OutlinedButton.icon(onPressed:locked?null:locate,icon:const Icon(Icons.my_location),
-          label:Text(locating?'Đang lấy vị trí…':'Lấy vị trí hiện tại')),
+        if(NativeChannel.available)
+          OutlinedButton.icon(onPressed:locked?null:locate,icon:const Icon(Icons.my_location),
+            label:Text(locating?'Đang lấy vị trí…':'Lấy vị trí hiện tại'))
+        else const Text('Định vị trên Web sẽ được bổ sung sau.'),
         const Text('Chỉ lưu vị trí khi bấm Lưu địa chỉ. Không theo dõi nền.'),
         if(latitude!=null&&longitude!=null) Row(children:[
           Expanded(child:Text('Vị trí: ${latitude!.toStringAsFixed(5)}, ${longitude!.toStringAsFixed(5)}')),

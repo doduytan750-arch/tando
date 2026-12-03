@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'platform/native_channel.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
@@ -12,9 +12,10 @@ import 'count_badge.dart';
 /// FCM tokens never enter logs or session storage. Native binding is accepted
 /// only if the encrypted login generation is still the one that requested it.
 class PushDevice {
-  static const _native=MethodChannel('vn.tando/push');
+  static const _native=NativeChannel('vn.tando/push');
   static Object? _owner;
   static void listen(Object owner,VoidCallback changed){
+    if(!NativeChannel.available)return;
     _owner=owner;
     _native.setMethodCallHandler((call)async{
       if(identical(_owner,owner)&&call.method=='changed')changed();
@@ -338,7 +339,9 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Thông báo'),
     content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       Wrap(spacing:8,children:[
-        TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy')),
+        if(NativeChannel.available)
+          TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy'))
+        else const Text('Thông báo đẩy trên Web sẽ được bổ sung sau.'),
         TextButton(onPressed:busy?null:()=>read(null),child:const Text('Đọc tất cả')),
       ]),
       if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
