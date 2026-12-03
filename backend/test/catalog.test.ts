@@ -72,6 +72,16 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.ok(adminProduct);
     assert.equal(adminProduct.searchVariants.length,3);
     assert.equal(adminProduct.sellableMaxPriceVnd,110000);
+    const fallback=await call("/admin/catalog/products/search","admin","POST",{query:prefix,groupId:gid,offset:0,sellableOnly:true});
+    assert.equal(fallback.status,200);
+    const fallbackProduct=(await fallback.json()).products.find((v:{id:string})=>v.id===saved.id);
+    assert.ok(fallbackProduct);
+    assert.equal(fallbackProduct.maxPriceVnd,110000);
+    const badFlag=await call("/admin/catalog/products/search","admin","POST",{query:"",groupId:gid,offset:0,sellableOnly:"true"});
+    assert.equal(badFlag.status,400);
+    const hiddenVariant=await call("/admin/catalog/products/search","admin","POST",{query:prefix+"-C",groupId:gid,offset:0,sellableOnly:true});
+    assert.equal(hiddenVariant.status,200);
+    assert.equal((await hiddenVariant.json()).products.length,0);
     const subsequent=await call("/catalog/search-index","customer","POST",{cursor:saved.id});
     assert.equal(subsequent.status,200);
     assert.ok((await subsequent.json()).products.every((v:{id:string})=>v.id>saved.id));
@@ -85,6 +95,9 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     const disabledPage=await call("/catalog/search-index","customer","POST",{cursor:null});
     assert.equal(disabledPage.status,200);
     assert.ok(!(await disabledPage.json()).products.some((v:{id:string})=>v.id===saved.id));
+    const disabledFallback=await call("/admin/catalog/products/search","admin","POST",{query:"",groupId:gid,offset:0,sellableOnly:true});
+    assert.equal(disabledFallback.status,200);
+    assert.ok(!(await disabledFallback.json()).products.some((v:{id:string})=>v.id===saved.id));
     assert.equal((await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-A",optionName1:null,variants:[]})).status,400);
     const single=await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-S",optionName1:null,variants:[]});
     assert.equal(single.status,201);

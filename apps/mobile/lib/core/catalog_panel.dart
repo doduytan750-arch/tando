@@ -103,6 +103,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   String _appliedQuery = '';
   bool _busy = false, _reading = false, _searchQueued = false;
   Timer? _searchTimer;
+  CatalogSearch? _activeSearch;
   bool get _blocked => _busy || _searchQueued || _query.text.trim() != _appliedQuery;
   String? _error;
   String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
@@ -161,7 +162,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       final groups = more ? _groups : rows((await _call('groups')).data['groups']);
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
-      final search = CatalogSearch(widget.api, _call);
+      final search = more ? _activeSearch! :
+        CatalogSearch(widget.api, _call, token:widget.token);
       final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset),
         'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       final products = rows(reply.data['products']);
@@ -171,11 +173,20 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       _groups = groups;
       _group = group;
       _appliedQuery = query;
+      _activeSearch = search;
       _products = more ? [..._products, ...products] : products;
       final next = reply.data['nextOffset'];
       _next = next is int ? next : null;
       if (more) { _pages++; } else { if (!retain) _pages=1; retainedReadSucceeded(); }
-    } catch (error) { _fail(error); }
+    } catch (error) {
+      if (mounted && error is AuthFailure && error.code == 'data_changed') {
+        _activeSearch = null;
+        _products = [];
+        _next = null;
+        _pages = 1;
+      }
+      _fail(error);
+    }
     finally {
       if (mounted) {
         setState(() { _busy = false; _reading = false; });

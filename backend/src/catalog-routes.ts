@@ -278,17 +278,19 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       send(res,200,{products,nextCursor:products.length<candidates.length
         ?products[products.length-1]!.id:null});
     } else if(path==="products/search") {
-      const body=await json(req);keys(body,["query","groupId","offset"]);
+      const body=await json(req);keys(body,["query","groupId","offset","sellableOnly"]);
+      if(body.sellableOnly!==undefined&&typeof body.sellableOnly!=="boolean") throw new ApiError(400,"invalid_field");
+      const selling=!admin||body.sellableOnly===true;
       const query=field(body,"query",100,0);
       const filter=body.groupId===null?undefined:id(body,"groupId");
       const offset=integer(body.offset,0,100000);
       const search:Prisma.ProductWhereInput=query?{OR:[
         {name:{contains:query}},{sku:{contains:query.toUpperCase()}},
-        {variants:{some:{...(admin?{}:{active:true}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
+        {variants:{some:{...(selling?{active:true}:{}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
       ]}:{};
-      const products=await db.product.findMany({where:{AND:[admin?{}:visible,search,...(filter?[{groupId:filter}]:[])]},
+      const products=await db.product.findMany({where:{AND:[selling?visible:{},search,...(filter?[{groupId:filter}]:[])]},
         select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
-      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,admin)),nextOffset:products.length>30?offset+30:null});
+      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,!selling)),nextOffset:products.length>30?offset+30:null});
     } else if(productId&&method==="GET") {
       const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
       if(!product) throw new ApiError(404,"not_found");

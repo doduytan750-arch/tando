@@ -547,6 +547,7 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
   String? error,groupId;
   bool busy=false,reading=false,queued=false;
   Timer? searchTimer;
+  CatalogSearch? activeSearch;
   bool get blocked=>busy||queued||query.text.trim()!=applied;
   @override
   void initState(){super.initState();load();}
@@ -570,16 +571,23 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
       final term=more?applied:query.text.trim();
       final availableGroups=more?groups:rows((await catalogCall('groups')).data['groups']).where((g)=>g['active']==true).toList();
       final group=availableGroups.any((g)=>itemId(g)==groupId)?groupId:null;
-      final reply=await CatalogSearch(widget.client.api,catalogCall).page(query:term,groupId:group,
-        offset:more?next!:0,sellableOnly:true);
+      final search=more?activeSearch!:CatalogSearch(widget.client.api,catalogCall,
+        token:widget.client.token,activeGroupIds:availableGroups.map(itemId).toSet(),
+        startWithServer:activeSearch?.usingServerFallback??false);
+      final reply=await search.page(query:term,groupId:group,offset:more?next!:0,sellableOnly:true);
       final data=rows(reply.data['products']);
       if(mounted&&term==query.text.trim()){
         setState((){
-          groups=availableGroups;groupId=group;
+          groups=availableGroups;groupId=group;activeSearch=search;
           products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
         });
       }
-    }catch(e){fail(e);}finally{
+    }catch(e){
+      if(mounted&&e is AuthFailure&&e.code=='data_changed'){
+        activeSearch=null;products=[];next=null;
+      }
+      fail(e);
+    }finally{
       if(mounted){
         setState((){busy=false;reading=false;});
         if(queued&&!(searchTimer?.isActive??false))searchTimer=Timer(Duration.zero,runSearch);
@@ -591,7 +599,11 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
     setState((){busy=true;error=null;});
     try{
       final result=row((await catalogCall('products/${itemId(p)}')).data['product']);
-      if(itemId(result)!=itemId(p)||result['active']!=true)throw const AuthFailure('product_unavailable',409);
+      if(itemId(result)!=itemId(p)||result['active']!=true||
+          !groups.any((g)=>itemId(g)==result['groupId'])||
+          (result['hasVariants']==true&&!rows(result['variants']).any((v)=>v['active']==true))){
+        throw const AuthFailure('product_unavailable',409);
+      }
       if(mounted)setState(()=>detail=result);
     }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
   }
@@ -620,6 +632,15 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
           ],
           if(busy||queued)const LinearProgressIndicator(),
           if(error!=null)Text(error!),
+          if(p==null&&error!=null)TextButton(onPressed:busy?null:()=>schedule(immediate:true),child:const Text('Thử lại')),
+          if(p==null&&activeSearch?.usingServerFallback==true)
+            Row(children:[
+              const Expanded(child:Text('Tìm trên máy chủ: dùng đúng tên có dấu hoặc SKU.')),
+              TextButton(onPressed:busy?null:(){
+                activeSearch=null;
+                schedule(immediate:true);
+              },child:const Text('Thử tìm nhanh')),
+            ]),
           Expanded(child:ListView(padding:EdgeInsets.zero,children:[
             if(p==null)...[
               if(!busy&&!queued&&error==null&&products.isEmpty)
@@ -628,7 +649,8 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
                 contentPadding:const EdgeInsets.symmetric(horizontal:4),
                 title:Text(asText(x['name'])),
                 subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                  Text('${x['matchedPriceVnd'] is int ? money(x['matchedPriceVnd']) : priceRange(x)} / ${asText(x['unit'])}',style:catalogPriceStyle(context)),
+                  Text(x['legacyVariantPriceUnknown']==true?'Chọn phân loại để xem giá':
+                    '${x['matchedPriceVnd'] is int ? money(x['matchedPriceVnd']) : priceRange(x)} / ${asText(x['unit'])}',style:catalogPriceStyle(context)),
                   if(quickSkuLabel(x).isNotEmpty)Text(quickSkuLabel(x)),
                   if(x['hasVariants']==true)const Text('Có phân loại'),
                 ]),

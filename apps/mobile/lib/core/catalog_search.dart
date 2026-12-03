@@ -116,10 +116,55 @@ AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
 /// Every page still passes its credential/mutation barrier. No persistent
 /// catalog or price authority is introduced on the client.
 class CatalogSearch {
-  CatalogSearch(this.api, this.call);
+  CatalogSearch(this.api, this.call, {required this.token, this.activeGroupIds,
+      bool startWithServer = false}) : _serverFallback = startWithServer;
   final AuthApi api;
   final CatalogSearchCall call;
+  final String token;
+  // Only the Admin order picker enables this fallback. Group IDs come from
+  // its authenticated active-group list, not from user-entered filters.
+  final Set<String>? activeGroupIds;
   Future<List<SearchProduct>>? _pending;
+  int? _snapshotRevision;
+  bool _serverFallback;
+  bool _oldServer = false;
+  bool get usingServerFallback => _serverFallback;
+  SessionManager? get _manager => api is SessionManager ? api as SessionManager : null;
+
+  Future<void> _checkSession() async {
+    final manager = _manager;
+    if (manager == null) return;
+    await manager.credential(token);
+    if (manager.invalidated) throw const AuthFailure('session_changed');
+  }
+
+  bool _canFallback(AuthFailure e) => !e.invalidSession &&
+    (const {'catalog_search_limit','invalid_response','unavailable','service_unavailable',
+      'not_found','method_not_allowed'}.contains(e.code) ||
+      e.status == 404 || e.status == 405 || e.status == 413 ||
+      (e.status >= 500 && e.status < 600));
+
+  Future<AuthReply> _serverPage(String query, String? groupId, int offset,
+      bool sellableOnly) async {
+    final body = <String,Object?>{'query':query,'groupId':groupId,'offset':offset};
+    if (!sellableOnly) return call('products/search',method:'POST',body:body);
+    // New servers filter sellable products/variants before pagination. On an
+    // older server, retain the original request contract, exclude disabled
+    // groups/products locally and defer variant prices/eligibility to detail.
+    if (!_oldServer) {
+      try {
+        return await call('products/search',method:'POST',body:{...body,'sellableOnly':true});
+      } on AuthFailure catch (e) {
+        if (e.status != 400 || e.code != 'unknown_field') rethrow;
+        _oldServer = true;
+      }
+    }
+    final reply = await call('products/search',method:'POST',body:body);
+    final products = _rows(reply.data['products']).where((p) =>
+      p['active']==true && activeGroupIds!.contains(p['groupId'])).map((p) =>
+        <String,dynamic>{...p, if(p['hasVariants']==true) 'legacyVariantPriceUnknown':true}).toList();
+    return AuthReply({...reply.data,'products':products});
+  }
 
   Future<List<SearchProduct>> _load() async {
     final manager = api is SessionManager ? api as SessionManager : null;
@@ -163,12 +208,42 @@ class CatalogSearch {
 
   Future<AuthReply> page({required String query, String? groupId,
       required int offset, bool sellableOnly = false}) async {
-    if (query.trim().isEmpty && !sellableOnly) {
-      return call('products/search', method:'POST', body:{'query':query,'groupId':groupId,'offset':offset});
+    if ((query.trim().isEmpty && !sellableOnly) || _serverFallback) {
+      return _serverPage(query,groupId,offset,sellableOnly);
     }
-    // One index load for this logical search/retained-page refresh. Subsequent
-    // logical searches hit SessionManager's same exact cursor cache keys.
-    final index = await (_pending ??= _load());
+    await _checkSession();
+    final manager = _manager;
+    final revision = manager?.readRevision(ReadDomain.products);
+    // Pin this logical search's index across all its result pages, even if
+    // individual session cache entries expire. A local mutation invalidates
+    // the whole result window rather than mixing offsets with a new snapshot.
+    if (_pending != null && _snapshotRevision != revision) {
+      throw const AuthFailure('data_changed');
+    }
+    _snapshotRevision = revision;
+    final pending = _pending ??= _load();
+    late final List<SearchProduct> index;
+    try {
+      index = await pending;
+    } catch (error) {
+      if (identical(_pending,pending)) {
+        _pending = null;
+        _snapshotRevision = null;
+      }
+      // Switch modes only at the start of a logical search. Never append
+      // a server offset page to locally ranked results, or mask auth errors.
+      if (error is AuthFailure && sellableOnly && activeGroupIds != null &&
+          offset == 0 && _canFallback(error)) {
+        final reply = await _serverPage(query,groupId,offset,true);
+        _serverFallback = true;
+        return reply;
+      }
+      rethrow;
+    }
+    await _checkSession();
+    if (manager?.readRevision(ReadDomain.products) != revision) {
+      throw const AuthFailure('data_changed');
+    }
     return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly);
   }
 }

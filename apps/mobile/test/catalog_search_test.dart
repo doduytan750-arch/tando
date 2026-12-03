@@ -1,5 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/catalog_search.dart';
+import 'package:tando/core/auth_api.dart';
+
+class SearchFixture implements AuthApi {
+  late Future<AuthReply> Function(String,Map<String,Object?>?) respond;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token}) =>
+    respond(path,body);
+}
 
 Map<String,dynamic> product(String id,String name,String sku,{
   String group='g1',bool active=true,bool groupActive=true,List<Map<String,dynamic>> variants=const []})=> {
@@ -15,6 +23,87 @@ List<String> results(List<Map<String,dynamic>> items,String query,{String? group
     .map((p)=>p['id'] as String).toList();
 
 void main(){
+  test('logical search pins index for more pages and new search fetches a fresh index',()async{
+    final api=SearchFixture();
+    var reads=0;
+    var items=[for(var i=0;i<40;i++)product('p-$i','Siro ${i.toString().padLeft(2,'0')}','CODE-$i')];
+    api.respond=(path,body)async{
+      expect(path,'search-index');reads++;
+      return AuthReply({'products':items,'nextCursor':null});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    final first=await search.page(query:'siro',offset:0);
+    items=[product('new','A Siro','SIRO'),...items];
+    final more=await search.page(query:'siro',offset:30);
+    expect(reads,1);
+    expect((more.data['products'] as List).length,10);
+    expect([...(first.data['products'] as List),...(more.data['products'] as List)]
+      .map((p)=>p['id']).toSet().length,40);
+    final fresh=await CatalogSearch(api,api.call,token:'fixture.signed').page(query:'siro',offset:0);
+    expect(reads,2);
+    expect((fresh.data['products'] as List).first['id'],'new');
+  });
+  test('failed index future is cleared and can be retried',()async{
+    final api=SearchFixture();
+    var reads=0;
+    api.respond=(path,body)async{
+      if(++reads==1)throw const AuthFailure('unavailable');
+      return AuthReply({'products':[product('p','Siro','SIRO')],'nextCursor':null});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    await expectLater(search.page(query:'siro',offset:0),throwsA(isA<AuthFailure>()));
+    expect((await search.page(query:'siro',offset:0)).data['products'],hasLength(1));
+    expect(reads,2);
+  });
+  test('admin falls back on index failure and keeps server offsets until a fresh search',()async{
+    final api=SearchFixture();
+    var indexReads=0;
+    final offsets=<int>[];
+    api.respond=(path,body)async{
+      if(path=='search-index'){
+        indexReads++;
+        throw const AuthFailure('not_found',404);
+      }
+      expect(path,'products/search');
+      expect(body!['sellableOnly'],true);
+      offsets.add(body['offset'] as int);
+      return AuthReply({'products':[product('p-${body['offset']}','Siro','SIRO')],
+        'nextOffset':body['offset']==0?30:null});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
+    await search.page(query:'',offset:0,sellableOnly:true);
+    expect(search.usingServerFallback,isTrue);
+    await search.page(query:'',offset:30,sellableOnly:true);
+    expect(indexReads,1);expect(offsets,[0,30]);
+  });
+  test('old fallback excludes disabled groups and products and defers variant price',()async{
+    final api=SearchFixture();
+    api.respond=(path,body)async{
+      if(path=='search-index')throw const AuthFailure('not_found',404);
+      if(body!.containsKey('sellableOnly'))throw const AuthFailure('unknown_field',400);
+      return AuthReply({'products':[
+        product('p','Siro','SIRO',variants:[variant('V','Đào')]),
+        product('off','Off','OFF',active:false),
+        product('group-off','Off group','OFF-G',group:'g2'),
+      ],'nextOffset':30});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
+    final reply=await search.page(query:'',offset:0,sellableOnly:true);
+    expect(reply.data['products'],hasLength(1));
+    expect((reply.data['products'] as List).single['legacyVariantPriceUnknown'],true);
+    expect(reply.data['nextOffset'],30);
+  });
+  test('authentication errors never trigger legacy fallback',()async{
+    final api=SearchFixture();
+    var reads=0;
+    api.respond=(path,body)async{
+      reads++;expect(path,'search-index');
+      throw const AuthFailure('unauthorized',401);
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
+    await expectLater(search.page(query:'',offset:0,sellableOnly:true),throwsA(isA<AuthFailure>()));
+    expect(reads,1);expect(search.usingServerFallback,isFalse);
+  });
   test('folds Vietnamese uppercase and decomposed accents; token order is independent',(){
     expect(foldCatalogText('  ĐÀO   SỮA / BỘT '),'dao sua / bot');
     expect(foldCatalogText('Da\u0302u'),'dau');
