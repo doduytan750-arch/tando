@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'platform/native_channel.dart';
 
 @immutable
 class UpdateOffer {
@@ -68,7 +69,7 @@ abstract interface class UpdateClient {
 }
 
 class AndroidUpdateClient implements UpdateClient {
-  static const _channel = MethodChannel('vn.tando/app_update');
+  static const _channel = NativeChannel('vn.tando/app_update');
 
   @override
   Future<UpdateOffer?> check() async {
@@ -157,7 +158,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _enabled = widget.enabled ?? (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+    _enabled = !kIsWeb && (widget.enabled ?? defaultTargetPlatform == TargetPlatform.android);
     _client = widget.client ?? AndroidUpdateClient();
     if (_enabled) {
       WidgetsBinding.instance.addObserver(this);

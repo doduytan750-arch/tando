@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'platform/native_channel.dart';
 
-const utilityChannel = MethodChannel('vn.tando/ui');
+const utilityChannel = NativeChannel('vn.tando/ui');
 
 /// Native short toast, including above a modal; transient fallback elsewhere.
 Future<void> tandoToast(BuildContext context, String message, {bool error = false}) async {

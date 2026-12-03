@@ -4,6 +4,7 @@ import 'catalog_panel.dart' show asText, row, rows, money;
 import 'customer_actions.dart';
 import 'ordering_panel.dart' show orderStatus, orderTime;
 import 'ui_feedback.dart';
+import 'platform/native_channel.dart';
 
 /// Export only business-facing snapshot fields. No audit, activation email,
 /// internal IDs, access tokens, or customer history.
@@ -63,7 +64,7 @@ class _ShareDialogState extends State<_ShareDialog>{
     }catch(_){if(mounted)tandoToast(context,'Không sao chép được nội dung.',error:true);}
   }
   Future<void> file(String format)async{
-    if(busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
+    if(!NativeChannel.available||busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
     setState(()=>busy=true);
     try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':widget.text,'format':format});}
     catch(_){
@@ -84,9 +85,9 @@ class _ShareDialogState extends State<_ShareDialog>{
       if(busy)const LinearProgressIndicator(),
       Wrap(spacing:4,runSpacing:4,children:[
         OutlinedButton.icon(onPressed:busy?null:copy,icon:const Icon(Icons.copy),label:const Text('Copy text')),
-        OutlinedButton.icon(onPressed:busy?null:()=>file('png'),icon:const Icon(Icons.image_outlined),label:const Text('Ảnh PNG')),
-        if(widget.admin)OutlinedButton.icon(onPressed:busy?null:()=>file('pdf'),icon:const Icon(Icons.picture_as_pdf_outlined),label:const Text('File PDF')),
-        if(widget.zalo!=null)OutlinedButton.icon(onPressed:busy?null:()=>openContact(context,widget.zalo!,'zalo'),
+        if(NativeChannel.available)OutlinedButton.icon(onPressed:busy?null:()=>file('png'),icon:const Icon(Icons.image_outlined),label:const Text('Ảnh PNG')),
+        if(NativeChannel.available&&widget.admin)OutlinedButton.icon(onPressed:busy?null:()=>file('pdf'),icon:const Icon(Icons.picture_as_pdf_outlined),label:const Text('File PDF')),
+        if(NativeChannel.available&&widget.zalo!=null)OutlinedButton.icon(onPressed:busy?null:()=>openContact(context,widget.zalo!,'zalo'),
           icon:const Icon(Icons.chat_outlined),label:const Text('Mở Zalo khách')),
       ]),
     ]))),

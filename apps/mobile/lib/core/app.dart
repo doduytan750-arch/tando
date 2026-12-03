@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'contact_panel.dart';
@@ -63,7 +64,12 @@ class _TandoAppState extends State<TandoApp> {
         cardTheme: const CardThemeData(elevation:0,margin:EdgeInsets.symmetric(vertical:4)),
         navigationBarTheme: const NavigationBarThemeData(height:68),
       ),
-      home: UpdateGate(
+      // 11A compiles the shared Customer shell, but live browser auth is
+      // deliberately unavailable until the HttpOnly-cookie contract in 11B.
+      // The injected API/store path allows isolated browser widget tests only.
+      home: kIsWeb && (admin || widget.authApi == null || widget.sessionStore == null)
+          ? _WebFoundationNotice(admin: admin)
+          : UpdateGate(
         enabled: widget.updatesEnabled,
         builder: (context, check, panel) => AuthGate(
           admin: admin, api: _api,
@@ -77,6 +83,34 @@ class _TandoAppState extends State<TandoApp> {
       ),
     );
   }
+}
+
+class _WebFoundationNotice extends StatelessWidget {
+  const _WebFoundationNotice({required this.admin});
+  final bool admin;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(child: Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TandoBrandLogo(admin: admin, size: 80),
+          const SizedBox(height: 16),
+          Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order',
+            style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 12),
+          Text(admin
+            ? 'Quản trị chỉ hỗ trợ ứng dụng Android.'
+            : 'Bản Web chưa mở đăng nhập.',
+            textAlign: TextAlign.center),
+          if (!admin) const Text(
+            'Tính năng đặt hàng trên Web sẽ được mở sau khi hoàn tất xác thực bảo mật.',
+            textAlign: TextAlign.center),
+        ]),
+      ),
+    ))),
+  );
 }
 
 class _FoundationShell extends StatefulWidget {
@@ -225,7 +259,7 @@ class _FoundationShellState extends State<_FoundationShell> {
         elevation: 0, indicatorColor: scheme.primaryContainer.withValues(alpha: .85),
         selectedIndex: selected,
         onDestinationSelected: (index) {
-          HapticFeedback.selectionClick();
+          if (!kIsWeb) HapticFeedback.selectionClick();
           setState(() { selected = index; cartOpen = false; });
         },
         destinations: [
