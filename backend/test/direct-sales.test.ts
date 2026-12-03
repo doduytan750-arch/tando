@@ -109,6 +109,16 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal(Number(newOrder.data.order.code.slice(3)),Number(o.code.slice(3))+1);
     assert.deepEqual(newOrder.data.order.customerIdentity,{name:"LOT07A Renamed",storeName:"LOT07A New Shop"});
     assert.equal(await db.notification.count({where:{orderId:newOrder.data.order.id,userId:linked.userId!}}),1);
+    await db.orderCheckout.create({data:{orderId:legacy.id,requestHash:"legacy-fixture",snapshotJson:"{invalid"}});
+    const legacySearch=await call("admin/orders/search","admin",{query:legacy.code,offset:0,status:"CANCELLED"});
+    assert.equal(legacySearch.status,200);
+    assert.equal(legacySearch.data.orders[0]?.id,legacy.id);
+    assert.equal(legacySearch.data.orders[0]?.customerIdentity,null);
+    const allCancelled=await call("admin/orders/search","admin",{query:"",offset:0,status:"CANCELLED"});
+    assert.equal(allCancelled.status,200);
+    assert.equal(allCancelled.data.orders.find((entry:{id:string})=>entry.id===legacy.id)?.customerIdentity,null);
+    const healthySearch=await call("admin/orders/search","admin",{query:"LOT07A Original Shop",offset:0,status:null});
+    assert.equal(healthySearch.status,200);assert.equal(healthySearch.data.orders[0]?.id,o.id);
     const second=await call("admin/customers/create","admin",{...create,operationId:randomUUID()});
     assert.equal(second.status,200);
     assert.equal((await call("admin/customers/"+second.data.customer.id+"/activation","admin",{operationId:randomUUID(),email:"invited@lot07a.example.invalid"})).status,409);

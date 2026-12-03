@@ -9,6 +9,15 @@ import { notifyOrderChange } from "./notification-routes";
 import { zaloNumbers } from "./customer-contacts";
 import { nextOrderCode, withOrderCode } from "./order-code";
 
+// List/search must remain usable even if an old imported snapshot is corrupt.
+// Detail/edit still use the strict parser: never silently replace historical data.
+function listIdentity(checkout:{snapshotJson:string}|null){
+  try{
+    const value=snapshot({checkout})?.customerIdentity;
+    return value&&typeof value.name==="string"&&(value.storeName===null||typeof value.storeName==="string")?value:null;
+  }catch{return null;}
+}
+
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
 type Full=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
@@ -225,8 +234,8 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
           instr(lower(o."phone"),lower(${query}))>0 OR
           instr(lower(c."name"),lower(${query}))>0 OR
           instr(lower(coalesce(c."storeName",'')),lower(${query}))>0 OR
-          instr(lower(coalesce(json_extract(s."snapshotJson",'$.customerIdentity.name'),'')),lower(${query}))>0 OR
-          instr(lower(coalesce(json_extract(s."snapshotJson",'$.customerIdentity.storeName'),'')),lower(${query}))>0
+          instr(lower(coalesce(CASE WHEN json_valid(s."snapshotJson") THEN json_extract(s."snapshotJson",'$.customerIdentity.name') ELSE NULL END,'')),lower(${query}))>0 OR
+          instr(lower(coalesce(CASE WHEN json_valid(s."snapshotJson") THEN json_extract(s."snapshotJson",'$.customerIdentity.storeName') ELSE NULL END,'')),lower(${query}))>0
         )
         ORDER BY o."createdAt" DESC,o."id" DESC LIMIT 21 OFFSET ${offset}
       `:null;
@@ -237,7 +246,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
         db.order.count({where:{status:"NEW"}})]);
       const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
       send(res,200,{newCount,orders:page.map(({customerId,checkout,...o})=>({...o,totalVnd:Number(o.totalVnd),
-        customerIdentity:snapshot({checkout})?.customerIdentity??null,customer:{...o.customer,zalo:phones.get(customerId)??null}})),
+        customerIdentity:listIdentity(checkout),customer:{...o.customer,zalo:phones.get(customerId)??null}})),
         nextOffset:(matches?.length??orders.length)>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];

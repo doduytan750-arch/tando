@@ -24,9 +24,15 @@ export async function nextOrderCode(tx: Prisma.TransactionClient): Promise<strin
 
 function retryable(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const e = error as {code?: unknown; meta?: {target?: unknown; modelName?: unknown; code?: unknown}};
+  const e = error as {code?: unknown; meta?: {target?: unknown; modelName?: unknown; code?: unknown;
+    driverAdapterError?: {cause?: {originalCode?: unknown; code?: unknown}}}};
   if (e.code === "P2034") return true; // Explicit transaction write conflict.
-  if (e.code === "P2010" && ["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "5", "517"].includes(String(e.meta?.code))) return true;
+  const busyCodes = new Set(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT", "5", "261", "517", "773"]);
+  const cause = e.meta?.driverAdapterError?.cause;
+  // PrismaLibSQL can surface busy as P2010 (raw) or P1008 (ORM).
+  // A generic socket timeout without an explicit SQLite busy code is not a retry signal.
+  if ((e.code === "P2010" || e.code === "P1008") &&
+      [e.meta?.code, cause?.originalCode, cause?.code].some(code => busyCodes.has(String(code)))) return true;
   if (e.code !== "P2002" || (e.meta?.modelName !== undefined && e.meta.modelName !== "Order")) return false;
   const target = e.meta?.target;
   return (Array.isArray(target) && target.length === 1 && target[0] === "code") ||

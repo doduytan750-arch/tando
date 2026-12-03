@@ -12,7 +12,10 @@ test("numeric codes are compact, grow without reset and reject overflow",()=>{
 });
 
 test("only explicit code collisions or write conflicts retry allocation",async()=>{
-  for(const failure of [conflict,{code:"P2034"},{code:"P2010",meta:{code:"SQLITE_BUSY"}}]){
+  for(const failure of [conflict,{code:"P2034"},{code:"P2010",meta:{code:"SQLITE_BUSY"}},
+    {code:"P2010",meta:{driverAdapterError:{cause:{kind:"SocketTimeout",originalCode:"SQLITE_BUSY"}}}},
+    {code:"P1008",meta:{driverAdapterError:{cause:{kind:"SocketTimeout",originalCode:"SQLITE_BUSY_SNAPSHOT"}}}},
+    {code:"P2010",meta:{driverAdapterError:{cause:{code:517}}}}]){
     let attempts=0,replays=0;
     const result=await withOrderCode(async()=>{
       attempts++;
@@ -29,6 +32,12 @@ test("only explicit code collisions or write conflicts retry allocation",async()
   attempts=0;
   await assert.rejects(withOrderCode(async()=>{attempts++;throw other;},async()=>null),e=>e===other);
   assert.equal(attempts,1);
+  for(const failure of [{code:"P1008"},{code:"P1008",meta:{driverAdapterError:{cause:{kind:"SocketTimeout",originalCode:"ETIMEDOUT"}}}},
+    {code:"P2010",meta:{driverAdapterError:{cause:{originalCode:"SQLITE_ERROR"}}}}]){
+    let calls=0,checks=0;
+    await assert.rejects(withOrderCode(async()=>{calls++;throw failure;},async()=>{checks++;return null;}),e=>e===failure);
+    assert.equal(calls,1);assert.equal(checks,1);
+  }
 });
 
 test("a committed replay wins before any retry, including on a code conflict",async()=>{
