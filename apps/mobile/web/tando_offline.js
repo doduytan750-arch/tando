@@ -8,6 +8,25 @@
   // the cookie lock; IDB remains the authority for durable records.
   const fenceKey="tando.offline.generation.v1";
   const generation=scope=>scope.slice(-36);
+  const generationPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  // A live document must not depend solely on a successful storage write to
+  // learn of logout. Broadcast the exact noncredential generation, including
+  // when localStorage and IndexedDB both reject the logout writes.
+  const revoked=new Set();
+  let fenceChannel=null;
+  try{
+    fenceChannel=new BroadcastChannel("tando-offline-fence-v1");
+    fenceChannel.onmessage=event=>{
+      if(typeof event.data==="string"&&generationPattern.test(event.data)){
+        revoked.add(event.data);
+      }
+    };
+  }catch{}
+  function revoke(gen){
+    if(!generationPattern.test(gen))return;
+    revoked.add(gen);
+    try{fenceChannel?.postMessage(gen);}catch{}
+  }
   function readFence(){
     try{return localStorage.getItem(fenceKey);}catch{return null;}
   }
@@ -16,19 +35,26 @@
   }
   function fenced(scope){
     const marker=readFence(), gen=generation(scope);
-    return marker==="blocked:*"||marker==="blocked:"+gen||
+    return revoked.has(gen)||marker==="blocked:*"||marker==="blocked:"+gen||
       (marker?.startsWith("active:")&&marker!=="active:"+gen);
   }
   globalThis.tandoOfflineFence=(op,scope)=>{
-    if(op==="absent"&&scope===null){writeFence("blocked:*");return;}
+    if(op==="absent"&&scope===null){
+      const marker=readFence();
+      if(marker?.startsWith("active:"))revoke(marker.slice(7));
+      writeFence("blocked:*");return;
+    }
     if(typeof scope!=="string"||!scopePattern.test(scope))return;
     const gen=generation(scope), marker=readFence();
     if(op==="activate"){
       // A pending logout of this exact generation cannot be reactivated by /me.
-      if(marker!=="blocked:"+gen)writeFence("active:"+gen);
-    }else if(op==="logout"&&(!marker||marker==="active:"+gen||marker==="blocked:"+gen)){
+      if(!revoked.has(gen)&&marker!=="blocked:"+gen)writeFence("active:"+gen);
+    }else if(op==="logout"){
+      revoke(gen);
       // Never fence a replacement generation during a stale logout retry.
-      writeFence("blocked:"+gen);
+      if(!marker||marker==="active:"+gen||marker==="blocked:"+gen){
+        writeFence("blocked:"+gen);
+      }
     }
   };
   const DAY=86400000;
@@ -243,12 +269,17 @@
         finishTransfer(scope,data.version);
         return JSON.stringify(status("ok"));
       }
-      if(bound&&op==="activate"&&readFence()==="blocked:"+generation(scope)){
+      if(bound&&op==="activate"&&(revoked.has(generation(scope))||readFence()==="blocked:"+generation(scope))){
         return JSON.stringify(status("blocked"));
       }
       if(op==="purge")globalThis.tandoOfflineFence("logout",scope);
       if(op==="purgeAbsent")globalThis.tandoOfflineFence("absent",scope);
       if(bound&&!special&&fenced(scope))return JSON.stringify(status("blocked"));
+      // Unsupported browsers can use public catalog RAM/cache, but not
+      // customer drafts without the live cross-document revocation channel.
+      if(bound&&!special&&key==="draft"&&!fenceChannel){
+        return JSON.stringify(status("fence_unavailable"));
+      }
       const result=bound&&key==="draft"&&op==="draftClaim"
         ?await claimTransfer(scope,key,data)
         :bound&&key==="draft"&&op==="draftDiscard"

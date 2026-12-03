@@ -120,6 +120,8 @@ void main(){
   test('release only a definitively rejected transfer, preserving items',()async{
     expect(draftTransferRejected(const AuthFailure('cart_changed',400)),isTrue);
     expect(draftTransferRejected(const AuthFailure('product_unavailable',400)),isTrue);
+    expect(draftTransferRejected(const AuthFailure('cart_limit',400)),isTrue);
+    expect(draftTransferRejected(const AuthFailure('cart_limit',503)),isFalse);
     expect(draftTransferRejected(const AuthFailure('cart_changed',503)),isFalse);
     expect(draftTransferRejected(const AuthFailure('unavailable',503)),isFalse);
     expect(draftTransferRejected(const AuthFailure('invalid_response')),isFalse);

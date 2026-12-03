@@ -293,6 +293,29 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     const absentClean=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
     assert.deepEqual(absentClean,{status:200,body:{session:null,offlineCleanupConfirmed:true}});
     assert.equal((await offline("read",thirdHandle,"draft")).state,"blocked");
+    // Both persistent logout fences can fail. A second already-open document
+    // must receive the volatile generation revocation independently of disk.
+    const fourth=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    const fourthHandle=fourth.body.session;
+    assert.equal((await offline("draftAdd",fourthHandle,"draft",[line])).state,"ok");
+    await evaluate("new Promise((resolve,reject)=>{const frame=document.createElement('iframe');frame.id='second-document';frame.onload=()=>resolve(true);frame.onerror=reject;frame.src='/';document.body.appendChild(frame)})");
+    const secondOffline=async(op,key,value=null)=>evaluate(
+      "document.getElementById('second-document').contentWindow.tandoOfflineRequest("+
+      [op,fourthHandle,key,value===null?null:JSON.stringify(value)].map(JSON.stringify).join(",")+").then(JSON.parse)");
+    assert.equal((await secondOffline("read","draft")).value.data.items[0].quantity,2);
+    await evaluate("globalThis.originalSetItem=Storage.prototype.setItem; Storage.prototype.setItem=function(key,value){if(key==='tando.offline.generation.v1')throw new DOMException('fixture','QuotaExceededError');return originalSetItem.call(this,key,value);}; globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purge'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
+    const bothFailed=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(fourthHandle)}).then(JSON.parse)`);
+    assert.deepEqual(bothFailed,{status:503,body:{error:"offline_cleanup_pending"}});
+    assert.deepEqual(await cookies(),[]);
+    assert.equal(await evaluate("localStorage.getItem('tando.offline.generation.v1')"),"active:"+fourthHandle.slice(-36));
+    // A successful DB read cannot be used after the live logout broadcast.
+    await until(async()=> (await secondOffline("read","draft")).state==="blocked");
+    assert.equal((await secondOffline("draftAdd","draft",[line])).state,"blocked");
+    assert.equal((await offline("read",fourthHandle,"draft")).state,"blocked");
+    await evaluate("Storage.prototype.setItem=originalSetItem; globalThis.tandoOfflineRequest=originalOfflineRequest; true");
+    const fourthCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(fourthHandle)}).then(JSON.parse)`);
+    assert.deepEqual(fourthCleanup,{status:200,body:{ok:true,outcome:"absent",revocationConfirmed:false}});
+    assert.equal(revocations,3);
   }finally{
     cdp?.socket.close();
     if(chrome && chrome.exitCode===null && chrome.signalCode===null){

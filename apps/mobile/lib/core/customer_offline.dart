@@ -120,7 +120,7 @@ typedef OfflineOperation = Future<OfflineRow> Function(String op,String scope,St
 /// These exact HTTP 400 errors are returned by the cart transaction before
 /// commit. Network errors, malformed replies and unknown outcomes never qualify.
 bool draftTransferRejected(Object error)=>error is AuthFailure&&error.status==400&&
-    const {'cart_changed','product_unavailable'}.contains(error.code);
+    const {'cart_changed','product_unavailable','cart_limit'}.contains(error.code);
 
 /// One already online-validated login. Storage is never an auth authority.
 class CustomerOffline{
