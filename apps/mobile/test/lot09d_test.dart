@@ -4,6 +4,7 @@ import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/customer_home_panel.dart';
 import 'package:tando/core/home_content.dart';
 import 'package:tando/core/catalog_panel.dart';
+import 'package:tando/core/featured_category_grid.dart';
 
 const image = '12345678-1234-4123-8123-123456789abc.jpg';
 final epoch = DateTime.utc(2026, 12, 2, 10);
@@ -22,9 +23,17 @@ HomeMap product() => {'id': 'p1', 'name': 'Mặt hàng thử', 'active': true, '
   'imageKey': null, 'hasVariants': false, 'variants': [], 'description': ''};
 
 class HomeFixture implements AuthApi {
-  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false});
+  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false, this.categories = false});
   final Duration Function() elapsed;
-  final bool campaign, cta, promo, personal, multi;
+  final bool campaign, cta, promo, personal, multi, categories;
+  static const categoryFixtures = [
+    {'id': 'g2', 'name': 'Sinh tố / Mứt', 'active': true},
+    {'id': 'g1', 'name': 'Siro', 'active': true},
+    {'id': 'g3', 'name': 'Trà', 'active': true},
+    {'id': 'g4', 'name': 'Ly / Bao bì', 'active': true},
+    {'id': 'g5', 'name': 'Mỳ cay', 'active': true},
+  ];
+  String? searchedGroup;
   bool failDismiss = false;
   Duration firstHomeLatency = Duration.zero;
   Duration refreshLatency = Duration.zero;
@@ -41,9 +50,10 @@ class HomeFixture implements AuthApi {
     return {'revision': 1, 'serverTime': instant(now), 'refreshAfterSeconds': 15,
       'nextChangeAt': showPromo ? instant(epoch.add(const Duration(seconds: 5))) :
         dismissedUntil != null && elapsed() < dismissedUntil! ? instant(epoch.add(dismissedUntil!)) : null,
-      'blocks': [if (showPromo) 'promotions', if (show) 'popup'],
+      'blocks': [if (showPromo) 'promotions', if (categories) 'featuredCategories', if (show) 'popup'],
       'heroSlideSeconds': 2, 'banners': [], 'promotions': [if (showPromo) promotion()],
-      'featuredProducts': [], 'featuredCategories': [], 'popup': show ? popup(cta: cta) : null,
+      'featuredProducts': [], 'featuredCategories': categories ? categoryFixtures : [],
+      'popup': show ? popup(cta: cta) : null,
       if (multi) 'popupSlideSeconds': 2,
       if (multi) 'popups': [if (show) popup(cta: cta), if (show) {...popup(), 'id': 'second', 'title': 'Ưu đãi thứ hai'}]};
   }
@@ -80,6 +90,11 @@ class HomeFixture implements AuthApi {
       return AuthReply({'products': [if (personal) {'productId': 'p1', 'variantId': 'v1',
         'name': 'Mua lại thử', 'variantName': 'Loại thử', 'unit': 'Chai', 'priceVnd': 12000,
         'available': true}], 'nextOffset': null});
+    }
+    if (path == '/api/v1/catalog/groups') return const AuthReply({'groups': categoryFixtures});
+    if (path == '/api/v1/catalog/products/search') {
+      searchedGroup = body?['groupId'] as String?;
+      return const AuthReply({'products': [], 'nextOffset': null});
     }
     if (path == '/api/v1/catalog/products/p1') return AuthReply({'product': product()});
     if (path == '/api/v1/me/cart' && method == 'GET') return AuthReply({'cart': {'version': null, 'lines': cartItems}});
@@ -197,6 +212,48 @@ void main() {
     expect(find.text('Xem sản phẩm'), findsNothing);
     expect(find.text('Mua nhanh'), findsNothing);
     expect(find.text('Liên hệ hỗ trợ'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('featured categories keep configured order and open the exact category', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = HomeFixture(clock(tester), campaign: false, categories: true);
+    await mount(tester, api);
+    final tiles = [for (final id in ['g2','g1','g3','g4','g5'])
+      find.byKey(ValueKey('featured-category-$id'))];
+    expect(find.byType(FeaturedCategoryGrid), findsOneWidget);
+    final first = tester.getTopLeft(tiles.first);
+    for (var i = 1; i < 4; i++) {
+      expect(tester.getTopLeft(tiles[i]).dy, first.dy);
+      expect(tester.getTopLeft(tiles[i]).dx, greaterThan(tester.getTopLeft(tiles[i-1]).dx));
+      expect(tester.getSize(tiles[i]), tester.getSize(tiles.first));
+    }
+    expect(tester.getTopLeft(tiles.last).dy, greaterThan(first.dy));
+    expect(find.byIcon(Icons.blender_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.local_drink_outlined), findsOneWidget);
+    await tap(tester, tiles.first);
+    expect(find.byType(CatalogPanel), findsOneWidget);
+    expect(api.searchedGroup, 'g2');
+    final dropdown = tester.widget<DropdownButtonFormField<String>>(
+      find.byType(DropdownButtonFormField<String>));
+    expect(dropdown.initialValue, 'g2');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('featured category grid adapts for narrow phones and unknown names', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = HomeFixture(clock(tester), campaign: false, categories: true);
+    await mount(tester, api, narrow: true);
+    final first = find.byKey(const ValueKey('featured-category-g2'));
+    final second = find.byKey(const ValueKey('featured-category-g1'));
+    final third = find.byKey(const ValueKey('featured-category-g3'));
+    expect(tester.getTopLeft(second).dy, tester.getTopLeft(first).dy);
+    expect(tester.getTopLeft(third).dy, greaterThan(tester.getTopLeft(first).dy));
+    expect(FeaturedCategoryGrid.iconFor('Danh mục mới'), Icons.category_outlined);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

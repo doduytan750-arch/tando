@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_images.dart';
 import 'home_content.dart';
+import 'featured_category_grid.dart';
 import 'home_admin_picker.dart';
 import 'home_admin_item.dart';
 import 'popup_carousel.dart';
@@ -420,10 +421,23 @@ class _HomePreview extends StatelessWidget {
       } else {
         final ids = draft.featured(kind);
         if (ids.isEmpty) continue;
-        content = Column(children: [
-          for (final id in ids) ListTile(title: HomeReferenceLabel(catalog: catalog,
-            kind: kind == 'featuredProducts' ? 'product' : 'category', id: id)),
-        ]);
+        if (kind == 'featuredCategories') {
+          content = FutureBuilder<List<HomeChoice>>(future: catalog.groups(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) return const Text('Không tải được danh mục để xem trước.');
+              if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+              final active = {for (final choice in snapshot.data!) if (choice.active) choice.id: choice.title};
+              final categories = <HomeMap>[
+                for (final id in ids) if (active.containsKey(id)) {'id': id, 'name': active[id]!},
+              ];
+              if (categories.isEmpty) return const Text('Không có danh mục đang hoạt động.');
+              return FeaturedCategoryGrid(categories: categories);
+            });
+        } else {
+          content = Column(children: [
+            for (final id in ids) ListTile(title: HomeReferenceLabel(catalog: catalog, kind: 'product', id: id)),
+          ]);
+        }
       }
       children.add(Card(child: Padding(padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/home_content.dart';
 import 'package:tando/core/home_admin_panel.dart';
+import 'package:tando/core/featured_category_grid.dart';
 
 const fixtureImage = '12345678-1234-4123-8123-123456789abc.jpg';
 
@@ -182,6 +183,21 @@ void main() {
     await tapVisible(tester, find.text('Lưu nháp'), delta: -150);
     expect(api.draft.featuredCategoryIds, ['g1']);
     expect(api.methods, contains('GET /api/v1/admin/catalog/groups'));
+  });
+
+  testWidgets('admin preview shares the featured category grid without writes', (tester) async {
+    final api = HomeFixture();
+    api.draft.blocks.firstWhere((block) => block['kind'] == 'featuredCategories')['enabled'] = true;
+    api.draft.featuredCategoryIds.add('g1');
+    await openPanel(tester, api);
+    await tapVisible(tester, find.text('Xem nháp'));
+    expect(find.byType(FeaturedCategoryGrid), findsOneWidget);
+    expect(find.byKey(const ValueKey('featured-category-g1')), findsOneWidget);
+    expect(find.text('Danh mục thử'), findsOneWidget);
+    expect(find.byIcon(Icons.category_outlined), findsOneWidget);
+    expect(api.revision, 0);
+    expect(api.methods.where((m) => m.startsWith('GET /api/v1/admin/catalog/groups')).length, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('banner upload adds only to local draft until save', (tester) async {
