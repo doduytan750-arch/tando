@@ -12,7 +12,7 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
     return failure(503, "browser_unsupported");
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  let timer = setTimeout(() => controller.abort(), 30000);
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
       // Always attempt server logout, even if browser storage is unavailable.
@@ -26,9 +26,13 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         } catch (_) { return false; }
       };
       if(logout){
+        // Separate the bounded lock wait/IDB cleanup from the logout fetch
+        // deadline. A reachable endpoint gets its full network budget.
+        clearTimeout(timer);
         try{globalThis.tandoOfflineFence?.("logout",handle);}catch(_){}
       }
       const purged=logout?await purge("purge",handle):false;
+      if(logout)timer=setTimeout(()=>controller.abort(),30000);
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
       if (match) {
         headers["X-Tando-Account"] = match[1];

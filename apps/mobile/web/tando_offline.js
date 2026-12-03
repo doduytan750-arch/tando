@@ -202,26 +202,70 @@
       });
     });
   }
+  // Hold a browser lock across the claim/online PUT/final cleanup. A separate
+  // tab cannot discard a live transfer's only durable copy. Closing the
+  // owning document releases its Web Lock; the durable claim survives.
+  const transfers=new Map();
+  const transferLock=scope=>"tando-draft-transfer:"+generation(scope);
+  function finishTransfer(scope,version){
+    const held=transfers.get(scope);
+    if(held?.version!==version||!held)return;
+    transfers.delete(scope);
+    held.release();
+  }
+  function claimTransfer(scope,key,payload){
+    if(!navigator.locks)return Promise.resolve(status("error"));
+    return new Promise(resolve=>{
+      navigator.locks.request(transferLock(scope),{ifAvailable:true},async lock=>{
+        if(!lock){resolve(status("conflict"));return;}
+        const result=await operate("draftClaim",scope,key,payload);
+        if(result.state!=="ok"){resolve(result);return;}
+        await new Promise(release=>{
+          transfers.set(scope,{version:result.value.version,release});
+          resolve(result);
+        });
+      }).catch(()=>resolve(status("error")));
+    });
+  }
+  async function discardTransfer(scope,key,payload){
+    if(!navigator.locks)return status("error");
+    return navigator.locks.request(transferLock(scope),{ifAvailable:true},lock=>
+      lock?operate("draftClear",scope,key,payload):status("in_flight"));
+  }
+
   globalThis.tandoOfflineRequest=async(op,scope,key,payload)=>{
     try{
       const bound=typeof scope==="string"&&scopePattern.test(scope);
       const special=["activate","purge","purgeAbsent"].includes(op);
+      const data=payload==null?null:JSON.parse(payload);
+      if(op==="draftFinish"){
+        if(!bound||key!=="draft"||typeof data?.version!=="string")return JSON.stringify(status("error"));
+        finishTransfer(scope,data.version);
+        return JSON.stringify(status("ok"));
+      }
       if(bound&&op==="activate"&&readFence()==="blocked:"+generation(scope)){
         return JSON.stringify(status("blocked"));
       }
       if(op==="purge")globalThis.tandoOfflineFence("logout",scope);
       if(op==="purgeAbsent")globalThis.tandoOfflineFence("absent",scope);
       if(bound&&!special&&fenced(scope))return JSON.stringify(status("blocked"));
-      const result=await operate(op,scope,key,payload==null?null:JSON.parse(payload));
+      const result=bound&&key==="draft"&&op==="draftClaim"
+        ?await claimTransfer(scope,key,data)
+        :bound&&key==="draft"&&op==="draftDiscard"
+          ?await discardTransfer(scope,key,data)
+          :await operate(op,scope,key,data);
       if(bound&&op==="activate"){
         globalThis.tandoOfflineFence(result.state==="blocked"?"logout":"activate",scope);
       }
       if(bound&&!special){
-        if(fenced(scope))return JSON.stringify(status("blocked"));
-        // Never expose temporary draft contents when neither IDB nor the
-        // shared generation marker can confirm the current local scope.
-        if(key==="draft"&&["disabled","error"].includes(result.state)&&
-            readFence()!=="active:"+generation(scope)){
+        if(fenced(scope)){
+          if(op==="draftClaim"&&result.state==="ok")finishTransfer(scope,result.value.version);
+          return JSON.stringify(status("blocked"));
+        }
+        // A readable localStorage marker can be stale if its logout write
+        // failed. Draft data requires a successful IDB scope probe, including
+        // when a quota failure has forced its editable copy into RAM.
+        if(key==="draft"&&result.state==="disabled"){
           return JSON.stringify(status("fence_unavailable"));
         }
       }

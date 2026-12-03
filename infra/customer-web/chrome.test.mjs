@@ -242,6 +242,8 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"claimed");
     assert.equal((await offline("draftReplace",nextHandle,"draft",{version:claimed.version,items:[line]})).state,"claimed");
     assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
+    assert.equal((await offline("draftDiscard",nextHandle,"draft",{version:claimed.version})).state,"in_flight");
+    assert.equal((await offline("read",nextHandle,"draft")).value.data.items[0].quantity,2);
     await cdp.send("Page.reload");
     await until(()=>evaluate("typeof globalThis.tandoOfflineRequest === 'function'"));
     assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
@@ -254,6 +256,13 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.deepEqual(released.value.items,claimed.items);
     assert.notEqual(released.value.version,claimed.version);
     assert.equal((await offline("draftClaim",nextHandle,"draft",{version:claimed.version})).state,"conflict");
+    const claimedAgain=await offline("draftClaim",nextHandle,"draft",{version:released.value.version});
+    assert.equal(claimedAgain.state,"ok");
+    assert.equal((await offline("draftDiscard",nextHandle,"draft",{version:claimedAgain.value.version})).state,"in_flight");
+    assert.equal((await offline("draftFinish",nextHandle,"draft",{version:claimedAgain.value.version})).state,"ok");
+    assert.equal((await offline("draftDiscard",nextHandle,"draft",{version:claimedAgain.value.version})).state,"ok");
+    assert.equal((await offline("read",nextHandle,"draft")).value,null);
+    assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"ok");
     // Failed durable purge must not prevent the server from expiring the cookie.
     // The independent generation fence blocks new local accesses while the
     // pending cleanup is reported and remains retryable.

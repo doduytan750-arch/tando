@@ -147,12 +147,17 @@ class CustomerOffline{
         _ram.clear();_draft=DraftSnapshot.empty;
         throw const AuthFailure('session_changed');
       }
-      if(requireDurable||probe['state']=='fence_unavailable'){
+      if(requireDurable||probe['state']=='fence_unavailable'||
+          (key=='draft'&&probe['state']!='ok')){
         throw const AuthFailure('storage');
       }
       return {'state':'disabled'};
     }
     final reply=await _operation(op,scope,key,value);
+    if(_closed&&op=='draftClaim'&&reply['state']=='ok'){
+      final claimed=_row(reply['value']);
+      await _operation('draftFinish',scope,'draft',{'version':claimed['version']});
+    }
     _check();
     if(reply['state']=='blocked'){
       _ram.clear();_draft=DraftSnapshot.empty;
@@ -160,7 +165,7 @@ class CustomerOffline{
     }
     if(reply['state']=='fence_unavailable')throw const AuthFailure('storage');
     if(reply['state']=='disabled'){
-      if(requireDurable)throw const AuthFailure('storage');
+      if(requireDurable||key=='draft')throw const AuthFailure('storage');
       _memoryOnly=true;
     }
     return reply;
@@ -277,6 +282,29 @@ class CustomerOffline{
       _draft=claimed;
       _draftAt=DateTime.now().millisecondsSinceEpoch;
       return claimed;
+    });
+    _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
+    return operation;
+  }
+
+  /// Release the document's Web Lock even after its auth scope has closed.
+  /// This changes no durable data and never retries the online PUT.
+  Future<void> finishDraftTransfer(DraftSnapshot claimed)async{
+    try{
+      await _operation('draftFinish',scope,'draft',{'version':claimed.version});
+    }catch(_){}
+  }
+
+  /// Discard only after no document holds the transfer lock; CAS still
+  /// prevents deleting a replacement or a released draft.
+  Future<void> discardClaimedDraft(DraftSnapshot expected){
+    final operation=_tail.then((_)async{
+      if(!expected.claimed)throw const AuthFailure('data_changed');
+      final reply=await _call('draftDiscard','draft',{'version':expected.version},true);
+      if(reply['state']=='in_flight')throw const AuthFailure('draft_in_flight');
+      if(reply['state']=='conflict')throw const AuthFailure('data_changed');
+      if(reply['state']!='ok')throw const AuthFailure('storage');
+      _draft=DraftSnapshot.empty;
     });
     _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
     return operation;

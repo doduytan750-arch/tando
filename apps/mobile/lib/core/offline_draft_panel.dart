@@ -61,6 +61,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xác nhận'))]));
     if(!mounted||confirmed!=true||busy)return;
     setState((){busy=true;error=null;});
+    DraftSnapshot? activeClaim;
     try{
       await widget.manager.credential(widget.token);
       // Read the current server cart BEFORE claiming. A failed/offline GET
@@ -68,6 +69,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
       // revision; server CAS rejects intervening online cart changes.
       final online=await widget.readOnlineCart();
       final claimed=await store.claimDraft(selected);
+      activeClaim=claimed;
       if(!mounted)return;
       setState(()=>draft=claimed);
       try{
@@ -99,7 +101,12 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
       }else if(mounted&&offlineUnavailable(e)){
         setState(()=>error='Chưa kết nối được giỏ online. Nháp vẫn giữ nguyên.');
       }
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{
+      if(activeClaim!=null){
+        await store.finishDraftTransfer(activeClaim);
+      }
+      if(mounted)setState(()=>busy=false);
+    }
   }
   Future<void> finishCleanup()async{
     final selected=transferred;
@@ -130,14 +137,14 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
     if(busy||!selected.claimed||store.memoryOnly)return;
     final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Xóa nháp đã khóa?'),
-      content:const Text('Chỉ xóa bản nháp trên thiết bị. Thao tác này không hủy yêu cầu online có thể đang xử lý. Hãy kiểm tra giỏ online trước.'),
+      content:const Text('Chỉ xóa bản nháp trên thiết bị sau khi lượt chuyển đang chạy kết thúc. Hãy kiểm tra giỏ online trước; xóa nháp không hủy yêu cầu đã gửi.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Hủy')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xóa nháp'))]));
     if(!mounted||confirmed!=true||busy)return;
     setState((){busy=true;error=null;});
     try{
       await widget.manager.credential(widget.token);
-      if(!await store.clearTransferredDraft(selected))throw const AuthFailure('storage');
+      await store.discardClaimedDraft(selected);
       if(mounted)setState(()=>draft=DraftSnapshot.empty);
     }catch(e){fail(e);}
     finally{if(mounted)setState(()=>busy=false);}

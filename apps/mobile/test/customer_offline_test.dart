@@ -28,20 +28,15 @@ void main(){
     expect(items,[line]);
     expect(()=>draftLines(detail,[{'productId':'p1','variantId':'wrong','quantity':1}]),throwsA(isA<AuthFailure>()));
   });
-  test('native stub RAM fallback is bounded, revision checked, and fenced on close',()async{
+  test('native stub allows RAM catalog but not drafts without a durable scope probe',()async{
     final store=CustomerOffline(handle);
-    final first=await store.addDraft([Map<String,dynamic>.of(line)]);
-    expect(store.memoryOnly,isTrue);
-    final second=await store.addDraft([Map<String,dynamic>.of(line)]);
-    expect(second.items.single['quantity'],4);
-    await expectLater(store.replaceDraft(first,[]),throwsA(isA<AuthFailure>()));
-    await expectLater(store.addDraft([<String,dynamic>{...line,'quantity':999}]),throwsA(isA<AuthFailure>()));
+    await expectLater(store.addDraft([Map<String,dynamic>.of(line)]),throwsA(isA<AuthFailure>()));
     await store.saveCatalog('catalog',offlineCatalog([product]));
+    expect(store.memoryOnly,isTrue);
     expect((await store.readCatalog('catalog'))!.rows.single['id'],'p1');
-    expect(await store.clearTransferredDraft(second),isFalse);
-    expect((await store.readDraft()).items,isEmpty);
-    store.close();
     await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
+    store.close();
+    await expectLater(store.readCatalog('catalog'),throwsA(isA<AuthFailure>()));
   });
 
   test('a quota failure cannot replace the refreshed RAM catalog with stale IndexedDB',()async{
@@ -79,11 +74,24 @@ void main(){
     expect(store.memoryOnly,isFalse);
   });
 
-  test('RAM-only draft cannot claim a cross-tab transfer',()async{
-    final store=CustomerOffline(handle);
-    final selected=await store.addDraft([Map<String,dynamic>.of(line)]);
-    await expectLater(store.claimDraft(selected),throwsA(isA<AuthFailure>()));
-    expect((await store.readDraft()).items,[line]);
+  test('quota-degraded RAM draft needs a durable probe and cannot transfer',()async{
+    var probeAvailable=true;
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      if(op=='draftAdd')return {'state':'quota'};
+      expect(op,'read');
+      return {'state':probeAvailable?'ok':'disabled','value':null};
+    });
+    final first=await store.addDraft([Map<String,dynamic>.of(line)]);
+    expect(store.memoryOnly,isTrue);
+    final second=await store.addDraft([Map<String,dynamic>.of(line)]);
+    expect(second.items.single['quantity'],4);
+    await expectLater(store.replaceDraft(first,[]),throwsA(isA<AuthFailure>()));
+    await expectLater(store.addDraft([<String,dynamic>{...line,'quantity':999}]),throwsA(isA<AuthFailure>()));
+    await expectLater(store.claimDraft(second),throwsA(isA<AuthFailure>()));
+    expect((await store.readDraft()).items,second.items);
+    probeAvailable=false;
+    await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
+    await expectLater(store.addDraft([Map<String,dynamic>.of(line)]),throwsA(isA<AuthFailure>()));
   });
 
   test('a persisted claim locks the revision and cannot be sent again',()async{
@@ -132,16 +140,25 @@ void main(){
     expect(calls,['draftRelease','draftRelease']);
   });
 
-  test('temporary drafts fail closed when the cross-tab fence cannot be read',()async{
-    var fenceReadable=true;
+  test('discard requires the exact claim and no live transfer lock',()async{
+    final items=[Map<String,dynamic>.of(line)];
+    final claimed=DraftSnapshot('claimed',items,claimed:true);
+    var inFlight=true;
+    final calls=<String>[];
     final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
-      return {'state':fenceReadable?'disabled':'fence_unavailable'};
+      calls.add(op);
+      expect(value,{'version':'claimed'});
+      if(op=='draftFinish'){
+        inFlight=false;
+        return {'state':'ok'};
+      }
+      expect(op,'draftDiscard');
+      return {'state':inFlight?'in_flight':'ok'};
     });
-    final saved=await store.addDraft([Map<String,dynamic>.of(line)]);
-    expect(saved.items,[line]);
-    fenceReadable=false;
-    await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
-    await expectLater(store.addDraft([Map<String,dynamic>.of(line)]),throwsA(isA<AuthFailure>()));
+    await expectLater(store.discardClaimedDraft(claimed),throwsA(isA<AuthFailure>().having((e)=>e.code,'code','draft_in_flight')));
+    await store.finishDraftTransfer(claimed);
+    await store.discardClaimedDraft(claimed);
+    expect(calls,['draftDiscard','draftFinish','draftDiscard']);
   });
 
   test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
