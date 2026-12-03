@@ -197,8 +197,8 @@ class _FoundationShellState extends State<_FoundationShell> {
                   ])
                 : LazyPageStack(index:cartOpen?5:selected,pages:[
                     CustomerHomePanel(key:ObjectKey(widget.api),api:widget.api,token:widget.token,
-                      sessionError:widget.sessionError,openCatalog:()=>setState(()=>selected=1),
-                      openQuick:()=>setState(()=>selected=2),openOrders:openOrders,openOrder:openNotifiedOrder,openCart:openCart),
+                      sessionError:widget.sessionError,openOrders:openOrders,
+                      openOrder:openNotifiedOrder,openCart:openCart),
                     for(final quick in [false,true])
                       CatalogPanel(admin:false,quick:quick,api:widget.api,token:widget.token,
                         sessionError:widget.sessionError,onAdd:(items)async{

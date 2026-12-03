@@ -95,7 +95,7 @@ Future<void> mount(WidgetTester tester, HomeFixture api, {ValueNotifier<bool>? v
     ValueChanged<String>? openOrder, bool narrow = false}) async {
   final panel = CustomerHomePanel(api: api, token: 'fixture.signed',
     monotonicNow: api.elapsed, sessionError: (_) => fail('session'),
-    openCatalog: () {}, openQuick: () {}, openOrders: () {}, openCart: () {},
+    openOrders: () {}, openCart: () {},
     openOrder: openOrder ?? (_) {});
   await tester.pumpWidget(MaterialApp(
     builder: narrow ? (context, child) => MediaQuery(
@@ -191,6 +191,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('home does not duplicate the bottom catalog and quick navigation', (tester) async {
+    final api = HomeFixture(clock(tester), campaign: false);
+    await mount(tester, api);
+    expect(find.text('Xem sản phẩm'), findsNothing);
+    expect(find.text('Mua nhanh'), findsNothing);
+    expect(find.text('Liên hệ hỗ trợ'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('hero automatically advances and stops when hidden', (tester) async {
     final running = ValueNotifier(true);
     addTearDown(running.dispose);
@@ -200,9 +209,15 @@ void main() {
         seconds: 2, running: value, onAction: (_) {})))));
     await tester.pumpAndSettle();
     expect(find.text('Banner một'), findsOneWidget);
+    final title = tester.widget<Text>(find.text('Banner một'));
+    expect(title.style?.fontWeight, FontWeight.w800);
+    expect(title.style?.fontFamily, 'serif');
+    expect(title.style?.color, Theme.of(tester.element(find.text('Banner một'))).colorScheme.primary);
+    expect(find.text('1/2'), findsNothing);
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(find.text('Banner hai'), findsOneWidget);
+    expect(find.text('2/2'), findsNothing);
     running.value = false;
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 5));

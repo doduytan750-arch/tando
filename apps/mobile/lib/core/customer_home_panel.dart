@@ -11,13 +11,12 @@ import 'ui_feedback.dart';
 
 class CustomerHomePanel extends StatefulWidget {
   const CustomerHomePanel({super.key, required this.api, required this.token,
-    required this.sessionError, required this.openCatalog, required this.openQuick,
-    required this.openOrders, required this.openOrder, required this.openCart,
+    required this.sessionError, required this.openOrders, required this.openOrder, required this.openCart,
     this.monotonicNow});
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
-  final VoidCallback openCatalog, openQuick, openOrders, openCart;
+  final VoidCallback openOrders, openCart;
   final ValueChanged<String> openOrder;
   final Duration Function()? monotonicNow;
   @override
@@ -468,7 +467,9 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
                 maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleSmall)),
               Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text(
                 product ? '${priceRange(item)} / ${asText(item['unit'])}' : asText(item['description']),
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: product
+                  ? catalogPriceStyle(context, base: Theme.of(context).textTheme.bodySmall)
+                  : Theme.of(context).textTheme.bodySmall)),
             ])),
           ));
         },
@@ -532,10 +533,6 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
           if (_loading && _snapshot == null) const LinearProgressIndicator(),
           if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_error!)),
           ..._marketing(),
-          Wrap(spacing: 8, runSpacing: 4, children: [
-            FilledButton.icon(onPressed: widget.openCatalog, icon: const Icon(Icons.storefront_outlined), label: const Text('Xem sản phẩm')),
-            OutlinedButton.icon(onPressed: widget.openQuick, icon: const Icon(Icons.flash_on_outlined), label: const Text('Mua nhanh')),
-          ]),
           if (_deliveries.isNotEmpty) _section('Đơn đang giao', [
             for (final order in _deliveries) ListTile(contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.local_shipping_outlined), title: Text(asText(order['code'])),
@@ -654,7 +651,9 @@ class _CustomerHeroCarouselState extends State<CustomerHeroCarousel> {
       })),
     if (asText(widget.banners[_index]['title']).isNotEmpty)
       Padding(padding: const EdgeInsets.only(top: 4), child: Text(asText(widget.banners[_index]['title']),
-        maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center)),
-    if (widget.banners.length > 1) Text('${_index + 1}/${widget.banners.length}', style: Theme.of(context).textTheme.labelSmall),
+        maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+          fontFamily: 'serif', fontWeight: FontWeight.w800, fontStyle: FontStyle.italic,
+          color: Theme.of(context).colorScheme.primary, height: 1.2, letterSpacing: .2))),
   ]));
 }

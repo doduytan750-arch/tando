@@ -40,6 +40,10 @@ String priceRange(Map<String, dynamic> product) =>
     ? money(product['minPriceVnd'])
     : '${money(product['minPriceVnd'])} – ${money(product['maxPriceVnd'])}';
 
+TextStyle catalogPriceStyle(BuildContext context, {TextStyle? base}) =>
+  (base ?? Theme.of(context).textTheme.titleSmall ?? const TextStyle(fontSize: 14)).copyWith(
+    color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w700);
+
 // Initial import stores optional carton hints in the existing editable
 // description. These are informational only, never order units or prices.
 final _variantPackLine = RegExp(r'^SKU ([A-Z0-9][A-Z0-9._-]{0,63}): (1 thùng: [1-9][0-9]{0,5} [^\r\n]+)$');
@@ -165,7 +169,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
         content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
             Center(child: CatalogImage(imageKey: detail['imageKey'], size: 200)),
-            Text(priceRange(detail), style: Theme.of(ctx).textTheme.titleLarge),
+            Text(priceRange(detail), style: catalogPriceStyle(ctx, base: Theme.of(ctx).textTheme.titleLarge)),
             Text('Đơn vị: ${asText(detail['unit'])}'),
             const SizedBox(height: 12),
             if (catalogPackNote(detail).isNotEmpty) catalogPackHint(ctx, catalogPackNote(detail)),
@@ -183,7 +187,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
                   if (catalogPackNote(detail, variant['sku']).isNotEmpty)
                     catalogPackHint(ctx, catalogPackNote(detail, variant['sku'])),
                 ]),
-                trailing: Text(money(variant['priceVnd'])),
+                trailing: Text(money(variant['priceVnd']), style: catalogPriceStyle(ctx)),
               ),
             ] else Text('Mã sản phẩm: ${asText(detail['sku'])}'),
             const SizedBox(height: 12),
@@ -249,6 +253,64 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     }
   }
 
+  // Customer browsing is photo-first. Keep the existing compact list for
+  // quick ordering and Admin, with the same search, paging and retained reads.
+  Widget _photoGrid() => LayoutBuilder(builder: (context, constraints) {
+    const inset = 12.0, gap = 10.0;
+    final width = ((constraints.maxWidth - 2 * inset - gap) / 2).clamp(1.0, double.infinity).toDouble();
+    final theme = Theme.of(context);
+    final nameStyle = (theme.textTheme.titleSmall ?? const TextStyle(fontSize: 14))
+      .copyWith(fontWeight: FontWeight.w600, height: 1.25);
+    final priceStyle = catalogPriceStyle(context).copyWith(height: 1.25);
+    final unitStyle = (theme.textTheme.bodySmall ?? const TextStyle(fontSize: 12))
+      .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.25);
+    // Reserve scaled line heights rather than using a fixed aspect ratio:
+    // long names/prices must not overflow on narrow phones at large text sizes.
+    double linesHeight(TextStyle style, int lines) {
+      final painter = TextPainter(
+        text: TextSpan(text: List.filled(lines, 'Áy').join('\n'), style: style),
+        textDirection: Directionality.of(context), textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.maybeLocaleOf(context))..layout();
+      final height = painter.height;
+      painter.dispose();
+      return height;
+    }
+    final extent = width + linesHeight(nameStyle, 2) + linesHeight(priceStyle, 2)
+      + linesHeight(unitStyle, 1) + 32;
+    return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        if (!_busy && _products.isEmpty) const SliverToBoxAdapter(child: Padding(
+          padding: EdgeInsets.all(24), child: Center(child: Text('Chưa có sản phẩm phù hợp.')))),
+        SliverPadding(padding: const EdgeInsets.all(inset), sliver: SliverGrid(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2,
+            crossAxisSpacing: gap, mainAxisSpacing: gap, mainAxisExtent: extent),
+          delegate: SliverChildBuilderDelegate((context, index) {
+            final p = _products[index];
+            return Card(key: ValueKey('catalog-card-${itemId(p)}'), margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias, elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: theme.colorScheme.outlineVariant)),
+              child: InkWell(onTap: _busy ? null : () => _open(p), child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  AspectRatio(aspectRatio: 1, child: CatalogImage(
+                    key: ValueKey('catalog-preview-${itemId(p)}'), imageKey: p['imageKey'], size: width)),
+                  Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(asText(p['name']), style: nameStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      const Spacer(),
+                      Text(priceRange(p), style: priceStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 2),
+                      Text(asText(p['unit']), style: unitStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ]))),
+                ])));
+          }, childCount: _products.length))),
+        if (_next != null) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.only(bottom: 12),
+          child: TextButton(onPressed: _busy ? null : () => _load(more: true), child: const Text('Xem thêm')))),
+      ],
+    );
+  });
+
   @override
   Widget build(BuildContext context) => Column(children: [
     Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
@@ -288,7 +350,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     ])),
     if (_busy) const LinearProgressIndicator(),
     if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
-    Expanded(child: RefreshIndicator(onRefresh: _refresh, child: ListView(
+    Expanded(child: RefreshIndicator(onRefresh: _refresh,
+      child: !widget.admin && !widget.quick ? _photoGrid() : ListView(
       physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12),
       children: [
         if (!_busy && _products.isEmpty) const Padding(padding: EdgeInsets.all(24),
@@ -625,7 +688,7 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       Text(label, style: Theme.of(context).textTheme.titleSmall),
       if (packNote.isNotEmpty) catalogPackHint(context, packNote),
       Row(children: [
-        Expanded(child: Text(money(price))),
+        Expanded(child: Text(money(price), style: catalogPriceStyle(context))),
         IconButton(tooltip: 'Giảm số lượng', onPressed: busy || (quantities[id] ?? 0) == 0 ? null : () => change(id,-1),
           icon: const Icon(Icons.remove_circle_outline)),
         Text('${quantities[id] ?? 0}'),
@@ -646,7 +709,7 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       content: SizedBox(width: 420, child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Center(child: CatalogImage(imageKey: p['imageKey'], size: 180)),
-          Text(priceRange(p), style: Theme.of(context).textTheme.titleLarge),
+          Text(priceRange(p), style: catalogPriceStyle(context, base: Theme.of(context).textTheme.titleLarge)),
           Text('Đơn vị: ${asText(p['unit'])}'),
           if (catalogPackNote(p).isNotEmpty) catalogPackHint(context, catalogPackNote(p)),
           if (catalogDescription(p).isNotEmpty) Text(catalogDescription(p)),
