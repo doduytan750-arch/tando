@@ -15,7 +15,7 @@ _ReadPolicy? _readPolicy(String path, String method, Map<String, Object?>? body)
   final catalog = p.startsWith('catalog/') || p.startsWith('admin/catalog/');
   if (catalog) {
     if (get && p.endsWith('/groups')) return (ReadDomain.groups, const Duration(minutes: 30));
-    if ((post && p.endsWith('/products/search')) ||
+    if ((post && (p.endsWith('/products/search') || p.endsWith('/search-index'))) ||
         (get && RegExp(r'^(admin/)?catalog/products/[^/]+$').hasMatch(p))) {
       return (ReadDomain.products, const Duration(minutes: 5));
     }

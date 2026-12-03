@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
@@ -8,6 +9,7 @@ import 'customer_actions.dart';
 import 'order_share.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
+import 'catalog_search.dart';
 import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
 export 'admin_client.dart';
@@ -538,31 +540,56 @@ class _OrderProductPicker extends StatefulWidget{
 }
 class _OrderProductPickerState extends State<_OrderProductPicker>{
   final query=TextEditingController();
-  List<Map<String,dynamic>> products=[];
+  List<Map<String,dynamic>> products=[],groups=[];
   Map<String,dynamic>? detail;
   int? next;
   String applied='';
-  String? error;
-  bool busy=false;
+  String? error,groupId;
+  bool busy=false,reading=false,queued=false;
+  Timer? searchTimer;
+  bool get blocked=>busy||queued||query.text.trim()!=applied;
   @override
   void initState(){super.initState();load();}
   @override
-  void dispose(){query.dispose();super.dispose();}
+  void dispose(){searchTimer?.cancel();query.dispose();super.dispose();}
   void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
+  void schedule({bool immediate=false}){
+    searchTimer?.cancel();
+    setState(()=>queued=true);
+    if(immediate){runSearch();}else{searchTimer=Timer(const Duration(milliseconds:200),runSearch);}
+  }
+  void runSearch(){if(mounted&&queued&&!busy)unawaited(load());}
+  void changeGroup(String? id){setState((){groupId=id;next=null;products=[];});schedule(immediate:true);}
+  Future<AuthReply> catalogCall(String path,{String method='GET',Map<String,Object?>? body})=>
+    widget.client.call('catalog/$path',method:method,body:body);
   Future<void> load({bool more=false})async{
-    if(busy||(more&&next==null))return;
-    setState((){busy=true;error=null;detail=null;});
+    if(busy||(more&&(next==null||blocked)))return;
+    if(!more){searchTimer?.cancel();queued=false;}
+    setState((){busy=true;reading=true;error=null;detail=null;});
     try{
-      final search=more?applied:query.text.trim();
-      final reply=await widget.client.call('catalog/products/search',method:'POST',body:{'query':search,'groupId':null,'offset':more?next:0});
-      final data=rows(reply.data['products']).where((x)=>x['active']==true).toList();
-      if(mounted)setState((){products=more?[...products,...data]:data;applied=search;next=reply.data['nextOffset'] as int?;});
-    }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
+      final term=more?applied:query.text.trim();
+      final availableGroups=more?groups:rows((await catalogCall('groups')).data['groups']).where((g)=>g['active']==true).toList();
+      final group=availableGroups.any((g)=>itemId(g)==groupId)?groupId:null;
+      final reply=await CatalogSearch(widget.client.api,catalogCall).page(query:term,groupId:group,
+        offset:more?next!:0,sellableOnly:true);
+      final data=rows(reply.data['products']);
+      if(mounted&&term==query.text.trim())setState((){
+        groups=availableGroups;groupId=group;
+        products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
+      });
+    }catch(e){fail(e);}finally{
+      if(mounted){
+        setState((){busy=false;reading=false;});
+        if(queued&&!(searchTimer?.isActive??false))searchTimer=Timer(Duration.zero,runSearch);
+      }
+    }
   }
   Future<void> open(Map<String,dynamic> p)async{
+    if(blocked)return;
     setState((){busy=true;error=null;});
     try{
-      final result=row((await widget.client.call('catalog/products/${itemId(p)}')).data['product']);
+      final result=row((await catalogCall('products/${itemId(p)}')).data['product']);
+      if(itemId(result)!=itemId(p)||result['active']!=true)throw const AuthFailure('product_unavailable',409);
       if(mounted)setState(()=>detail=result);
     }catch(e){fail(e);}finally{if(mounted)setState(()=>busy=false);}
   }
@@ -576,24 +603,43 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
     final p=detail;
     final variants=p==null? <Map<String,dynamic>>[]:rows(p['variants']??[]);
     return AlertDialog(
-    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-    titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-    actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:Text(p==null?'Chọn sản phẩm':asText(p['name'])),
-      content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        if(p==null)...[
-          TextField(controller:query,enabled:!busy,maxLength:100,onSubmitted:(_)=>load(),decoration:InputDecoration(labelText:'Tìm tên/SKU',counterText:'',
-            suffixIcon:IconButton(onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
-          for(final x in products)ListTile(title:Text(asText(x['name'])),subtitle:Text(asText(x['sku'])),onTap:busy?null:()=>open(x)),
-          if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
-        ]else if(variants.isEmpty&&p['active']==true)
-          ListTile(title:Text(asText(p['name'])),trailing:Text(money(p['priceVnd'])),onTap:()=>select(p,null))
-        else for(final v in variants.where((x)=>x['active']==true&&p['active']==true))
-          ListTile(title:Text('${v['value1']} ${asText(v['value2'])}'),subtitle:Text(asText(v['sku'])),
-            trailing:Text(money(v['priceVnd']??p['priceVnd'])),onTap:()=>select(p,v)),
-        if(p!=null)TextButton(onPressed:busy?null:()=>setState(()=>detail=null),child:const Text('Chọn sản phẩm khác')),
-        if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),
-      ]))),
+      insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
+      titlePadding:const EdgeInsets.fromLTRB(16,16,16,8),
+      contentPadding:const EdgeInsets.fromLTRB(12,8,12,8),
+      actionsPadding:const EdgeInsets.fromLTRB(8,0,8,8),
+      title:Text(p==null?'Chọn sản phẩm':asText(p['name'])),
+      content:SizedBox(width:480,height:MediaQuery.sizeOf(context).height*.55,
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          if(p==null)...[
+            CatalogSearchField(controller:query,enabled:!busy||reading,
+              onChanged:(_)=>schedule(),onSubmit:()=>schedule(immediate:true)),
+            const SizedBox(height:6),
+            CatalogCategoryChips(groups:groups,selected:groupId,onChanged:busy?null:changeGroup),
+          ],
+          if(busy||queued)const LinearProgressIndicator(),
+          if(error!=null)Text(error!),
+          Expanded(child:ListView(padding:EdgeInsets.zero,children:[
+            if(p==null)...[
+              if(!busy&&!queued&&error==null&&products.isEmpty)
+                const Padding(padding:EdgeInsets.all(16),child:Text('Không tìm thấy sản phẩm phù hợp.')),
+              for(final x in products)ListTile(
+                contentPadding:const EdgeInsets.symmetric(horizontal:4),
+                title:Text(asText(x['name'])),
+                subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Text('${x['matchedPriceVnd'] is int ? money(x['matchedPriceVnd']) : priceRange(x)} / ${asText(x['unit'])}',style:catalogPriceStyle(context)),
+                  if(quickSkuLabel(x).isNotEmpty)Text(quickSkuLabel(x)),
+                  if(x['hasVariants']==true)const Text('Có phân loại'),
+                ]),
+                trailing:const Icon(Icons.chevron_right),onTap:blocked?null:()=>open(x)),
+              if(next!=null)TextButton(onPressed:blocked?null:()=>load(more:true),child:const Text('Xem thêm')),
+            ]else if(variants.isEmpty&&p['active']==true)
+              ListTile(title:Text(asText(p['name'])),trailing:Text(money(p['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>select(p,null))
+            else for(final v in variants.where((x)=>x['active']==true&&p['active']==true))
+              ListTile(title:Text('${v['value1']} ${asText(v['value2'])}'),subtitle:Text(asText(v['sku'])),
+                trailing:Text(money(v['priceVnd']??p['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>select(p,v)),
+            if(p!=null)TextButton(onPressed:busy?null:()=>setState(()=>detail=null),child:const Text('Chọn sản phẩm khác')),
+          ])),
+        ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Đóng'))],
     );
   }

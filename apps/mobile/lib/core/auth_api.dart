@@ -55,6 +55,7 @@ class AuthFailure implements Exception {
     'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
     'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     'data_changed' => 'Dữ liệu vừa thay đổi. Vui lòng tải lại.',
+    'catalog_search_limit' => 'Danh mục quá lớn để tìm nhanh. Vui lòng tải lại hoặc chọn danh mục.',
     _ => 'Không thể kết nối hoặc xử lý yêu cầu. Hãy thử lại.',
   };
 }

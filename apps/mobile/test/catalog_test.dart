@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/catalog_panel.dart';
 import 'package:tando/core/catalog_images.dart';
+import 'package:tando/core/catalog_search.dart';
 import 'package:tando/core/ordering_panel.dart';
 
 class CatalogFixture implements AuthApi {
@@ -52,6 +53,28 @@ class GridCatalogFixture extends CatalogFixture {
   }
 }
 
+class SearchCatalogFixture extends CatalogFixture {
+  int indexReads=0;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token}) async {
+    if(path=='/api/v1/catalog/search-index'){
+      indexReads++;
+      return const AuthReply({'products':[
+        {...CatalogFixture.product,'name':'Siro trái cây','groupActive':true,
+          'sellableMinPriceVnd':95000,'sellableMaxPriceVnd':110000,
+          'searchVariants':[
+            {'sku':'SIRO-A','value1':'Dâu','value2':'','active':true,'priceVnd':95000},
+            {'sku':'SIRO-B','value1':'Đào','value2':'','active':true,'priceVnd':110000},
+          ]},
+        {...CatalogFixture.product,'id':'other','name':'Siro đào','sku':'OTHER','hasVariants':false,
+          'groupActive':true,'sellableMinPriceVnd':95000,'sellableMaxPriceVnd':95000,
+          'searchVariants':[]},
+      ],'nextCursor':null});
+    }
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -61,6 +84,30 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, null);
   });
+  testWidgets('quick order searches automatically and exposes matching real SKU and clear', (tester) async {
+    final api=SearchCatalogFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(admin:false,quick:true,api:api,
+      token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure'),onAdd:(_)async{}))));
+    await tester.pumpAndSettle();
+    final input=find.byType(TextField);
+    await tester.enterText(input,'siro');
+    await tester.pump(const Duration(milliseconds:100));
+    await tester.enterText(input,'SIRO-B');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pumpAndSettle();
+    expect(api.indexReads,1);
+    expect(find.text('Siro trái cây'),findsOneWidget);
+    expect(find.textContaining('SIRO-B'),findsOneWidget);
+    expect(find.text('110.000đ / Chai'),findsOneWidget);
+    expect(find.text('Siro đào'),findsNothing);
+    expect(find.byType(CatalogCategoryChips),findsOneWidget);
+    await tester.tap(find.byTooltip('Xóa tìm kiếm'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('SIRO-B'),findsNothing);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('price formatting and image reference whitelist', () {
     expect(money(95000), '95.000đ');
     expect(CatalogImages.valid('550e8400-e29b-41d4-a716-446655440000.jpg'), isTrue);

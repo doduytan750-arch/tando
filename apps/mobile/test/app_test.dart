@@ -97,6 +97,9 @@ class FakeApi implements AuthApi {
     if (path.endsWith('/catalog/products/search')) {
       return const AuthReply({'products': [], 'nextOffset': null});
     }
+    if (path.endsWith('/catalog/search-index')) {
+      return const AuthReply({'products': [], 'nextCursor': null});
+    }
     if (path.endsWith('/addresses')) {
       expect(token, 'test.signed');
       return const AuthReply({'addresses': []});
@@ -210,7 +213,10 @@ void main() {
     expect(searches(),1);
     await tap(tester,find.text('Sản phẩm'));
     expect(find.text('Bản nháp'),findsOneWidget);
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pumpAndSettle();
     expect(searches(),1);
+    expect(api.calls.where((x)=>x=='POST /api/v1/catalog/search-index').length,1);
   });
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');

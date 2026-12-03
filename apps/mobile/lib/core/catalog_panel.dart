@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'catalog_images.dart';
+import 'catalog_search.dart';
 import 'price_import.dart';
 import 'ui_feedback.dart';
 import 'compact_ui.dart';
@@ -87,7 +89,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   @override
   bool get retainedBusy => _busy;
   @override
-  Future<void> reloadRetained() => _load(retain:true);
+  Future<void> reloadRetained() => _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery);
 
   final _query = TextEditingController();
   List<Map<String, dynamic>> _groups = [];
@@ -99,14 +101,44 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   int? _next;
   int _pages = 1;
   String _appliedQuery = '';
-  bool _busy = false;
+  bool _busy = false, _reading = false, _searchQueued = false;
+  Timer? _searchTimer;
+  bool get _blocked => _busy || _searchQueued || _query.text.trim() != _appliedQuery;
   String? _error;
   String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
 
   @override
   void initState() { super.initState(); _load(); }
   @override
-  void dispose() { _query.dispose(); super.dispose(); }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!retainedVisible) {
+      _searchTimer?.cancel();
+    } else if (_searchQueued && !(_searchTimer?.isActive ?? false)) {
+      _searchTimer = Timer(const Duration(milliseconds: 200), _runSearch);
+    }
+  }
+  @override
+  void dispose() { _searchTimer?.cancel(); _query.dispose(); super.dispose(); }
+
+  void _queueSearch({bool immediate = false}) {
+    _searchTimer?.cancel();
+    setState(() => _searchQueued = true);
+    if (!retainedVisible) return;
+    if (immediate) {
+      _runSearch();
+    } else {
+      _searchTimer = Timer(const Duration(milliseconds: 200), _runSearch);
+    }
+  }
+  void _runSearch() {
+    if (!mounted || !retainedVisible || !_searchQueued || _busy) return;
+    unawaited(_load());
+  }
+  void _changeGroup(String? id) {
+    setState(() { _group = id; _next = null; _products = []; _pages=1; });
+    _queueSearch(immediate:true);
+  }
   Future<AuthReply> _call(String path, {String method = 'GET', Map<String, Object?>? body}) =>
     widget.api.call('$_prefix/$path', method: method, body: body, token: widget.token);
 
@@ -117,24 +149,25 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   }
   Future<void> _refresh() async {
     refreshReads(retainedApi,retainedDomains);
-    await _load(retain:true);
+    await _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery);
   }
   Future<void> _load({bool more = false,bool retain = false}) async {
-    if (_busy || (more && _next == null)) return;
+    if (_busy || (more && (_next == null || _blocked))) return;
+    if (!more && !retain) { _searchTimer?.cancel(); _searchQueued = false; }
     retainedReadStarted();
-    setState(() { _busy = true; _error = null; });
+    setState(() { _busy = true; _reading = true; _error = null; });
     try {
       final query = more || retain ? _appliedQuery : _query.text.trim();
       final groups = more ? _groups : rows((await _call('groups')).data['groups']);
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
-      final reply = await retainedPages((offset)=>_call('products/search', method:'POST',body:{
-        'groupId':group,'query':query,'offset':offset,
-      }), 'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
+      final search = CatalogSearch(widget.api, _call);
+      final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset),
+        'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       final products = rows(reply.data['products']);
       for (final p in products) { itemId(p); }
       retainedReadCheck();
-      if (!mounted) return;
+      if (!mounted || (!retain && query != _query.text.trim())) return;
       _groups = groups;
       _group = group;
       _appliedQuery = query;
@@ -143,11 +176,19 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       _next = next is int ? next : null;
       if (more) { _pages++; } else { if (!retain) _pages=1; retainedReadSucceeded(); }
     } catch (error) { _fail(error); }
-    finally { if (mounted) {setState(() => _busy = false);retainedFinished();} }
+    finally {
+      if (mounted) {
+        setState(() { _busy = false; _reading = false; });
+        retainedFinished();
+        if (_searchQueued && retainedVisible && !(_searchTimer?.isActive ?? false)) {
+          _searchTimer = Timer(Duration.zero, _runSearch);
+        }
+      }
+    }
   }
 
   Future<void> _open(Map<String, dynamic> summary) async {
-    if (_busy) return;
+    if (_blocked) return;
     setState(() { _busy = true; _error = null; });
     Map<String, dynamic>? product;
     try { product = row((await _call('products/${itemId(summary)}')).data['product']); }
@@ -232,7 +273,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   }
 
   Future<void> _quickAdd(Map<String,dynamic> product) async {
-    if (_busy || widget.onAdd == null) {
+    if (_blocked || widget.onAdd == null) {
       return;
     }
     if (product['hasVariants'] == true) {
@@ -294,7 +335,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
               clipBehavior: Clip.antiAlias, elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
                 side: BorderSide(color: theme.colorScheme.outlineVariant)),
-              child: InkWell(onTap: _busy ? null : () => _open(p), child: Column(
+              child: InkWell(onTap: _blocked ? null : () => _open(p), child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   AspectRatio(aspectRatio: 1, child: CatalogImage(
                     key: ValueKey('catalog-preview-${itemId(p)}'), imageKey: p['imageKey'], size: width)),
@@ -309,7 +350,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
                 ])));
           }, childCount: _products.length))),
         if (_next != null) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.only(bottom: 12),
-          child: TextButton(onPressed: _busy ? null : () => _load(more: true), child: const Text('Xem thêm')))),
+          child: TextButton(onPressed: _blocked ? null : () => _load(more: true), child: const Text('Xem thêm')))),
       ],
     );
   });
@@ -317,14 +358,12 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   @override
   Widget build(BuildContext context) => Column(children: [
     Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
-      TextField(controller: _query, enabled: !_busy, maxLength: 100,
-        decoration: InputDecoration(labelText: 'Tìm sản phẩm / SKU',
-          counterText: '', border: const OutlineInputBorder(),
-          suffixIcon: IconButton(tooltip: 'Tìm kiếm', onPressed: _busy ? null : () => _load(),
-            icon: const Icon(Icons.search))),
-        onSubmitted: (_) => _load()),
-      const SizedBox(height: 12),
-      Row(children:[
+      CatalogSearchField(controller:_query, enabled:!_busy||_reading,
+        onChanged:(_) => _queueSearch(), onSubmit:() => _queueSearch(immediate:true)),
+      const SizedBox(height: 8),
+      if (widget.quick && !widget.admin)
+        CatalogCategoryChips(groups:_groups,selected:_group,onChanged:_busy?null:_changeGroup)
+      else Row(children:[
         Expanded(child:DropdownButtonFormField<String>(
         key: ValueKey(_visibleGroup),
         initialValue: _visibleGroup,
@@ -336,10 +375,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
             overflow: TextOverflow.ellipsis)),
         ],
-        onChanged: _busy ? null : (value) {
-          setState(() { _group = value == '' ? null : value; _next = null; _products = []; _pages=1; });
-          _load();
-        },
+        onChanged: _busy ? null : (value) => _changeGroup(value == '' ? null : value),
       )),
         if(widget.admin&&_visibleGroup.isNotEmpty)IconButton(tooltip:'Sửa danh mục',
           onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
@@ -351,7 +387,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
         importPrices:_busy?null:_importPrices,
       )),
     ])),
-    if (_busy) const LinearProgressIndicator(),
+    if (_reading || _searchQueued) const LinearProgressIndicator(),
     if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
     Expanded(child: RefreshIndicator(onRefresh: _refresh,
       child: !widget.admin && !widget.quick ? _photoGrid() : ListView(
@@ -360,16 +396,20 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
         if (!_busy && _products.isEmpty) const Padding(padding: EdgeInsets.all(24),
           child: Center(child: Text('Chưa có sản phẩm phù hợp.'))),
         for (final p in _products) Card(child: ListTile(
-          leading: CatalogImage(imageKey: p['imageKey'], size: 56),
+          leading: widget.quick ? null : CatalogImage(imageKey: p['imageKey'], size: 56),
           title: Text(asText(p['name'])),
-          subtitle: Text('${priceRange(p)} / ${asText(p['unit'])}\n'
+          subtitle: widget.quick ? Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text('${p['matchedPriceVnd'] is int ? money(p['matchedPriceVnd']) : priceRange(p)} / ${asText(p['unit'])}',style:catalogPriceStyle(context)),
+            Text([if(quickSkuLabel(p).isNotEmpty) quickSkuLabel(p),
+              if(p['hasVariants']==true) 'Có phân loại'].join(' · ')),
+          ]) : Text('${priceRange(p)} / ${asText(p['unit'])}\n'
             '${internalCatalogSku(p['sku']) && p['hasVariants'] == true ? '' : '${asText(p['sku'])} · '}${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
             '${p['active'] == false ? ' · Ngừng bán' : ''}'),
-          trailing: widget.quick ? IconButton(tooltip: 'Thêm nhanh', onPressed: _busy ? null : () => _quickAdd(p),
+          trailing: widget.quick ? IconButton(tooltip: 'Thêm nhanh', onPressed: _blocked ? null : () => _quickAdd(p),
             icon: const Icon(Icons.add_shopping_cart)) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
-          onTap: _busy ? null : () => _open(p),
+          onTap: _blocked ? null : () => _open(p),
         )),
-        if (_next != null) TextButton(onPressed: _busy ? null : () => _load(more: true),
+        if (_next != null) TextButton(onPressed: _blocked ? null : () => _load(more: true),
           child: const Text('Xem thêm')),
       ],
     ))),

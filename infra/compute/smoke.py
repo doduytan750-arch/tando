@@ -27,6 +27,8 @@ def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, po
         checks.extend([
             ("/api/v1/catalog/groups", 401, {"error": "unauthorized"}),
             ("/api/v1/admin/catalog/groups", 401, {"error": "unauthorized"}),
+            ("/api/v1/catalog/search-index", 401, {"error": "unauthorized"}),
+            ("/api/v1/admin/catalog/search-index", 401, {"error": "unauthorized"}),
             ("/api/v1/me/invoice", 401, {"error": "unauthorized"}),
             ("/api/v1/me/address-locations", 401, {"error": "unauthorized"}),
         ])

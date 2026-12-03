@@ -53,6 +53,28 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     const search=await call("/catalog/products/search","customer","POST",{query:"",groupId:gid,offset:0});
     assert.equal(search.status,200);const p=(await search.json()).products[0];
     assert.equal(p.minPriceVnd,95000);assert.equal(p.maxPriceVnd,110000);
+    assert.equal((await call("/catalog/search-index",undefined,"POST",{cursor:null})).status,401);
+    assert.equal((await call("/admin/catalog/search-index","customer","POST",{cursor:null})).status,403);
+    assert.equal((await call("/catalog/search-index","customer","POST",{cursor:"invalid cursor"})).status,400);
+    const customerIndex=await call("/catalog/search-index","customer","POST",{cursor:null});
+    assert.equal(customerIndex.status,200);
+    const customerPage=await customerIndex.json();
+    const indexed=customerPage.products.find((v:{id:string})=>v.id===saved.id);
+    assert.ok(indexed);
+    assert.equal(indexed.groupActive,true);
+    assert.deepEqual(indexed.searchVariants.map((v:{sku:string})=>v.sku).sort(),
+      [prefix+"-A",prefix+"-B"]);
+    assert.equal(indexed.sellableMaxPriceVnd,110000);
+    assert.equal(indexed.searchVariants.find((v:{sku:string})=>v.sku===prefix+"-B").priceVnd,110000);
+    const adminIndex=await call("/admin/catalog/search-index","admin","POST",{cursor:null});
+    assert.equal(adminIndex.status,200);
+    const adminProduct=(await adminIndex.json()).products.find((v:{id:string})=>v.id===saved.id);
+    assert.ok(adminProduct);
+    assert.equal(adminProduct.searchVariants.length,3);
+    assert.equal(adminProduct.sellableMaxPriceVnd,110000);
+    const subsequent=await call("/catalog/search-index","customer","POST",{cursor:saved.id});
+    assert.equal(subsequent.status,200);
+    assert.ok((await subsequent.json()).products.every((v:{id:string})=>v.id>saved.id));
     const detail=await call("/catalog/products/"+saved.id,"customer");
     const variants=(await detail.json()).product.variants;
     assert.equal(variants.length,2);assert.equal(variants[0].priceVnd,95000);assert.equal(variants[1].priceVnd,110000);
@@ -60,6 +82,9 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     const updated={...input,priceVnd:99000,variants:input.variants.map((v,i)=>({...v,id:saved.variants[i].id,active:false}))};
     assert.equal((await call("/admin/catalog/products/"+saved.id,"admin","PUT",updated)).status,200);
     assert.equal((await call("/catalog/products/"+saved.id,"customer")).status,404);
+    const disabledPage=await call("/catalog/search-index","customer","POST",{cursor:null});
+    assert.equal(disabledPage.status,200);
+    assert.ok(!(await disabledPage.json()).products.some((v:{id:string})=>v.id===saved.id));
     assert.equal((await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-A",optionName1:null,variants:[]})).status,400);
     const single=await call("/admin/catalog/products","admin","POST",{...input,sku:prefix+"-S",optionName1:null,variants:[]});
     assert.equal(single.status,201);

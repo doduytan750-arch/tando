@@ -1,0 +1,221 @@
+import 'package:flutter/material.dart';
+import 'auth_api.dart';
+
+typedef CatalogSearchCall = Future<AuthReply> Function(String path,
+    {String method, Map<String, Object?>? body});
+typedef SearchProduct = Map<String, dynamic>;
+
+/// NPP-style folded, token-AND search on a single product/variant identity.
+/// Dart has no built-in Unicode NFD; explicitly fold Vietnamese precomposed
+/// letters and remove combining accents (also handles decomposed input).
+const _accentGroups = {
+  'a': 'àáạảãâầấậẩẫăằắặẳẵ',
+  'e': 'èéẹẻẽêềếệểễ',
+  'i': 'ìíịỉĩ',
+  'o': 'òóọỏõôồốộổỗơờớợởỡ',
+  'u': 'ùúụủũưừứựửữ',
+  'y': 'ỳýỵỷỹ',
+  'd': 'đ',
+};
+final _accentMap = {
+  for (final entry in _accentGroups.entries)
+    for (final rune in entry.value.runes) String.fromCharCode(rune): entry.key,
+};
+final _accentPattern = RegExp('[${_accentMap.keys.join()}]');
+final _combiningMarks = RegExp(r'[\u0300-\u036f]');
+final _whitespace = RegExp(r'\s+');
+
+String foldCatalogText(Object? value) =>
+  (value?.toString() ?? '').toLowerCase()
+    .replaceAllMapped(_accentPattern, (m) => _accentMap[m.group(0)]!)
+    .replaceAll(_combiningMarks, '').replaceAll(_whitespace, ' ').trim();
+
+String _id(Object? raw) {
+  if (raw is! String || !RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(raw)) {
+    throw const AuthFailure('invalid_response');
+  }
+  return raw;
+}
+
+List<SearchProduct> _rows(Object? raw) {
+  if (raw is! List || raw.any((v) => v is! Map<String,dynamic>)) {
+    throw const AuthFailure('invalid_response');
+  }
+  return raw.cast<SearchProduct>();
+}
+
+bool _internalSku(Object? raw) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(raw?.toString() ?? '');
+
+/// Match all tokens in the base fields plus *one* real variant. Do not
+/// accidentally match tokens across two mutually exclusive flavors.
+(int, String?, int?)? _rank(SearchProduct p, String term, List<String> tokens,
+    {required bool sellableOnly}) {
+  final name = foldCatalogText(p['name']);
+  final sku = foldCatalogText(p['sku']);
+  final base = [name, sku, foldCatalogText(p['unit']), foldCatalogText(p['groupName'])];
+  final variants = _rows(p['searchVariants']).where((v) => !sellableOnly || v['active'] == true);
+  bool matches(List<String> fields) => tokens.every((t) => fields.any((f) => f.contains(t)));
+  (int, String?, int?)? best;
+  if (matches(base)) {
+    best = (sku == term ? 1 : name == term ? 2 : name.startsWith(term) ? 4 : 6, null, null);
+  }
+  for (final v in variants) {
+    final code = foldCatalogText(v['sku']);
+    final label = foldCatalogText([v['value1'], v['value2']].whereType<String>().join(' '));
+    if (!matches([...base, code, label])) continue;
+    final rank = code == term ? 0 : label == term ? 3 : label.startsWith(term) ? 5 : 6;
+    if (best == null || rank < best.$1) {
+      best = (rank, v['sku'] as String, v['priceVnd'] as int?);
+    } else if (rank == best.$1 && best.$2 != null && best.$2 != v['sku']) {
+      // Equal-quality matches are still grouped; never suggest an arbitrary flavor.
+      best = (rank, null, null);
+    }
+  }
+  return best;
+}
+
+/// Pure local filtering and stable paging; summaries are display only.
+/// Customer role eligibility is enforced on the server before sending rows;
+/// direct sales additionally excludes disabled groups/products/variants.
+AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
+    String? groupId, required int offset, bool sellableOnly = false}) {
+  final term = foldCatalogText(query);
+  final tokens = term.isEmpty ? <String>[] : term.split(' ');
+  final matches = <(SearchProduct, int)>[];
+  for (final p in index) {
+    if (groupId != null && p['groupId'] != groupId) continue;
+    final variants = _rows(p['searchVariants']);
+    if (sellableOnly && (p['active'] != true || p['groupActive'] != true ||
+        (p['hasVariants'] == true && !variants.any((v) => v['active'] == true)))) continue;
+    final match = term.isEmpty ? (6, null as String?, null as int?) : _rank(p, term, tokens, sellableOnly: sellableOnly);
+    if (match == null) continue;
+    final summary = <String,dynamic>{...p}..remove('searchVariants');
+    if (match.$2 != null) {
+      summary['matchedSku'] = match.$2;
+      if (match.$3 != null) summary['matchedPriceVnd'] = match.$3;
+    }
+    if (sellableOnly) {
+      summary['minPriceVnd'] = p['sellableMinPriceVnd'];
+      summary['maxPriceVnd'] = p['sellableMaxPriceVnd'];
+    }
+    matches.add((summary, match.$1));
+  }
+  matches.sort((a,b) {
+    final rank = a.$2.compareTo(b.$2);
+    if (rank != 0) return rank;
+    final name = foldCatalogText(a.$1['name']).compareTo(foldCatalogText(b.$1['name']));
+    return name != 0 ? name : _id(a.$1['id']).compareTo(_id(b.$1['id']));
+  });
+  final page = matches.skip(offset).take(30).map((v) => v.$1).toList();
+  return AuthReply({'products':page, 'nextOffset':offset+page.length < matches.length ? offset+page.length : null});
+}
+
+/// A bounded cursor index shared by the existing SessionManager RAM cache.
+/// Every page still passes its credential/mutation barrier. No persistent
+/// catalog or price authority is introduced on the client.
+class CatalogSearch {
+  CatalogSearch(this.api, this.call);
+  final AuthApi api;
+  final CatalogSearchCall call;
+  Future<List<SearchProduct>>? _pending;
+
+  Future<List<SearchProduct>> _load() async {
+    final manager = api is SessionManager ? api as SessionManager : null;
+    final revision = manager?.readRevision(ReadDomain.products);
+    final entries = <SearchProduct>[], seen = <String>{};
+    String? cursor;
+    for (var page = 0; page < 80; page++) {
+      final reply = await call('search-index', method:'POST', body:{'cursor':cursor});
+      final products = _rows(reply.data['products']);
+      if (products.length > 100) throw const AuthFailure('invalid_response');
+      for (final product in products) {
+        final id = _id(product['id']);
+        _id(product['groupId']);
+        if (!seen.add(id) || (cursor != null && id.compareTo(cursor) <= 0) ||
+            product['name'] is! String || product['sku'] is! String ||
+            product['unit'] is! String || product['groupActive'] is! bool ||
+            product['active'] is! bool || product['hasVariants'] is! bool) {
+          throw const AuthFailure('invalid_response');
+        }
+        final variants = _rows(product['searchVariants']);
+        if (variants.length > 40 || variants.any((v) => v['sku'] is! String ||
+            v['value1'] is! String || (v['value2'] != null && v['value2'] is! String) || v['active'] is! bool ||
+            v['priceVnd'] is! int || (v['priceVnd'] as int) < 0)) {
+          throw const AuthFailure('invalid_response');
+        }
+        entries.add(product);
+      }
+      if (manager != null && (manager.invalidated || manager.readRevision(ReadDomain.products) != revision)) {
+        throw const AuthFailure('data_changed');
+      }
+      if (entries.length > 5000) throw const AuthFailure('catalog_search_limit');
+      final next = reply.data['nextCursor'];
+      if (next == null) return entries;
+      if (products.isEmpty || _id(next) != _id(products.last['id']) || next == cursor) {
+        throw const AuthFailure('invalid_response');
+      }
+      cursor = next as String;
+    }
+    throw const AuthFailure('catalog_search_limit');
+  }
+
+  Future<AuthReply> page({required String query, String? groupId,
+      required int offset, bool sellableOnly = false}) async {
+    if (query.trim().isEmpty && !sellableOnly) {
+      return call('products/search', method:'POST', body:{'query':query,'groupId':groupId,'offset':offset});
+    }
+    // One index load for this logical search/retained-page refresh. Subsequent
+    // logical searches hit SessionManager's same exact cursor cache keys.
+    final index = await (_pending ??= _load());
+    return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly);
+  }
+}
+
+String quickSkuLabel(SearchProduct product) {
+  final matched = product['matchedSku'];
+  if (matched is String && matched.isNotEmpty && !_internalSku(matched)) return matched;
+  final sku = product['sku'];
+  return _internalSku(sku) ? '' : sku?.toString() ?? '';
+}
+
+/// Search field with an inline clear button, no second full-width action row.
+class CatalogSearchField extends StatelessWidget {
+  const CatalogSearchField({super.key, required this.controller, required this.enabled,
+    required this.onChanged, required this.onSubmit});
+  final TextEditingController controller;
+  final bool enabled;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onSubmit;
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller, enabled:enabled, maxLength:100,
+    textInputAction:TextInputAction.search, onChanged:onChanged,
+    onSubmitted:(_) => onSubmit(),
+    decoration: InputDecoration(labelText:'Tìm sản phẩm / SKU', hintText:'Tên, mã, hương vị',
+      counterText:'', prefixIcon:const Icon(Icons.search), border:const OutlineInputBorder(),
+      suffixIcon:controller.text.isEmpty ? null : IconButton(tooltip:'Xóa tìm kiếm',
+        onPressed:enabled ? () { controller.clear(); onChanged(''); onSubmit(); } : null,
+        icon:const Icon(Icons.close))),
+  );
+}
+
+/// Mobile adaptation of NPP's category filter: one independently scrollable
+/// horizontal row. No brand field is invented on Tân Đô.
+class CatalogCategoryChips extends StatelessWidget {
+  const CatalogCategoryChips({super.key, required this.groups, required this.selected,
+    required this.onChanged});
+  final List<SearchProduct> groups;
+  final String? selected;
+  final ValueChanged<String?>? onChanged;
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection:Axis.horizontal, child:Row(children:[
+      Padding(padding:const EdgeInsets.only(right:6),child:ChoiceChip(
+        label:const Text('Tất cả'), selected:selected==null,
+        onSelected:onChanged==null?null:(_) => onChanged!(null))),
+      for (final g in groups) Padding(padding:const EdgeInsets.only(right:6),
+        child:ChoiceChip(label:Text(g['name'] as String), selected:selected==g['id'],
+          onSelected:onChanged==null?null:(_) => onChanged!(_id(g['id'])))),
+    ]),
+  );
+}
