@@ -43,6 +43,12 @@ type Item = Prisma.ProductGetPayload<{include:typeof includes}>;
 export const summarySelect={id:true,groupId:true,sku:true,name:true,unit:true,active:true,imageKey:true,priceVnd:true,
   group:{select:{name:true}},variants:{select:{active:true,priceVnd:true}}} satisfies Prisma.ProductSelect;
 type SummaryItem=Prisma.ProductGetPayload<{select:typeof summarySelect}>;
+const searchIndexSelect={...summarySelect,group:{select:{name:true,active:true}},
+  variants:{select:{active:true,priceVnd:true,sku:true,value1:true,value2:true},
+    orderBy:{id:"asc"}}} satisfies Prisma.ProductSelect;
+const searchIndexPageSize=100;
+// Keep every response below the mobile transport's 256 KiB byte limit.
+const searchIndexBudget=200*1024;
 function integer(value: unknown, min:number,max:number) {
   if (typeof value!=="number" || !Number.isSafeInteger(value) || value<min || value>max)
     throw new ApiError(400,"invalid_field");
@@ -80,7 +86,7 @@ export function presentSummary(product:SummaryItem,admin:boolean) {
 function present(product:Item,admin:boolean,detail:boolean) {
   const variants=admin?product.variants:product.variants.filter(v=>v.active);
   return {...presentSummary(product,admin),
-    ...(detail?{description:product.details?.description??"",optionName1:product.details?.optionName1??null,
+    ...(detail?{groupActive:product.group.active,description:product.details?.description??"",optionName1:product.details?.optionName1??null,
       optionName2:product.details?.optionName2??null,variants:variants.map(v=>({
         id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,imageKey:publicImage(v.imageKey),
         priceOverrideVnd:v.priceVnd===null?null:Number(v.priceVnd),priceVnd:Number(v.priceVnd??product.priceVnd),
@@ -215,12 +221,13 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
     const groupId=/^groups\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const productId=/^products\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const priceImport=path==="prices/import";
-    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!priceImport) return false;
+    const searchIndex=path==="search-index";
+    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!priceImport&&!searchIndex) return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
     await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
-    const allowed=priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
+    const allowed=searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
     if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
@@ -245,18 +252,45 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
           throw new ApiError(400,"duplicate_group");
         throw error;
       }
+    } else if(searchIndex) {
+      // Small, role-scoped searchable snapshots. No customer data, stock,
+      // private descriptions or inactive variants in the customer response.
+      const body=await json(req);keys(body,["cursor"]);
+      const cursor=body.cursor===null?undefined:id(body,"cursor");
+      const candidates=await db.product.findMany({
+        where:{AND:[admin?{}:visible,...(cursor?[{id:{gt:cursor}}]:[])]},
+        select:searchIndexSelect,orderBy:{id:"asc"},take:searchIndexPageSize+1});
+      const products:Record<string,unknown>[]=[];
+      let bytes=256;
+      for(const p of candidates.slice(0,searchIndexPageSize)){
+        const sellable=presentSummary(p,false);
+        const item={...presentSummary(p,admin),groupActive:p.group.active,
+          sellableMinPriceVnd:sellable.minPriceVnd,sellableMaxPriceVnd:sellable.maxPriceVnd,
+          searchVariants:(admin?p.variants:p.variants.filter(v=>v.active)).map(v=>({
+            sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,
+            priceVnd:Number(v.priceVnd??p.priceVnd),
+          }))};
+        const size=Buffer.byteLength(JSON.stringify(item),"utf8")+1;
+        if(bytes+size>searchIndexBudget) break;
+        bytes+=size;products.push(item);
+      }
+      if(candidates.length>0&&products.length===0) throw new ApiError(503,"catalog_search_limit");
+      send(res,200,{products,nextCursor:products.length<candidates.length
+        ?products[products.length-1]!.id:null});
     } else if(path==="products/search") {
-      const body=await json(req);keys(body,["query","groupId","offset"]);
+      const body=await json(req);keys(body,["query","groupId","offset","sellableOnly"]);
+      if(body.sellableOnly!==undefined&&typeof body.sellableOnly!=="boolean") throw new ApiError(400,"invalid_field");
+      const selling=!admin||body.sellableOnly===true;
       const query=field(body,"query",100,0);
       const filter=body.groupId===null?undefined:id(body,"groupId");
       const offset=integer(body.offset,0,100000);
       const search:Prisma.ProductWhereInput=query?{OR:[
         {name:{contains:query}},{sku:{contains:query.toUpperCase()}},
-        {variants:{some:{...(admin?{}:{active:true}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
+        {variants:{some:{...(selling?{active:true}:{}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
       ]}:{};
-      const products=await db.product.findMany({where:{AND:[admin?{}:visible,search,...(filter?[{groupId:filter}]:[])]},
+      const products=await db.product.findMany({where:{AND:[selling?visible:{},search,...(filter?[{groupId:filter}]:[])]},
         select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
-      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,admin)),nextOffset:products.length>30?offset+30:null});
+      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,!selling)),nextOffset:products.length>30?offset+30:null});
     } else if(productId&&method==="GET") {
       const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
       if(!product) throw new ApiError(404,"not_found");
@@ -265,7 +299,7 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});
     }
-    if(method!=="GET"&&path!=="products/search")onChange();
+    if(method!=="GET"&&path!=="products/search"&&!searchIndex)onChange();
     return true;
   };
 }

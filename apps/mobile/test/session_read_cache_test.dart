@@ -243,6 +243,18 @@ void main(){
   });
 
 
+  test('catalog search-index is a scoped cached read and catalog writes invalidate it',()async{
+    final api=_Transport(),s=_session(api);
+    const path='/api/v1/admin/catalog/search-index';
+    Future<AuthReply> index()=>s.call(path,method:'POST',body:{'cursor':null},token:s.handle);
+    await index();
+    await index();
+    expect(api.calls.length,1);
+    await s.call('/api/v1/admin/catalog/products/p1',method:'PUT',body:{'name':'fixture'},token:s.handle);
+    await index();
+    expect(api.calls.length,3);
+  });
+
   test('RAM TTL, canonical filters, pages, app paths and defensive copies',()async{
     var clock=Duration.zero;
     final api=_Transport(),s=_session(api,now:()=>clock);
