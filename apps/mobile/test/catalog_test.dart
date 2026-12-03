@@ -105,7 +105,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     const longName = 'Danh mục sản phẩm có tên rất dài để thử thu gọn';
     for (final (admin, quick) in [(false,false), (false,true), (true,false)]) {
-      final api = admin
+      final AuthApi api = admin
         ? (AdminCatalogFixture()..groups.add({'id':'g','name':longName,'active':true}))
         : LongGroupCatalogFixture(longName);
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: CatalogPanel(
