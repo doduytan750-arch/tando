@@ -9,10 +9,10 @@ import 'platform/native_channel.dart';
 
 /// Export only business-facing snapshot fields. No audit, activation email,
 /// internal IDs, access tokens, or customer history.
-String orderShareText(Map<String,dynamic> order){
+String orderShareText(Map<String,dynamic> order,{bool includeGps=true}){
   final items=rows(order['items']);
   final store=orderStoreName(order),owner=orderOwnerName(order);
-  final maps=orderMapUri(order);
+  final maps=orderMapUri(order,includeGps:includeGps);
   final buf=StringBuffer()
     ..writeln('TÂN ĐÔ — ĐƠN HÀNG')
     ..writeln('Mã đơn: ${asText(order['code'])}')
@@ -23,7 +23,7 @@ String orderShareText(Map<String,dynamic> order){
   buf..writeln('Người nhận: ${asText(order['recipient'])}')
     ..writeln('Điện thoại: ${asText(order['phone'])}')
     ..writeln('Địa chỉ: ${asText(order['address'])}');
-  if(maps!=null)buf..writeln(hasGps(order)?'Google Maps:':'Google Maps (tìm theo địa chỉ):')..writeln(maps);
+  if(maps!=null)buf..writeln(includeGps&&hasGps(order)?'Google Maps:':'Google Maps (tìm theo địa chỉ):')..writeln(maps);
   buf..writeln('────────────────────────')
     ..writeln('MẶT HÀNG');
   for(var i=0;i<items.length;i++){
@@ -45,31 +45,34 @@ String orderShareText(Map<String,dynamic> order){
   return buf.toString();
 }
 Future<void> showOrderShare(BuildContext context,Map<String,dynamic> order,{required bool admin}) async {
-  final text=orderShareText(order);
   final customer=order['customer'];
   final zalo=admin&&customer is Map?contactNumber(customer['zalo']):null;
-  await showDialog<void>(context:context,builder:(_)=>_ShareDialog(text:text,zalo:zalo,admin:admin));
+  await showDialog<void>(context:context,builder:(_)=>_ShareDialog(order:order,zalo:zalo,admin:admin));
 }
 class _ShareDialog extends StatefulWidget{
-  const _ShareDialog({required this.text,required this.zalo,required this.admin});
+  const _ShareDialog({required this.order,required this.zalo,required this.admin});
   final bool admin;
-  final String text;
+  final Map<String,dynamic> order;
   final String? zalo;
   @override
   State<_ShareDialog> createState()=>_ShareDialogState();
 }
 class _ShareDialogState extends State<_ShareDialog>{
   bool busy=false;
+  // Keep the requested GPS-first directions, but make the exported location
+  // an explicit, visible choice before any copy or file action.
+  bool includeGps=true;
+  String get text=>orderShareText(widget.order,includeGps:includeGps);
   Future<void> copy()async{
     try{
-      await Clipboard.setData(ClipboardData(text:widget.text));
+      await Clipboard.setData(ClipboardData(text:text));
       if(mounted)tandoToast(context,'Đã sao chép nội dung.');
     }catch(_){if(mounted)tandoToast(context,'Không sao chép được nội dung.',error:true);}
   }
   Future<void> file(String format)async{
     if(!NativeChannel.available||busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
     setState(()=>busy=true);
-    try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':widget.text,'format':format});}
+    try{await utilityChannel.invokeMethod<void>('shareOrder',{'text':text,'format':format});}
     catch(_){
       if(mounted){
         tandoToast(context,format=='png'?
@@ -83,7 +86,14 @@ class _ShareDialogState extends State<_ShareDialog>{
     contentPadding:const EdgeInsets.fromLTRB(12,8,12,8),
     title:const Text('Chia sẻ đơn hàng'),
     content:SizedBox(width:560,child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-      SelectableText(widget.text),
+      if(hasGps(widget.order))CheckboxListTile(
+        contentPadding:EdgeInsets.zero,
+        title:const Text('Kèm vị trí GPS chính xác'),
+        subtitle:const Text('Người nhận có thể xem và chuyển tiếp tọa độ. Bỏ chọn để chỉ chia sẻ địa chỉ.'),
+        value:includeGps,
+        onChanged:busy?null:(value)=>setState(()=>includeGps=value??false),
+      ),
+      SelectableText(text),
       const Divider(),
       if(busy)const LinearProgressIndicator(),
       Wrap(spacing:4,runSpacing:4,children:[

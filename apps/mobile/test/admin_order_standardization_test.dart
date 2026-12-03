@@ -31,9 +31,36 @@ void main(){
     expect(text,contains('Chủ cửa hàng: Chủ cũ'));
     expect(text,contains(orderMapUri(order).toString()));
     expect(text,isNot(contains('Quán mới')));
+    final addressOnly=orderShareText(order,includeGps:false);
+    expect(addressOnly,contains('Google Maps (tìm theo địa chỉ):'));
+    expect(addressOnly,contains(orderMapUri(order,includeGps:false).toString()));
+    expect(addressOnly,isNot(contains(orderMapUri(order).toString())));
+    expect(addressOnly,isNot(contains('9.29')));
+    expect(addressOnly,isNot(contains('105.72')));
+    expect(orderShareText({...order,'address':'Nhận trực tiếp'},includeGps:false),isNot(contains('Google Maps')));
     expect(orderShareText(fallback),contains('Google Maps (tìm theo địa chỉ):'));
     expect(orderShareText({...order,'latitude':null,'longitude':null,'address':'Nhận trực tiếp'}),isNot(contains('Google Maps')));
   });
+  for(final admin in [true,false]){
+    testWidgets('GPS share can be disabled in preview for admin=$admin',(tester)async{
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:Builder(builder:(context)=>
+        TextButton(onPressed:()=>showOrderShare(context,order,admin:admin),child:const Text('Share'))))));
+      await tester.tap(find.text('Share'));await tester.pumpAndSettle();
+      final gps=find.byType(CheckboxListTile);
+      String preview()=>tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+      expect(tester.widget<CheckboxListTile>(gps).value,isTrue);
+      expect(preview(),contains(orderMapUri(order).toString()));
+      await tester.tap(gps);await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(gps).value,isFalse);
+      expect(preview(),contains(orderMapUri(order,includeGps:false).toString()));
+      expect(preview(),isNot(contains('9.29')));
+      expect(preview(),isNot(contains('105.72')));
+      await tester.tap(gps);await tester.pumpAndSettle();
+      expect(preview(),contains(orderMapUri(order).toString()));
+      await tester.tap(find.text('Đóng'));await tester.pumpAndSettle();
+      expect(tester.takeException(),isNull);
+    });
+  }
   for(final (width,scale) in [(320.0,1.0),(360.0,1.0),(320.0,1.8)]){
     testWidgets('compact Admin card actions aligned at $width / $scale',(tester)async{
       await tester.binding.setSurfaceSize(Size(width,720));

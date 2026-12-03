@@ -17,13 +17,13 @@ String orderCustomerTitle(Map<String,dynamic> order){
   return store.isNotEmpty?store:owner.isNotEmpty?owner:recipient.isNotEmpty?recipient:'Khách hàng';
 }
 
-String? orderMapQuery(Map<String,dynamic> order){
-  if(hasGps(order))return '${order['latitude']},${order['longitude']}';
+String? orderMapQuery(Map<String,dynamic> order,{bool includeGps=true}){
+  if(includeGps&&hasGps(order))return '${order['latitude']},${order['longitude']}';
   final address=asText(order['address']).trim();
   // Direct-sale placeholder is not a physical location.
   return address.isEmpty||address=='Nhận trực tiếp'?null:address;
 }
-Uri? orderMapUri(Map<String,dynamic> order){
-  final query=orderMapQuery(order);
+Uri? orderMapUri(Map<String,dynamic> order,{bool includeGps=true}){
+  final query=orderMapQuery(order,includeGps:includeGps);
   return query==null?null:Uri.https('www.google.com','/maps/search/',{'api':'1','query':query});
 }
