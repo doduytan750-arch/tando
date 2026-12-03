@@ -12,9 +12,27 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
     return failure(503, "browser_unsupported");
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  let timer = setTimeout(() => controller.abort(), 30000);
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
+      // Always attempt server logout, even if browser storage is unavailable.
+      // Fence old tabs before dispatch, try durable cleanup again after the
+      // cookie response, and never acknowledge cleanup that did not commit.
+      const logout = path === "/api/v1/auth/logout" && method === "POST" && match;
+      const purge = async (op,scope) => {
+        try {
+          const result = JSON.parse(await globalThis.tandoOfflineRequest(op, scope, "", null));
+          return result.state === "ok" ? result : null;
+        } catch (_) { return null; }
+      };
+      if(logout){
+        // Separate the bounded lock wait/IDB cleanup from the logout fetch
+        // deadline. A reachable endpoint gets its full network budget.
+        clearTimeout(timer);
+        try{globalThis.tandoOfflineFence?.("logout",handle);}catch(_){}
+      }
+      const purged=logout?await purge("purge",handle):null;
+      if(logout)timer=setTimeout(()=>controller.abort(),30000);
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
       if (match) {
         headers["X-Tando-Account"] = match[1];
@@ -45,6 +63,32 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         text += decoder.decode();
         const data = JSON.parse(text);
         if (!data || typeof data !== "object" || Array.isArray(data)) return failure(503, "invalid_response");
+        // IDB scope changes share the cookie request lock.
+        try {
+          if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
+            await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
+        } catch (_) {}
+        if(response.ok&&logout&&data.ok===true){
+          const absent=data.outcome==="expired"||data.outcome==="absent";
+          let cleaned=purged??await purge("purge",handle);
+          if(absent){
+            try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
+            // A bound purge intentionally preserves mismatched data before
+            // knowing whether a newer cookie exists. Once the edge confirms
+            // absence, there is no replacement session to protect.
+            if(cleaned?.value==="different_scope")cleaned=await purge("purgeAbsent",null);
+          }
+          if(!cleaned)return failure(503,"offline_cleanup_pending");
+        }
+        // Recover orphaned records if the cookie disappeared independently
+        // (expiry, older browser build, cleared cookie, or lost tab marker).
+        // This is safe only under the cookie lock after the edge confirms
+        // absence. Normal login can still work if IDB is unavailable; explicit
+        // device clear must check this result before acknowledging cleanup.
+        if (response.ok && path === "/api/v1/auth/session" && data.session === null) {
+          try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
+          data.offlineCleanupConfirmed = !!await purge("purgeAbsent",null);
+        }
         return JSON.stringify({status: response.status, body: data});
       } finally {
         await reader.cancel().catch(() => {});

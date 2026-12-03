@@ -48,8 +48,11 @@ class AuthFailure implements Exception {
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
     'browser_session_exists' => 'Trình duyệt đang có phiên đăng nhập. Tải lại trang và đăng xuất trước khi đăng nhập lại.',
     'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
+    'offline_cleanup_pending' => 'Chưa xác nhận xóa dữ liệu offline. Hãy bật bộ nhớ trang web và thử lại, hoặc xóa dữ liệu trang web trong trình duyệt.',
     'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     'data_changed' => 'Dữ liệu vừa thay đổi. Vui lòng tải lại.',
+    'draft_claimed' => 'Nháp đã được khóa để chuyển giỏ. Kiểm tra giỏ online trước khi xóa nháp.',
+    'draft_in_flight' => 'Tab khác đang chuyển nháp. Kiểm tra giỏ online rồi thử lại sau khi lượt chuyển kết thúc.',
     'catalog_search_limit' => 'Danh mục quá lớn để tìm nhanh. Vui lòng tải lại hoặc chọn danh mục.',
     _ => 'Không thể kết nối hoặc xử lý yêu cầu. Hãy thử lại.',
   };

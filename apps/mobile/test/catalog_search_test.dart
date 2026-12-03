@@ -24,6 +24,22 @@ List<String> results(List<Map<String,dynamic>> items,String query,{String? group
     .map((p)=>p['id'] as String).toList();
 
 void main(){
+  test('forced refresh never joins an ordinary pending cache read',()async{
+    final flight=CatalogIndexFlight();
+    final cached=Completer<CatalogIndexSnapshot>();
+    final network=Completer<CatalogIndexSnapshot>();
+    final ordinary=flight.load(1,()=>cached.future);
+    final forced=flight.load(1,()=>network.future,forceNetwork:true);
+    expect(identical(ordinary,forced),isFalse);
+    expect(identical(forced,flight.load(1,()=>throw StateError('unexpected duplicate'))),isTrue);
+    cached.complete(([product('old','Old','OLD')],null));
+    expect((await ordinary).$1.single['id'],'old');
+    // Completion of the superseded flight must not remove the newer flight.
+    expect(identical(forced,flight.load(1,()=>throw StateError('unexpected duplicate'),forceNetwork:true)),isTrue);
+    network.complete(([product('new','New','NEW')],null));
+    expect((await forced).$1.single['id'],'new');
+    flight.close();
+  });
   test('superseded typed search releases blank browse and shares the pending index',()async{
     final api=SearchFixture();
     final flight=CatalogIndexFlight();

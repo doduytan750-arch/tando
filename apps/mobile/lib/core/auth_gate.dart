@@ -236,10 +236,15 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   // Read only the edge's noncredential sign-in identity. No Neon request is
   // needed to select the exact cookie, even during an upstream outage.
-  Future<String?> _browserTarget() async {
+  Future<String?> _browserTarget({bool requireCleanup=false}) async {
     final reply = await widget.api.call('/api/v1/auth/session');
     final target = reply.data['session'];
-    if (target == null && reply.data.containsKey('session')) return null;
+    if (target == null && reply.data.containsKey('session')) {
+      if(requireCleanup&&reply.data['offlineCleanupConfirmed']!=true){
+        throw const AuthFailure('offline_cleanup_pending');
+      }
+      return null;
+    }
     if (target is! String || browserAccountId(target) == null) {
       throw const AuthFailure('invalid_response');
     }
@@ -250,6 +255,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _mustClear = true;
     await store.beginLogout(handle);
     await store.clear();
+    // The browser bridge fences and verifies local offline cleanup under the
+    // cookie lock, and reports failure until the purge commits.
     // The HttpOnly cookie can only be cleared by the same-origin server.
     // Do not report logout success if the browser could not reach it.
     final reply = await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: handle);
@@ -295,7 +302,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         // this tab cannot silently restore after a failed explicit clear.
         await store.beginLogout(browserRestoreHandle);
         await store.clear();
-        final target = await _browserTarget();
+        final target = await _browserTarget(requireCleanup:true);
         if (target == null) {
           await store.clear();
           await store.finishLogout();

@@ -9,3 +9,5 @@ Follow Issue #1 and its LOT sequence. Open a PR for each LOT; link Issue #1 with
 - Never apply a migration to production without verifying the target, reviewing SQL and backup/recovery plan. Prisma local migrate is not a remote Turso migration tool.
 - LOT 01–02: independently signed APK release channels via private R2 and shared updater; no public V1.0 or debug signing. Require native verification and real-device update acceptance.
 - Add tests, document decisions and blockers; record PR/CI/deploy/release evidence in Issue #1.
+
+- LOT 11C onward: after publishing an IndexedDB-capable Customer Web build, never roll back production Pages to cookie-only/pre-11C assets on the same origin. Preserve generation fencing, orphan cleanup and draft claims; use a compatible forward-built rollback or explicit cleanup maintenance release. Validate this gate and iPhone acceptance in LOT 11F (docs/lot11c-indexeddb.md).

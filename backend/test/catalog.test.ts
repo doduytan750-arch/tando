@@ -65,6 +65,8 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.deepEqual(indexed.searchVariants.map((v:{sku:string})=>v.sku).sort(),
       [prefix+"-A",prefix+"-B"]);
     assert.equal(indexed.sellableMaxPriceVnd,110000);
+    assert.deepEqual(indexed.searchVariants.map((v:{id:string})=>v.id).sort(),
+      saved.variants.filter((v:{active:boolean})=>v.active).map((v:{id:string})=>v.id).sort());
     assert.equal(indexed.searchVariants.find((v:{sku:string})=>v.sku===prefix+"-B").priceVnd,110000);
     const adminIndex=await call("/admin/catalog/search-index","admin","POST",{cursor:null});
     assert.equal(adminIndex.status,200);
