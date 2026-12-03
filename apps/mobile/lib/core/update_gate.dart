@@ -375,17 +375,30 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         child: IgnorePointer(ignoring: visible, child: shell),
       )),
       if (visible)
-        Positioned.fill(child: BlockSemantics(child: Stack(fit: StackFit.expand, children: [
-          ModalBarrier(dismissible: false,
-            color: required ? Theme.of(context).colorScheme.surface : Colors.black54),
-          SafeArea(child: Center(child: SingleChildScrollView(
-            padding: const EdgeInsets.all(12),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: panel!,
+        Positioned.fill(
+          child: BlockSemantics(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ModalBarrier(
+                  dismissible: false,
+                  color: required ? Theme.of(context).colorScheme.surface : Colors.black54,
+                ),
+                SafeArea(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: panel,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          )))),
-        ]))),
+          ),
+        ),
     ]);
   }
 }
