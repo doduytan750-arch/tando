@@ -59,8 +59,8 @@ class SearchCatalogFixture extends CatalogFixture {
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token}) async {
     if(path=='/api/v1/catalog/search-index'){
       indexReads++;
-      return const AuthReply({'products':[
-        {...CatalogFixture.product,'name':'Siro trái cây','groupActive':true,
+      return AuthReply({'products':[
+        {...CatalogFixture.product,'groupActive':true,
           'sellableMinPriceVnd':95000,'sellableMaxPriceVnd':110000,
           'searchVariants':[
             {'sku':'SIRO-A','value1':'Dâu','value2':'','active':true,'priceVnd':95000},
@@ -97,7 +97,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.indexReads,1);
     expect(find.text('Siro trái cây'),findsOneWidget);
-    expect(find.textContaining('SIRO-B'),findsOneWidget);
+    expect(find.descendant(of:find.byType(ListTile),matching:find.textContaining('SIRO-B')),findsOneWidget);
     expect(find.text('110.000đ / Chai'),findsOneWidget);
     expect(find.text('Siro đào'),findsNothing);
     expect(find.byType(CatalogCategoryChips),findsOneWidget);

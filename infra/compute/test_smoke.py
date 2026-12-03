@@ -16,6 +16,7 @@ BASE = {
 CATALOG = {
     path: (401, {"error": "unauthorized"}) for path in (
         "/api/v1/catalog/groups", "/api/v1/admin/catalog/groups",
+        "/api/v1/catalog/search-index", "/api/v1/admin/catalog/search-index",
         "/api/v1/me/invoice", "/api/v1/me/address-locations",
     )
 }
@@ -53,6 +54,11 @@ class SmokeTests(unittest.TestCase):
 
     def test_catalog_runtime_passes_without_auth_or_schema_writes(self):
         self.assertEqual(self.check({**BASE, **CATALOG}, True), [*BASE, *CATALOG])
+
+    def test_catalog_gate_requires_both_search_index_routes(self):
+        for missing in ("/api/v1/catalog/search-index", "/api/v1/admin/catalog/search-index"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, missing):
+                self.check({**BASE, **{p: v for p, v in CATALOG.items() if p != missing}}, True)
 
     def test_catalog_gate_rejects_baseline_runtime(self):
         with self.assertRaisesRegex(RuntimeError, "/api/v1/catalog/groups"):

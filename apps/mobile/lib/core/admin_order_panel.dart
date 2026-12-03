@@ -573,10 +573,12 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
       final reply=await CatalogSearch(widget.client.api,catalogCall).page(query:term,groupId:group,
         offset:more?next!:0,sellableOnly:true);
       final data=rows(reply.data['products']);
-      if(mounted&&term==query.text.trim())setState((){
-        groups=availableGroups;groupId=group;
-        products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
-      });
+      if(mounted&&term==query.text.trim()){
+        setState((){
+          groups=availableGroups;groupId=group;
+          products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
+        });
+      }
     }catch(e){fail(e);}finally{
       if(mounted){
         setState((){busy=false;reading=false;});

@@ -86,7 +86,9 @@ AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
     if (groupId != null && p['groupId'] != groupId) continue;
     final variants = _rows(p['searchVariants']);
     if (sellableOnly && (p['active'] != true || p['groupActive'] != true ||
-        (p['hasVariants'] == true && !variants.any((v) => v['active'] == true)))) continue;
+        (p['hasVariants'] == true && !variants.any((v) => v['active'] == true)))) {
+      continue;
+    }
     final match = term.isEmpty ? (6, null as String?, null as int?) : _rank(p, term, tokens, sellableOnly: sellableOnly);
     if (match == null) continue;
     final summary = <String,dynamic>{...p}..remove('searchVariants');
