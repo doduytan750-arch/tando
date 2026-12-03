@@ -164,6 +164,16 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal(revocations,1);assert.deepEqual(await cookies(),[]);
     const restored=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
     assert.deepEqual(restored,{status:200,body:{session:null}});
+    // A new login for the SAME account must survive an old tab's retry.
+    const next=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    const nextHandle=next.body.session;
+    assert.notEqual(nextHandle,handle);
+    const stale=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
+    assert.deepEqual(stale,{status:200,body:{ok:true,outcome:"superseded",revocationConfirmed:false}});
+    assert.equal(revocations,1);
+    assert.equal((await cookies()).length,1);
+    const nextRestore=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(nextRestore,{status:200,body:{session:nextHandle}});
   }finally{
     cdp?.socket.close();
     if(chrome && chrome.exitCode===null && chrome.signalCode===null){

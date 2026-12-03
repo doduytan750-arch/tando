@@ -291,6 +291,10 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         // No automatic retry may acquire a NEW logout target. Only an explicit
         // device-clear action can select the currently presented cookie.
         if (!explicitBrowserClear) throw const AuthFailure('session_check');
+        // Persist a blocked (NOT authorized-to-logout) marker so reloading
+        // this tab cannot silently restore after a failed explicit clear.
+        await store.beginLogout(browserRestoreHandle);
+        await store.clear();
         final target = await _browserTarget();
         if (target == null) {
           await store.clear();

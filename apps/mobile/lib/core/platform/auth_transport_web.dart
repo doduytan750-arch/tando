@@ -24,12 +24,14 @@ class _CookieSessionStore implements BrowserSessionStore {
   String? get pendingLogout {
     String? value = _pending;
     try { value ??= _sessionStorage.getItem(_logoutKey); } catch (_) {}
-    return value != null && browserAccountId(value) != null ? value : null;
+    return value == browserRestoreHandle || (value != null && browserAccountId(value) != null)
+        ? value : null;
   }
 
   @override
   Future<void> beginLogout(String handle) async {
-    if (browserAccountId(handle) == null) {
+    // The restore sentinel is a blocked intent, never sent to logout.
+    if (handle != browserRestoreHandle && browserAccountId(handle) == null) {
       throw const AuthFailure('storage');
     }
     _pending = handle;

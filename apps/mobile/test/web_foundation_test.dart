@@ -160,7 +160,8 @@ void main() {
       expect(find.byType(TextFormField), findsNothing);
       await tester.tap(find.text('Xóa phiên trên thiết bị'));
       await tester.pumpAndSettle();
-      expect(store.pendingLogout,isNull);
+      expect(store.pendingLogout,browserRestoreHandle);
+      expect((defaultSessionStore() as BrowserSessionStore).pendingLogout,browserRestoreHandle);
       expect(find.byType(TextFormField), findsNothing);
       api.reachable = true;
       await tester.tap(find.text('Thử lại'));
