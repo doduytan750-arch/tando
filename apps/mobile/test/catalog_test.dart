@@ -49,6 +49,19 @@ void main() {
     expect(CatalogImages.valid('../admin/signing'), isFalse);
   });
 
+  test('carton notes remain informational and exact-SKU scoped', () {
+    final p = <String, dynamic>{'hasVariants': true,
+      'description': 'Thông tin mẫu\nSKU FIXTURE-A: 1 thùng: 6 chai\nSKU FIXTURE-B: 1 thùng: 12 chai'};
+    expect(catalogDescription(p), 'Thông tin mẫu');
+    expect(catalogPackNote(p, 'FIXTURE-A'), '1 thùng: 6 chai');
+    expect(catalogPackNote(p, 'FIXTURE-B'), '1 thùng: 12 chai');
+    expect(catalogPackNote(p, 'OTHER'), isEmpty);
+    expect(catalogPackNote(p), isEmpty);
+    expect(catalogPackNote({'description': '1 thùng: 12 chai'}), '1 thùng: 12 chai');
+    expect(internalCatalogSku('TD-FAM-AABBCCDDEEFF'), isTrue);
+    expect(internalCatalogSku('FIXTURE-A'), isFalse);
+  });
+
   testWidgets('customer product detail popup shows description and each variant price', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: CatalogPanel(
       admin: false, api: CatalogFixture(), token: 'fixture.signed', sessionError: (_) => fail('unexpected auth failure'),

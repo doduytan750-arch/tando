@@ -86,8 +86,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 infra/compute/turso_gate.py
+      - name: Verify or insert initial catalog from private reviewed payload
+        if: steps.recheck.outputs.mode == 'check-catalog' || steps.recheck.outputs.mode == 'seed-catalog'
+        working-directory: backend
+        env:
+          MODE: ${{ steps.recheck.outputs.mode }}
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+          TANDO_INITIAL_CATALOG: ${{ secrets.TANDO_INITIAL_CATALOG }}
+        run: node scripts/initial-catalog.mjs "$MODE"
       - name: Inspect or apply a pinned migration to the fixed Turso database
-        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish'
+        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog'
         working-directory: backend
         env:
           MODE: ${{ steps.recheck.outputs.mode }}

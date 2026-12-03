@@ -38,6 +38,25 @@ class TursoGateTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(RuntimeError):
                 turso_gate.authorize(*self.owner(body))
 
+    def test_initial_catalog_owner_commands(self):
+        for command, mode in [
+            ("/turso check-catalog " + SHA, "check-catalog"),
+            ("/turso seed-catalog " + SHA + " backup-confirmed", "seed-catalog"),
+        ]:
+            env, event = self.owner(command)
+            self.assertEqual(turso_gate.authorize(env, event)[0], mode)
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize({**env, "GITHUB_ACTOR_ID": "1"}, event)
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize({**env, "GITHUB_RUN_ATTEMPT": "2"}, event)
+        for body in ["/turso seed-catalog " + SHA,
+                     "/turso seed-catalog " + HEAD + " backup-confirmed",
+                     "/turso seed-catalog " + SHA + " backup-confirmed\n",
+                     "/turso check-catalog " + HEAD,
+                     "/turso check-catalog " + SHA + " extra"]:
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(body))
+
     def test_ordering_empty_recovery_requires_separate_mode(self):
         cmd = "/turso migrate-ordering " + SHA + " verify-empty-recovery"
         env, event = self.owner(cmd)
