@@ -189,6 +189,37 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a timed-out recheck preserves a validated mandatory offer until fresh policy', (tester) async {
+    final client = FakeClient()..offer = offer(required: true);
+    var taps = 0;
+    await tester.pumpWidget(harness(client, business: () => taps++));
+    await tester.pumpAndSettle();
+    final pending = Completer<UpdateOffer?>();
+    client.pending = pending;
+    await tester.tap(find.text('Kiểm tra lại'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 41));
+    await tester.pumpAndSettle();
+    expect(find.text('Cần cập nhật để tiếp tục'), findsOneWidget);
+    expect(find.textContaining('quá thời gian'), findsOneWidget);
+    expect(find.text('Để sau'), findsNothing);
+    await tester.tap(find.text('Business'), warnIfMissed: false);
+    expect(taps, 0);
+    pending.complete(null);
+    client.pending = null;
+    client.offer = null;
+    await tester.pumpAndSettle();
+    expect(find.text('Cần cập nhật để tiếp tục'), findsOneWidget);
+    await tester.tap(find.text('Kiểm tra lại'));
+    await tester.pumpAndSettle();
+    expect(client.checks, 3);
+    expect(find.text('Cần cập nhật để tiếp tục'), findsNothing);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Business'));
+    expect(taps, 1);
+  });
+
   testWidgets('download and installer each need explicit tap', (tester) async {
     final client = FakeClient()..offer = offer();
     await tester.pumpWidget(harness(client));

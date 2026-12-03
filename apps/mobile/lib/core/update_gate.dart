@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
@@ -204,10 +205,18 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         }
         _message = offer == null && _manualChecking ? 'Chưa có bản cập nhật mới.' : null;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      // No fresh, validated policy: do not block business use on network failure.
       setState(() {
+        // A Dart deadline only means the platform operation is still
+        // unanswered. Do not revoke an already validated mandatory policy
+        // on that deadline. Keep retry/install available once _checking ends.
+        if (error is TimeoutException && _required) {
+          _message = 'Kiểm tra bản cập nhật quá thời gian. Hãy thử lại.';
+          return;
+        }
+        // Preserve the existing behavior for completed native failures and
+        // for checks without a validated mandatory policy.
         _offer = null;
         _ready = false;
         _progress = null;

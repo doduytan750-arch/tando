@@ -9,3 +9,5 @@ Refs #1, #56, #63 and PR #65. Admin 0.1.9+10 has already been published; immutab
 - Regression tests cover CI/receipt rechecks, compact cards with long identifiers and text scaling, update geometry, status dismissal and login-only artwork. Physical Android update/FCM/UI acceptance is still required. No live database changes or web publication in this PR.
 
 Review follow-up: a manual check may be dismissed while native work continues; a returned optional offer stays dismissed, while a validated mandatory offer still blocks. Bound native checks to 40 seconds and ignore replies after timeout. Optional offers can also be hidden during download/install without cancelling native work. Tests cover dismissing retry errors, pending checks, mandatory offers and late replies after timeout.
+
+A Dart check deadline preserves a previously validated mandatory offer, including retry controls; a late reply cannot clear it. A subsequent fresh check reconciles the policy. Existing handling of completed native errors is unchanged. Added regression coverage.
