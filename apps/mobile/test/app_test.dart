@@ -297,6 +297,10 @@ void main() {
     await tap(tester,find.byTooltip('Ẩn mật khẩu'));
     expect(tester.widget<TextField>(password()).obscureText,isTrue);
     await tap(tester,find.byTooltip('Hiện mật khẩu'));
+    await tap(tester,find.widgetWithText(FilledButton,'Đăng nhập'));
+    expect(find.text('Email không hợp lệ'),findsOneWidget);
+    expect(tester.widget<TextField>(password()).obscureText,isTrue);
+    await tap(tester,find.byTooltip('Hiện mật khẩu'));
     await tap(tester,find.text('Tạo tài khoản'));
     expect(tester.widget<TextField>(password()).obscureText,isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -442,6 +446,8 @@ void main() {
     }
     expect(api.cartWrites,0);
     await tester.enterText(input,'100');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Lưu')).onPressed,isNotNull);
     await tap(tester,find.widgetWithText(FilledButton,'Lưu'));
     expect(api.quantity,100);
     expect(api.cartWrites,1);
