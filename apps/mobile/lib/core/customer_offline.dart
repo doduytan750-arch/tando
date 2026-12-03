@@ -152,29 +152,39 @@ class CustomerOffline{
     if(reply['state']=='disabled')_memoryOnly=true;
     return reply;
   }
+  OfflineSnapshot? _validRam(String key){
+    final cached=_ram[key];
+    final age=cached==null?-1:DateTime.now().millisecondsSinceEpoch-cached.savedAt;
+    return age>=0&&age<86400000?cached:null;
+  }
   Future<OfflineSnapshot?> readCatalog(String key)async{
+    // Check durable scope/tombstone even on a RAM hit.
     final reply=await _call('read',key);
-    if(reply['state']!='ok'||reply['value']==null){
-      final cached=_ram[key];
-      final age=cached==null?-1:DateTime.now().millisecondsSinceEpoch-cached.savedAt;
-      return age>=0&&age<86400000?cached:null;
-    }
+    final cached=_validRam(key);
+    if(reply['state']!='ok'||reply['value']==null)return cached;
     final data=_row(reply['value']),at=data['savedAt'];
-    if(at is! int)return null;
+    if(at is! int)return cached;
     try{
       final rows=key=='groups'?offlineGroups(data['data']):offlineCatalog(data['data']);
       final age=DateTime.now().millisecondsSinceEpoch-at;
-      if(age<0||age>=86400000)return null;
+      if(age<0||age>=86400000)return cached;
+      // A failed durable write may have left an older record. Keep the
+      // newest valid snapshot, including a newer RAM-only refresh.
+      if(cached!=null&&cached.savedAt>=at)return cached;
       return _ram[key]=OfflineSnapshot(at,rows);
-    }on AuthFailure{return null;}
+    }on AuthFailure{return cached;}
   }
   Future<void> saveCatalog(String key,List<OfflineRow> rows)async{
     final clean=key=='groups'?offlineGroups(rows):offlineCatalog(rows);
     if(utf8.encode(jsonEncode(clean)).length>(key=='groups'?128*1024:4*1024*1024))return;
-    await _call('write',key,clean);
-    // Keep a bounded L1 fallback even when a quota/transaction failure means
-    // L2 could not persist the new snapshot.
-    _ram[key]=OfflineSnapshot(DateTime.now().millisecondsSinceEpoch,clean);
+    final startedAt=DateTime.now().millisecondsSinceEpoch;
+    final reply=await _call('write',key,clean);
+    // The bridge returns the committed record's timestamp on success.
+    // On quota/transaction failure retain a bounded RAM-only snapshot.
+    final committedAt=reply['state']=='ok'?reply['value']:null;
+    final at=committedAt is int?committedAt:startedAt;
+    final current=_validRam(key);
+    if(current==null||current.savedAt<=at)_ram[key]=OfflineSnapshot(at,clean);
   }
   DraftSnapshot _decodeDraft(Object? value){
     if(value==null)return DraftSnapshot.empty;

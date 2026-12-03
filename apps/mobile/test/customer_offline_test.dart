@@ -44,13 +44,39 @@ void main(){
     await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
   });
 
+  test('a quota failure cannot replace the refreshed RAM catalog with stale IndexedDB',()async{
+    final oldAt=DateTime.now().millisecondsSinceEpoch-60000;
+    final old=<String,dynamic>{...product,'name':'Siro cũ'};
+    final refreshed=<String,dynamic>{...product,'name':'Siro mới'};
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      expect(key,'catalog');
+      if(op=='write'){
+        expect((value as List).single['name'],'Siro mới');
+        return {'state':'quota'};
+      }
+      expect(op,'read');
+      return {'state':'ok','value':{'savedAt':oldAt,'data':[old]}};
+    });
+    expect((await store.readCatalog('catalog'))!.rows.single['name'],'Siro cũ');
+    await store.saveCatalog('catalog',offlineCatalog([refreshed]));
+    final snapshot=(await store.readCatalog('catalog'))!;
+    expect(snapshot.rows.single['name'],'Siro mới');
+    expect(snapshot.savedAt,greaterThan(oldAt));
+    final result=filterCatalogIndex(snapshot.rows,query:'siro moi',offset:0);
+    expect((result.data['products'] as List).single['id'],'p1');
+    expect((filterCatalogIndex(snapshot.rows,query:'siro cu',offset:0).data['products'] as List),isEmpty);
+    expect(store.memoryOnly,isFalse);
+  });
+
   test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
     var failClear=true;
     final calls=<String>[];
     final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
       calls.add(op);
-      if(op=='read')return {'state':'ok','value':{
-        'savedAt':DateTime.now().millisecondsSinceEpoch,'data':{'version':'persisted','items':[line]}}};
+      if(op=='read'){
+        return {'state':'ok','value':{
+          'savedAt':DateTime.now().millisecondsSinceEpoch,'data':{'version':'persisted','items':[line]}}};
+      }
       if(op=='draftClear'){
         expect(value,{'version':'persisted'});
         return {'state':failClear?'error':'ok'};

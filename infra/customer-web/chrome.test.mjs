@@ -60,7 +60,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     const bridge=await readFile(new URL("../../apps/mobile/web/tando_auth.js",import.meta.url));
     const offlineBridge=await readFile(new URL("../../apps/mobile/web/tando_offline.js",import.meta.url));
     let origin,renewals=0,revocations=0;
-    const seen=[];
+    const seen=[], revoked=[];
     const provider=async(url,init)=>{
       const path=new URL(url).pathname;
       const cookie=init.headers.get("cookie");
@@ -71,7 +71,8 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
         return Response.json({user},{headers:{"Set-Cookie":name+"=first.signed"+flags}});
       }
       if(path.endsWith("/auth/logout")) {
-        assert.equal(cookie,name+"=renewed.signed");
+        assert.ok([name+"=first.signed",name+"=renewed.signed"].includes(cookie));
+        revoked.push(cookie);
         revocations++;
         return Response.json({ok:true});
       }
@@ -203,6 +204,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     const logout=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
     assert.deepEqual(logout,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
     assert.equal(revocations,1);assert.deepEqual(await cookies(),[]);
+    assert.deepEqual(revoked,[name+"=renewed.signed"]);
     assert.equal((await offline("read",handle,"draft")).state,"blocked");
     assert.equal((await offline("draftAdd",handle,"draft",[line])).state,"blocked");
     const restored=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
@@ -233,6 +235,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.deepEqual(failedCleanup,{status:503,body:{error:"offline_cleanup_pending"}});
     assert.deepEqual(await cookies(),[]);
     assert.equal(revocations,2);
+    assert.deepEqual(revoked,[name+"=renewed.signed",name+"=first.signed"]);
     await evaluate("globalThis.tandoOfflineRequest=originalOfflineRequest; true");
     assert.equal((await offline("read",nextHandle,"draft")).value.data.items[0].quantity,2);
     const retryCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);

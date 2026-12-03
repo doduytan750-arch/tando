@@ -75,13 +75,15 @@
     let tx;
     try{tx=db.transaction("records","readwrite");}catch{return status("disabled");}
     const store=tx.objectStore("records");
-    let result=status("error");
+    let result=status("error"), abortState="error";
     return new Promise(resolve=>{
       const timer=setTimeout(()=>{try{tx.abort();}catch{}},1800);
       const finish=value=>{clearTimeout(timer);resolve(value);};
       tx.oncomplete=()=>finish(result);
-      tx.onabort=()=>finish(status(tx.error?.name==="QuotaExceededError"?"quota":"error"));
-      tx.onerror=()=>{try{tx.abort();}catch{}};
+      tx.onabort=()=>finish(status(tx.error?.name==="QuotaExceededError"?"quota":abortState));
+      // Preserve the request error while allowing the transaction's default
+      // atomic abort, rather than converting a quota error to AbortError.
+      tx.onerror=event=>{if(event.target?.error?.name==="QuotaExceededError")abortState="quota";};
       (async()=>{
         const meta=await request(store.get("@scope"));
         if(op==="activate"){
@@ -109,7 +111,8 @@
         if(op==="read"){result=status("ok",old?{savedAt:old.savedAt,data:old.value}:null);return;}
         if(op==="write"&&key!=="draft"){
           if(!valid(key,payload)||!sizeOk(key,payload)){result=status("too_large");return;}
-          await request(store.put(entry(scope,key,payload)));result=status("ok");return;
+          const saved=entry(scope,key,payload);
+          await request(store.put(saved));result=status("ok",saved.savedAt);return;
         }
         if(key!=="draft"){result=status("error");return;}
         const draft=old?.value??empty();
@@ -135,7 +138,10 @@
         if(!sizeOk("draft",value)){result=status("limit");return;}
         await request(store.put(entry(scope,"draft",value)));
         result=status("ok",value);
-      })().catch(()=>{try{tx.abort();}catch{}});
+      })().catch(error=>{
+        if(error?.name==="QuotaExceededError")abortState="quota";
+        try{tx.abort();}catch{}
+      });
     });
   }
   globalThis.tandoOfflineRequest=async(op,scope,key,payload)=>{

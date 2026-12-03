@@ -143,18 +143,22 @@ Future<T> _waitFor<T>(Future<T> work, CatalogReadRequest? request) =>
 class CatalogIndexFlight {
   Future<CatalogIndexSnapshot>? _flight;
   int? _revision;
+  bool _forced = false;
   bool _closed = false;
 
   void close() { _closed = true; }
   void _checkOpen() { if (_closed) throw const CatalogSearchSuperseded(); }
 
   Future<CatalogIndexSnapshot> load(int? revision,
-      Future<CatalogIndexSnapshot> Function() fetch) {
+      Future<CatalogIndexSnapshot> Function() fetch,{bool forceNetwork=false}) {
     _checkOpen();
     final existing = _flight;
-    if (existing != null && _revision == revision) return existing;
+    // Ordinary searches may share an already-forced load. A forced refresh
+    // must never join an ordinary flight that can return a cached snapshot.
+    if (existing != null && _revision == revision && (!forceNetwork || _forced)) return existing;
     final pending = fetch();
     _revision = revision;
+    _forced = forceNetwork;
     _flight = pending;
     void clear() { if (identical(_flight, pending)) _flight = null; }
     // Also observe errors when every waiting query has been superseded.
@@ -312,7 +316,7 @@ class CatalogSearch {
       throw const AuthFailure('data_changed');
     }
     _snapshotRevision = revision;
-    final pending = _pending ??= _indexFlight.load(revision,_load);
+    final pending = _pending ??= _indexFlight.load(revision,_load,forceNetwork:forceNetwork);
     late final CatalogIndexSnapshot snapshot;
     try {
       snapshot = await _waitFor(pending,request);
