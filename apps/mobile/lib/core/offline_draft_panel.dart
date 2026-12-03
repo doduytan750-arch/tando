@@ -76,15 +76,15 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
         await widget.apply(online,[for(final x in claimed.items){
           'productId':x['productId'],'variantId':x['variantId'],'quantity':x['quantity']}]);
       }on AuthFailure catch(e){
-        // The backend guarantees these transaction rejections did not commit.
-        // Unlock the exact claimed revision, preserving every draft item.
+        // Only a proven pre-dispatch rejection or explicit non-commit
+        // permits unlocking the exact claim and preserving every draft item.
         if(draftTransferRejected(e)){
           try{
             final released=await store.releaseDraft(claimed);
             if(mounted)setState(()=>draft=released);
           }catch(_){
             if(mounted){
-              setState(()=>error='Máy chủ đã từ chối chuyển giỏ: ${authMessage(e)} Chưa mở khóa được nháp. Tải lại hoặc kiểm tra giỏ online.');
+              setState(()=>error='Chuyển giỏ chưa được thực hiện: ${authMessage(e)} Chưa mở khóa được nháp. Tải lại hoặc kiểm tra giỏ online.');
             }
             return;
           }

@@ -260,12 +260,32 @@ class SessionManager implements AuthApi {
     }
   }
 
+  /// Only the draft transfer needs proof that a local session barrier
+  /// rejected the PUT before transport invocation. After dispatch, preserve
+  /// all original errors, even if their code matches a local rejection.
+  Future<AuthReply> transferDraftCart(String token, Map<String,Object?> body) async {
+    var dispatched=false;
+    try {
+      return await _call('/api/v1/me/cart',method:'PUT',body:body,token:token,
+        onDispatch:()=>dispatched=true);
+    } on AuthFailure catch (error) {
+      if(!dispatched)throw DraftTransferNotDispatched(error);
+      rethrow;
+    }
+  }
+
   @override
   Future<AuthReply> call(String path, {String method = 'GET',
-      Map<String, Object?>? body, String? token}) async {
+      Map<String, Object?>? body, String? token}) =>
+    _call(path,method:method,body:body,token:token);
+
+  Future<AuthReply> _call(String path, {required String method,
+      Map<String,Object?>? body,String? token,void Function()? onDispatch}) async {
     final policy = _readPolicy(path, method, body);
-    Future<AuthReply> send() => request(token, (used) =>
-        transport.call(path, method: method, body: body, token: used));
+    Future<AuthReply> send() => request(token, (used) {
+      onDispatch?.call();
+      return transport.call(path, method: method, body: body, token: used);
+    });
     if (policy != null) {
       // A cache hit must not bypass the existing session barrier, including
       // storage rotation and foreground revalidation. Never key on a bearer.

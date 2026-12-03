@@ -117,10 +117,16 @@ Future<OfflineRow> _bridge(String op,String scope,String key,[Object? value])asy
 }
 typedef OfflineOperation = Future<OfflineRow> Function(String op,String scope,String key,[Object? value]);
 
-/// These exact HTTP 400 errors are returned by the cart transaction before
-/// commit. Network errors, malformed replies and unknown outcomes never qualify.
-bool draftTransferRejected(Object error)=>error is AuthFailure&&error.status==400&&
-    const {'cart_changed','product_unavailable','cart_limit'}.contains(error.code);
+/// Produced only by SessionManager before invoking the draft PUT transport.
+class DraftTransferNotDispatched extends AuthFailure {
+  DraftTransferNotDispatched(AuthFailure error):super(error.code,error.status,error.renewedToken);
+}
+
+/// Local pre-dispatch rejection or exact HTTP 400 cart rejection proves no
+/// cart write. Network errors, malformed replies and unknown outcomes do not.
+bool draftTransferRejected(Object error)=>error is DraftTransferNotDispatched||
+    (error is AuthFailure&&error.status==400&&
+      const {'cart_changed','product_unavailable','cart_limit'}.contains(error.code));
 
 /// One already online-validated login. Storage is never an auth authority.
 class CustomerOffline{
