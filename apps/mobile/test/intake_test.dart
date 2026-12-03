@@ -98,6 +98,26 @@ class DelayedInboxFixture extends IntakeFixture {
   }
 }
 
+class PagedInboxFixture extends IntakeFixture {
+  Completer<AuthReply>? pendingPage;
+  int pageReads=0;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/notifications'){
+      final reply=await super.call(path,method:method,body:body,token:token);
+      return AuthReply({...reply.data,'nextOffset':20});
+    }
+    if(path=='/api/v1/me/notifications/search'){
+      pageReads++;
+      expect(body?['offset'],20);
+      final pending=pendingPage;
+      if(pending!=null)return pending.future;
+      return AuthReply({'notifications':[],'unread':unread,'nextOffset':null});
+    }
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
+
 class NativeNoticeFixture extends TandoAuthApi {
   final fixture=IntakeFixture();
   int inboxFailures=0;
@@ -261,7 +281,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('earlier inbox response cannot block a later pending bell request', (tester)async{
+  for(final failBell in [false,true]){
+    testWidgets('newest successful unread request wins even if a newer request fails: $failBell', (tester)async{
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final api=DelayedInboxFixture(holdBell:true);
     final badge=find.byKey(const ValueKey('notification-count-badge'));
@@ -280,13 +301,47 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
     expect(api.reads,3);
-    // The older inbox request finishes first, but it no longer owns the badge.
+    // Keep a valid count while the newer request is still in flight.
     api.pending.complete(const AuthReply({'notifications':[],'unread':4,'nextOffset':null}));
     await tester.pumpAndSettle();
-    expect(count(),1);
-    api.bellPending.complete(const AuthReply({'notifications':[],'unread':2,'nextOffset':null}));
+    expect(count(),4);
+    if(failBell){
+      api.bellPending.completeError(const AuthFailure('unavailable',503));
+    }else{
+      api.bellPending.complete(const AuthReply({'notifications':[],'unread':2,'nextOffset':null}));
+    }
     await tester.pumpAndSettle();
-    expect(count(),2);
+    expect(count(),failBell?4:2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('first page updates unread even when retained pagination fails', (tester)async{
+    final api=PagedInboxFixture();
+    final badge=find.byKey(const ValueKey('notification-count-badge'));
+    int count()=>tester.widget<RedCountBadge>(badge).count;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(appBar:AppBar(actions:[
+      NotificationBell(api:api,account:const AuthAccount(id:'u',email:'qa@example.invalid',role:'ADMIN'),
+        token:'fixture.signed',sessionError:(_)=>fail('session'),openOrder:(_){}),
+    ]))));
+    await tester.pumpAndSettle();
+    expect(count(),1);
+    await tester.tap(find.byTooltip('Thông báo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xem thêm'));
+    await tester.pumpAndSettle();
+    expect(api.pageReads,1);
+    api.unread=5;
+    api.pendingPage=Completer<AuthReply>();
+    await tester.tap(find.text('Tải lại'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:700));
+    expect(api.pageReads,2);
+    expect(count(),5);
+    api.pendingPage!.completeError(const AuthFailure('unavailable',503));
+    await tester.pumpAndSettle();
+    expect(count(),5);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

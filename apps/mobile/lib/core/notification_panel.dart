@@ -77,7 +77,7 @@ class NotificationBell extends StatefulWidget {
   State<NotificationBell> createState()=>_NotificationBellState();
 }
 class _NotificationBellState extends State<NotificationBell> with WidgetsBindingObserver {
-  int unread=0, pulse=0, _countSerial=0;
+  int unread=0, pulse=0, _countSerial=0, _appliedCountSerial=0;
   int? _ownRevision;
   bool loading=false,registering=false,_again=false,_forceAgain=false,_haveInbox=false,_backgrounded=false;
   String? _marker,_latestId;
@@ -123,19 +123,18 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     api.invalidateReads(domains);
     _ownRevision=api.readRevision(ReadDomain.notifications);
   }
-  // Allocate the serial when a count request starts, not when it finishes.
-  // Older replies must never win regardless of response completion order.
+  // Order successful counts by request start, not completion. A pending or
+  // failed newer request must not discard an otherwise valid server count;
+  // once a newer count is published, an older response cannot replace it.
   int _beginCountRequest()=>++_countSerial;
-  void _applyUnread(int count){
-    if(!mounted||count<0)return;
+  void _publishUnread(int count,int serial){
+    if(!mounted||count<0||serial<=_appliedCountSerial)return;
+    _appliedCountSerial=serial;
     if(count==unread)return;
     setState((){
       if(count>unread)pulse++;
       unread=count;
     });
-  }
-  void _applyUnreadIfCurrent(int count,int serial){
-    if(serial==_countSerial)_applyUnread(count);
   }
   @override
   void dispose(){timer?.cancel();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
@@ -189,7 +188,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         }
         _haveInbox=true;
         _latestId=id;
-        _applyUnreadIfCurrent(count,serial);
+        _publishUnread(count,serial);
       }
     }catch(e){
       if(mounted&&e is AuthFailure&&e.invalidSession){
@@ -221,7 +220,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   Future<void> open()async{
     final id=await showDialog<String>(context:context,builder:(_)=>_InboxDialog(
       api:widget.api,token:widget.token,sessionError:widget.sessionError,
-      enablePush:enablePush,beginCountRequest:_beginCountRequest,onUnread:_applyUnreadIfCurrent));
+      enablePush:enablePush,beginCountRequest:_beginCountRequest,onUnread:_publishUnread));
     if(!mounted)return;
     if(id!=null)widget.openOrder(id);
     await refresh();
@@ -281,17 +280,21 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
     final serial=more?null:widget.beginCountRequest();
     setState((){busy=true;error=null;});
     try{
-      int? firstUnread;
       final reply=await retainedPages((offset)async{
         final page=await (offset==0?call('notifications'):
           call('notifications/search',method:'POST',body:{'offset':offset}));
-        if(offset==0&&page.data['unread'] is int)firstUnread=page.data['unread'] as int;
+        // The global unread count is already present on page one. Publish it
+        // independently of the retained list, whose later pages may fail.
+        if(mounted&&offset==0&&serial!=null){
+          retainedReadCheck();
+          final count=page.data['unread'];
+          if(count is int)widget.onUnread(count,serial);
+        }
         return page;
       },'notifications',retain?pages:1,start:more?next!:0);
       final data=rows(reply.data['notifications']);
       retainedReadCheck();
       if(mounted){
-        if(firstUnread!=null&&serial!=null)widget.onUnread(firstUnread!,serial);
         setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
           if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
       }
