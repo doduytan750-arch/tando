@@ -47,7 +47,9 @@ class _CustomerPopupCarouselState extends State<CustomerPopupCarousel> {
       });
     }
     if (changed || oldWidget.seconds != widget.seconds ||
-        oldWidget.running != widget.running) _restart();
+        oldWidget.running != widget.running) {
+      _restart();
+    }
   }
 
   void _restart() {

@@ -297,13 +297,15 @@ class _HomeAdminPanelState extends State<HomeAdminPanel> {
             decoration: InputDecoration(labelText: kind == 'hero' ? 'Chuyển ảnh sau (giây)' : 'Chuyển popup sau (giây)'),
             items: [for (var sec = 2; sec <= 60; sec++) DropdownMenuItem(value: sec, child: Text('$sec giây'))],
             onChanged: _busy ? null : (value) {
-              if (value != null) _change(() {
-                if (kind == 'hero') {
-                  draft.heroSlideSeconds = value;
-                } else {
-                  draft.popupSlideSeconds = value;
-                }
-              });
+              if (value != null) {
+                _change(() {
+                  if (kind == 'hero') {
+                    draft.heroSlideSeconds = value;
+                  } else {
+                    draft.popupSlideSeconds = value;
+                  }
+                });
+              }
             })),
         if (count == 0) const Padding(padding: EdgeInsets.all(8), child: Text('Chưa có nội dung.')),
         for (var i = 0; i < count; i++) list ? _itemRow(kind, i) : _featuredRow(kind, i),
