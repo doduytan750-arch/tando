@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
@@ -119,7 +120,7 @@ class AndroidUpdateClient implements UpdateClient {
 }
 
 typedef UpdateShellBuilder = Widget Function(
-  BuildContext context, VoidCallback? check, Widget? updatePanel,
+  BuildContext context, VoidCallback? check,
 );
 
 /// Android only. Web/iOS never calls Android channels or shows APK controls.
@@ -147,6 +148,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   String? _dismissed;
   String? _message;
   bool _checking = false;
+  bool _manualChecking = false;
   bool _downloading = false;
   bool _installing = false;
   bool _ready = false;
@@ -183,31 +185,45 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     if (!_enabled || _busy || !mounted) return;
     setState(() {
       _checking = true;
+      _manualChecking = manual;
       if (manual) {
         _dismissed = null;
         _message = null;
       }
     });
     try {
-      final offer = await _client.check();
+      // Bound the entire platform reply, including time in the native queue.
+      // The timeout does not cancel native work; any late reply is ignored.
+      final offer = await _client.check().timeout(const Duration(seconds: 40));
       if (!mounted) return;
       setState(() {
         _offer = offer;
         _ready = offer?.ready ?? false;
         _progress = null;
-        _message = offer == null && manual ? 'Chưa có bản cập nhật mới.' : null;
+        if (manual && !_manualChecking && offer != null && !offer.required) {
+          _dismissed = offer.key;
+        }
+        _message = offer == null && _manualChecking ? 'Chưa có bản cập nhật mới.' : null;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      // No fresh, validated policy: do not block business use on network failure.
       setState(() {
+        // A Dart deadline only means the platform operation is still
+        // unanswered. Do not revoke an already validated mandatory policy
+        // on that deadline. Keep retry/install available once _checking ends.
+        if (error is TimeoutException && _required) {
+          _message = 'Kiểm tra bản cập nhật quá thời gian. Hãy thử lại.';
+          return;
+        }
+        // Preserve the existing behavior for completed native failures and
+        // for checks without a validated mandatory policy.
         _offer = null;
         _ready = false;
         _progress = null;
-        _message = manual ? 'Không kiểm tra được bản cập nhật. Hãy thử lại.' : null;
+        _message = _manualChecking ? 'Không kiểm tra được bản cập nhật. Hãy thử lại.' : null;
       });
     } finally {
-      if (mounted) setState(() => _checking = false);
+      if (mounted) setState(() { _checking = false; _manualChecking = false; });
     }
   }
 
@@ -319,7 +335,9 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
                 ),
                 if (!full)
                   TextButton(
-                    onPressed: _busy ? null : () => setState(() => _dismissed = offer.key),
+                    // Hiding an optional offer does not cancel a native
+                    // download/install or make the offer mandatory.
+                    onPressed: () => setState(() => _dismissed = offer.key),
                     child: const Text('Để sau'),
                   ),
               ],
@@ -330,44 +348,85 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     );
   }
 
+  Widget _checkPanel() => Card(
+    margin: const EdgeInsets.all(12),
+    child: Padding(padding: const EdgeInsets.all(16), child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Cập nhật ứng dụng', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        if (_checking) ...[
+          const LinearProgressIndicator(),
+          const Text('Đang kiểm tra…'),
+          TextButton(
+            onPressed: () => setState(() {
+              _manualChecking = false;
+              _dismissed = _offer?.key;
+              _message = null;
+            }),
+            child: const Text('Đóng'),
+          ),
+        ] else ...[
+          Text(_message ?? ''),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            TextButton(onPressed: () => _check(manual: true), child: const Text('Kiểm tra lại')),
+            TextButton(onPressed: () => setState(() => _message = null), child: const Text('Đóng')),
+          ]),
+        ],
+      ],
+    )),
+  );
+
   @override
   Widget build(BuildContext context) {
-    if (!_enabled) return widget.builder(context, null, null);
+    if (!_enabled) return widget.builder(context, null);
     final offer = _offer;
     final required = _required && offer != null;
     Widget? panel;
-    if (offer != null && !required && _dismissed != offer.key) {
+    if (required) {
+      panel = _panel(offer, full: true);
+    } else if (_manualChecking) {
+      panel = _checkPanel();
+    } else if (offer != null && _dismissed != offer.key) {
       panel = _panel(offer, full: false);
     } else if (offer == null && _message != null) {
-      panel = Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(_message!),
-      );
+      panel = _checkPanel();
     }
-    final shell = widget.builder(context, _busy ? null : () => _check(manual: true), panel);
-    return Stack(
-      children: [
-        ExcludeSemantics(
-          excluding: required,
-          child: IgnorePointer(ignoring: required, child: shell),
-        ),
-        if (required)
-          Positioned.fill(
-            child: Material(
-              color: Theme.of(context).colorScheme.surface,
-              child: SafeArea(
-                child: Center(
-                  child: SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: _panel(offer, full: true),
+    final visible = panel != null;
+    final shell = widget.builder(context, _busy ? null : () => _check(manual: true));
+    // Never insert a variable-height update panel into the authenticated
+    // body or login form. Keep their constraints and state unchanged.
+    return Stack(fit: StackFit.expand, children: [
+      ExcludeFocus(excluding: visible, child: ExcludeSemantics(
+        excluding: visible,
+        child: IgnorePointer(ignoring: visible, child: shell),
+      )),
+      if (visible)
+        Positioned.fill(
+          child: BlockSemantics(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ModalBarrier(
+                  dismissible: false,
+                  color: required ? Theme.of(context).colorScheme.surface : Colors.black54,
+                ),
+                SafeArea(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(12),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: panel,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
-      ],
-    );
+        ),
+    ]);
   }
 }

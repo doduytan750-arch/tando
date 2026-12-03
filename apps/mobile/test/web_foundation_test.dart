@@ -88,9 +88,8 @@ void main() {
 
   testWidgets('Web cannot enable the APK update gate', (tester) async {
     await tester.pumpWidget(MaterialApp(home: UpdateGate(enabled: true,
-      builder: (context, check, panel) {
+      builder: (context, check) {
         expect(check, isNull);
-        expect(panel, isNull);
         return const Text('Browser shell');
       })));
     expect(find.text('Browser shell'), findsOneWidget);

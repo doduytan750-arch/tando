@@ -6,6 +6,7 @@ import 'package:tando/core/crm_panel.dart';
 
 class CrmFixture implements AuthApi {
   final calls=<String>[];
+  final extraCustomers=<Map<String,dynamic>>[];
   Map<String,Object?>? reportBody;
   final customer=<String,dynamic>{
     'id':'buyer','code':'KH-QA','name':'Khách mẫu','storeName':'','phone':'000','email':'qa@example.invalid',
@@ -16,7 +17,7 @@ class CrmFixture implements AuthApi {
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
     expect(token,'fixture.signed');
     calls.add(path);
-    if(path.endsWith('/customers/search'))return AuthReply({'customers':[customer],'nextOffset':null});
+    if(path.endsWith('/customers/search'))return AuthReply({'customers':[customer,...extraCustomers],'nextOffset':null});
     if(path.endsWith('/customers/buyer'))return AuthReply({'customer':customer});
     if(path.endsWith('/customers/buyer/orders'))return const AuthReply({'orders':[],'nextOffset':null});
     if(path.endsWith('/customers/buyer/skus'))return const AuthReply({'skus':[],'nextOffset':null});
@@ -47,6 +48,38 @@ void main(){
     expect(find.text('Email: qa@example.invalid'),findsOneWidget);
     await tester.tap(find.text('SKU đã mua'));await tester.pumpAndSettle();
     expect(api.calls,contains('/api/v1/admin/customers/buyer/skus'));
+  });
+  testWidgets('customer list cards stay compact with long data and different contacts', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360,900));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    final api=CrmFixture();
+    final longCode='KH-${List.filled(100,'X').join()}';
+    api.customer['code']=longCode;
+    api.extraCustomers.add({...api.customer,'id':'other','code':'KH-OTHER',
+      'name':List.filled(15,'Tên khách rất dài').join(' '),'phone':'0900000001',
+      'zalo':'0900000002','accountState':'PENDING',
+      'monthVnd':'9007199254740993','addresses':[{'address':'Địa chỉ mẫu'}]});
+    for(final scale in [1.0,1.8]){
+      await tester.pumpWidget(MaterialApp(
+        builder:(context,child)=>MediaQuery(data:MediaQuery.of(context).copyWith(
+          textScaler:TextScaler.linear(scale)),child:child!),
+        home:Scaffold(body:AdminCrmPanel(client:AdminOrderClient(api,'fixture.signed'),
+          sessionError:(_)=>fail('session'),openOrder:(_)=>fail('order')))));
+      await tester.pumpAndSettle();
+      final first=find.byKey(const ValueKey('customer-card:buyer'));
+      final other=find.byKey(const ValueKey('customer-card:other'));
+      expect(first,findsOneWidget);
+      expect(other,findsOneWidget);
+      expect(tester.getSize(first).height,tester.getSize(other).height);
+      expect(tester.getSize(first).height,lessThan(180));
+      expect(find.textContaining(longCode),findsNothing);
+      expect(find.text('Tháng: 10.000đ'),findsOneWidget);
+      expect(find.descendant(of:other,matching:find.byTooltip('Gọi khách')),findsOneWidget);
+      expect(find.descendant(of:other,matching:find.byTooltip('Zalo khách')),findsOneWidget);
+      expect(find.descendant(of:other,matching:find.byTooltip('Chỉ đường')),findsOneWidget);
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
   testWidgets('sales filters are sent to server and reconciliation failure is visible',(tester)async{
     final api=CrmFixture();

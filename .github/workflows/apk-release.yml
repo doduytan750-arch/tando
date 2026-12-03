@@ -24,9 +24,6 @@ on:
         description: "Release notes (required for publish)"
 permissions:
   contents: read
-concurrency:
-  group: tando-apk-production
-  cancel-in-progress: false
 jobs:
   gate:
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository == 'doduytan750-arch/tando' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.comment.user.id == 362975011 && (startsWith(github.event.comment.body, '/apk publish customer ') || startsWith(github.event.comment.body, '/apk publish admin '))))
@@ -63,6 +60,11 @@ jobs:
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_intake_rollout(os.environ["GITHUB_SHA"])'
   production:
     needs: gate
+    # Only an authorized release reaches the shared production queue.
+    # Ordinary issue comments must not replace a pending signed APK job.
+    concurrency:
+      group: tando-apk-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: apk-production
@@ -86,6 +88,14 @@ jobs:
           set -euo pipefail
           python3 apps/mobile/scripts/check_release_approval.py authorized
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
+      - name: Recheck exact-main production API and verified intake schema after queue
+        if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_intake_rollout(os.environ["GITHUB_SHA"])'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         if: github.event_name == 'issue_comment' || inputs.operation != 'verify'
         with:

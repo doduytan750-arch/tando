@@ -14,14 +14,13 @@ enum _Mode { login, signup, verify, forgot, reset }
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key, required this.admin, required this.api,
-    required this.store, required this.builder, this.checkUpdate, this.updatePanel});
+    required this.store, required this.builder, this.checkUpdate});
 
   final bool admin;
   final AuthApi api;
   final SessionStore store;
   final AuthenticatedBuilder builder;
   final VoidCallback? checkUpdate;
-  final Widget? updatePanel;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -455,14 +454,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
               icon: const Icon(Icons.system_update_outlined)),
       ]),
       body: Stack(fit: StackFit.expand, children: [
-        LoginBackdrop(admin: widget.admin),
+        if (widget.admin || (mode == _Mode.login && !_locked))
+          LoginBackdrop(admin: widget.admin),
         SafeArea(child: Center(child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
           child: GlassSurface(opacity: .92, radius: 24, child: Padding(
             padding: const EdgeInsets.all(18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ?widget.updatePanel,
             Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
             const SizedBox(height: 12),
             Text(_locked ? 'Kiểm tra phiên đăng nhập' : title,
