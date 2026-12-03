@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'catalog_panel.dart' show asText, money;
 import 'customer_actions.dart' show contactNumber;
 import 'order_presentation.dart';
-import 'ordering_panel.dart' show OrderCodeLabel, orderStatus, orderStatusPalette, orderTime;
+import 'ordering_panel.dart' show OrderCodeLabel, orderStatus, orderStatusPalette;
 
 /// Both actions have the same 34dp artwork, centered in 48dp touch targets.
 class AdminOrderAction extends StatelessWidget{
@@ -75,13 +75,13 @@ class AdminOrderCard extends StatelessWidget{
             else Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
               Expanded(flex:5,child:name),const SizedBox(width:8),
               Flexible(flex:4,child:Align(alignment:Alignment.topRight,
-                child:FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerRight,child:price))),
+                child:Padding(padding:const EdgeInsets.only(right:7),child:FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerRight,child:price)))),
             ]),
             const SizedBox(height:4),
             if(narrow)...[meta,Align(alignment:Alignment.centerRight,child:status)]
             else Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
-              Expanded(child:meta),const SizedBox(width:6),
-              Flexible(child:status),
+              Expanded(flex:2,child:meta),const SizedBox(width:6),
+              Flexible(child:Padding(padding:const EdgeInsets.only(right:7),child:status)),
             ]),
             Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
               Expanded(child:Text(contact,style:secondary,maxLines:2,overflow:TextOverflow.ellipsis)),

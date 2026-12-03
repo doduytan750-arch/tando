@@ -100,7 +100,14 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal(await db.customerChange.count({where:{customerId:id,kind:"ACTIVATE"}}),1);
     assert.equal((await call("admin/customers/"+id,"admin")).data.customer.lifetimeVnd,"14000");
     assert.equal(await db.orderStatusHistory.count({where:{orderId:o.id,actorId:admin.id}}),4);
+    const legacy=await db.order.create({data:{customerId:id,code:"DH-987654321012",idempotencyKey:randomUUID(),
+      totalVnd:0n,recipient:"Legacy",phone:"",addressSnapshot:"Nhận trực tiếp",status:"CANCELLED"}});
+    const legacyDetail=await call("admin/orders/"+legacy.id,"admin");
+    assert.equal(legacyDetail.status,200);assert.equal(legacyDetail.data.order.customerIdentity,null);
+    assert.equal(legacyDetail.data.order.code,"DH-987654321012");
     const newOrder=await call("admin/orders/create","admin",{...order,operationId:randomUUID()});assert.equal(newOrder.status,200);
+    assert.equal(Number(newOrder.data.order.code.slice(3)),Number(o.code.slice(3))+1);
+    assert.deepEqual(newOrder.data.order.customerIdentity,{name:"LOT07A Renamed",storeName:"LOT07A New Shop"});
     assert.equal(await db.notification.count({where:{orderId:newOrder.data.order.id,userId:linked.userId!}}),1);
     const second=await call("admin/customers/create","admin",{...create,operationId:randomUUID()});
     assert.equal(second.status,200);
