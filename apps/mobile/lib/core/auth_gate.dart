@@ -72,6 +72,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Mask the signed-out password as soon as the app loses focus.
+    // Keep authenticated session revalidation limited to real backgrounding.
+    if (state != AppLifecycleState.resumed && _showPassword) {
+      setState(() => _showPassword = false);
+    }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _backgrounded = true;
       _scope?.pause();
@@ -417,6 +422,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       controller: controller,
       enabled: !_busy,
       obscureText: secret && !_showPassword,
+      // Revealing is for visual verification, not exporting credentials.
+      // Keep the normal masked-field paste behavior when hidden.
+      enableInteractiveSelection: !secret || !_showPassword,
       autocorrect: !secret,
       enableSuggestions: !secret,
       keyboardType: keyboard,
