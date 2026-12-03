@@ -82,6 +82,16 @@ class ColdPickerFixture extends PickerFixture {
     return super.call(path,method:method,body:body,token:token);
   }
 }
+class DelayedInboxFixture extends IntakeFixture {
+  final pending=Completer<AuthReply>();
+  int reads=0;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/notifications'&&++reads==2)return pending.future;
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
+
 class NativeNoticeFixture extends TandoAuthApi {
   final fixture=IntakeFixture();
   @override
@@ -209,6 +219,33 @@ void main() {
     expect(opened,'o');
     expect(api.unread,0);
     expect(tester.widget<RedCountBadge>(badge).count,0);
+  });
+
+  testWidgets('late inbox count cannot overwrite newer bell refresh', (tester)async{
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final api=DelayedInboxFixture();
+    final badge=find.byKey(const ValueKey('notification-count-badge'));
+    int count()=>tester.widget<RedCountBadge>(badge).count;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(appBar:AppBar(actions:[
+      NotificationBell(api:api,account:const AuthAccount(id:'u',email:'qa@example.invalid',role:'ADMIN'),
+        token:'fixture.signed',sessionError:(_)=>fail('session'),openOrder:(_){}),
+    ]))));
+    await tester.pumpAndSettle();
+    expect(count(),1);
+    await tester.tap(find.byTooltip('Thông báo'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:300));
+    expect(api.reads,2);
+    api.unread=2;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:700));
+    expect(count(),2);
+    api.pending.complete(const AuthReply({'notifications':[],'unread':1,'nextOffset':null}));
+    await tester.pumpAndSettle();
+    expect(count(),2);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('native push marker refreshes unread once and read-all clears the badge', (tester)async{

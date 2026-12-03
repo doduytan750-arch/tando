@@ -282,7 +282,9 @@ class SessionManager implements AuthApi {
   void _observeCart(String path, AuthReply reply) {
     if (_closed || invalidated ||
         (path != '/api/v1/me/cart' &&
-          !RegExp(r'^/api/v1/me/orders/[A-Za-z0-9_-]{1,100}/reorder$').hasMatch(path))) return;
+          !RegExp(r'^/api/v1/me/orders/[A-Za-z0-9_-]{1,100}/reorder$').hasMatch(path))) {
+      return;
+    }
     final cart = reply.data['cart'];
     if (cart is! Map) return;
     final lines = cart['lines'];
@@ -302,7 +304,10 @@ class SessionManager implements AuthApi {
   Duration get readTime => _reads.clock();
   int readExpiryRevision(ReadDomain domain) => _reads.expiryRevision(domain);
   void invalidateReads(Set<ReadDomain> domains, {bool notify = true}) {
-    if (!_closed && !invalidated) _reads.invalidate(domains, notify: notify);
+    if (!_closed && !invalidated) {
+      _reads.invalidate(domains, notify: notify);
+      if (domains.contains(ReadDomain.cart)) _cartQuantity.value = null;
+    }
   }
   String _token;
   String get currentToken => _token;
@@ -519,6 +524,11 @@ class SessionManager implements AuthApi {
       _reads.endWrite(domains, write);
       if (unchanged && !_reads.hasWrites(ReadDomain.cart) && result != null) {
         _observeCart(path, result);
+      }
+      // Hide the previous count when a write has left the cart uncertain.
+      // A failed reconciliation must not leave an outdated number visible.
+      if (cartRevision != null && !cartQuantityCurrent) {
+        _cartQuantity.value = null;
       }
     }
   }

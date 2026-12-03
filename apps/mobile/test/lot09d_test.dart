@@ -108,14 +108,15 @@ class HomeFixture implements AuthApi {
 }
 
 Future<void> mount(WidgetTester tester, HomeFixture api, {ValueNotifier<bool>? visible,
-    ValueChanged<String>? openOrder, bool narrow = false}) async {
+    ValueChanged<String>? openOrder, bool narrow = false, bool bold = false}) async {
   final panel = CustomerHomePanel(api: api, token: 'fixture.signed',
     monotonicNow: api.elapsed, sessionError: (_) => fail('session'),
     openOrders: () {}, openCart: () {},
     openOrder: openOrder ?? (_) {});
   await tester.pumpWidget(MaterialApp(
-    builder: narrow ? (context, child) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)), child: child!) : null,
+    builder: narrow || bold ? (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: TextScaler.linear(narrow ? 1.8 : 1.0), boldText: bold), child: child!) : null,
     home: Scaffold(body: visible == null ? panel : ValueListenableBuilder<bool>(
       valueListenable: visible, child: panel,
       builder: (_, value, child) => Offstage(offstage: !value, child: TickerMode(enabled: value, child: child!)),
@@ -219,8 +220,8 @@ void main() {
   testWidgets('featured products fit actual text without an oversized bottom gap', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390,720));
     addTearDown(()=>tester.binding.setSurfaceSize(null));
-    for(final narrow in [false,true]){
-      await mount(tester,HomeFixture(clock(tester),campaign:false,featured:true),narrow:narrow);
+    for(final (narrow,bold) in [(false,false),(true,false),(true,true)]){
+      await mount(tester,HomeFixture(clock(tester),campaign:false,featured:true),narrow:narrow,bold:bold);
       final strip=find.byKey(const ValueKey('featured-product-strip'));
       final price=find.descendant(of:strip,matching:find.text('12.000đ / Chai'));
       expect(price,findsOneWidget);

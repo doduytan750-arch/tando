@@ -5,3 +5,5 @@ Tracks #56 and #1, after merged #61 (3237aab).
 - Remove the duplicate home support card, leave the shell ContactButton. Keep featured product images lazy, size the strip using actual bounded title/price text (including scaled fonts), not a fixed oversized text reservation.
 - Regression tests cover count updates, cart mutation race/checkout reconciliation, simulated native marker and read-all, home layout at two font scales. Actual FCM delivery on physical device, layout and latency/quota measurement remain UAT tasks.
 - Version remains 0.1.9+10; no production write or APK publication before exact-head CI/review, merge, exact-main CI, production API deploy, schema verification and signed releases.
+
+Review follow-up: match the text-height measurement to accessibility bold text, guard all inbox count callbacks with the bell serial captured before the request, and hide an uncertain cart count when reconciliation is needed. Added regressions for late inbox results and unsuccessful cart reconciliation; expanded layout test to bold text. Fixed three analyzer brace lints without altering CI gates.

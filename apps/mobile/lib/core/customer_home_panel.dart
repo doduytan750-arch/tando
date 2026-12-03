@@ -454,7 +454,8 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       // off-screen image widgets. Size to the tallest actual product content.
       double textHeight(String value, TextStyle? style) {
         final painter = TextPainter(text: TextSpan(text: value,
-          style: DefaultTextStyle.of(context).style.merge(style)),
+          style: DefaultTextStyle.of(context).style.merge(style)
+            .merge(MediaQuery.boldTextOf(context) ? const TextStyle(fontWeight: FontWeight.bold) : null)),
           maxLines: 2, ellipsis: '…', textDirection: Directionality.of(context),
           textScaler: scaler, locale: Localizations.maybeLocaleOf(context))
           ..layout(maxWidth: width - 16);

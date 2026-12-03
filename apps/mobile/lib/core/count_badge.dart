@@ -40,7 +40,9 @@ class _CartBadgeButtonState extends State<CartBadgeButton> with WidgetsBindingOb
     WidgetsBinding.instance.addObserver(this);
     _changes = widget.session.readChanges.listen((domains) {
       if (mounted && !_backgrounded && domains.contains(ReadDomain.cart) &&
-          !widget.session.cartQuantityCurrent) unawaited(_refresh());
+          !widget.session.cartQuantityCurrent) {
+        unawaited(_refresh());
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_refresh());

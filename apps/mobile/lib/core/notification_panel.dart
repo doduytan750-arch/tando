@@ -96,7 +96,9 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     if(api is SessionManager){
       _changes=api.readChanges.listen((domains){
         if(mounted&&domains.contains(ReadDomain.notifications)&&
-            api.readRevision(ReadDomain.notifications)!=_ownRevision)refresh();
+            api.readRevision(ReadDomain.notifications)!=_ownRevision){
+          refresh();
+        }
       });
     }
     if(supportsNativeAuth(api)) {
@@ -129,6 +131,9 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       if(count>unread)pulse++;
       unread=count;
     });
+  }
+  void _applyUnreadIfCurrent(int count,int serial){
+    if(serial==_countSerial)_applyUnread(count);
   }
   @override
   void dispose(){timer?.cancel();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
@@ -181,7 +186,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         }
         _haveInbox=true;
         _latestId=id;
-        if(serial==_countSerial)_applyUnread(count);
+        _applyUnreadIfCurrent(count,serial);
       }
     }catch(e){if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
     finally{
@@ -202,7 +207,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   Future<void> open()async{
     final id=await showDialog<String>(context:context,builder:(_)=>_InboxDialog(
       api:widget.api,token:widget.token,sessionError:widget.sessionError,
-      enablePush:enablePush,onUnread:_applyUnread));
+      enablePush:enablePush,countSerial:()=>_countSerial,onUnread:_applyUnreadIfCurrent));
     if(!mounted)return;
     if(id!=null)widget.openOrder(id);
     await refresh();
@@ -219,12 +224,13 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
 
 class _InboxDialog extends StatefulWidget{
   const _InboxDialog({required this.api,required this.token,required this.sessionError,
-    required this.enablePush,required this.onUnread});
+    required this.enablePush,required this.countSerial,required this.onUnread});
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
   final Future<String> Function() enablePush;
-  final ValueChanged<int> onUnread;
+  final int Function() countSerial;
+  final void Function(int,int) onUnread;
   @override
   State<_InboxDialog> createState()=>_InboxDialogState();
 }
@@ -257,6 +263,7 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
     retainedReadStarted();
+    final serial=widget.countSerial();
     setState((){busy=true;error=null;});
     try{
       int? firstUnread;
@@ -269,7 +276,7 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
       final data=rows(reply.data['notifications']);
       retainedReadCheck();
       if(mounted){
-        if(firstUnread!=null)widget.onUnread(firstUnread!);
+        if(firstUnread!=null)widget.onUnread(firstUnread!,serial);
         setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
           if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
       }
@@ -278,13 +285,14 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
   }
   Future<void> read(Map<String,dynamic>? item)async{
     if(busy)return;
+    final serial=widget.countSerial();
     setState((){busy=true;error=null;});
     try{
       final reply=await call(item==null?'notifications/read-all':'notifications/read',method:'POST',
         body:item==null?{}:{'id':itemId(item)});
       if(!mounted)return;
       final count=reply.data['unread'];
-      if(count is int)widget.onUnread(count);
+      if(count is int)widget.onUnread(count,serial);
       if(item==null){tandoToast(context,'Đã đánh dấu đọc tất cả.');}
       final id=item?['orderId'];
       if(id is String&&RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)){Navigator.pop(context,id);return;}
