@@ -306,6 +306,35 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final channel in AppChannel.values) {
+    testWidgets('revealed password cannot be selected and is masked on focus loss: $channel', (tester) async {
+      final api = FakeApi(channel == AppChannel.admin ? 'ADMIN' : 'CUSTOMER');
+      await open(tester, channel, api, FakeStore());
+      final password = find.byWidgetPredicate((w) => w is TextField &&
+        w.decoration?.labelText == 'Mật khẩu');
+      TextField field() => tester.widget<TextField>(password);
+      await tester.enterText(password, 'test-password');
+      expect(field().enableInteractiveSelection, isTrue);
+      await tap(tester, find.byTooltip('Hiện mật khẩu'));
+      expect(field().obscureText, isFalse);
+      expect(field().enableInteractiveSelection, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(field().obscureText, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(field().controller!.text, 'test-password');
+      expect(field().enableInteractiveSelection, isTrue);
+      await tap(tester, find.byTooltip('Hiện mật khẩu'));
+      backgroundAndResume(tester);
+      await tester.pumpAndSettle();
+      expect(field().obscureText, isTrue);
+      expect(field().controller!.text, 'test-password');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   test('order status colors are distinct and labels are retained', () {
     const statuses=['NEW','CONFIRMED','DELIVERING','COMPLETED','CANCELLED'];
     expect(statuses.map(orderStatusPalette).toSet().length,5);
