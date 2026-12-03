@@ -113,7 +113,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
       return fail(400,"unknown_field");
   }
   // A stale tab may end its own local scope, never revoke a different account.
-  if (auth === "logout" && (!current || (expected !== null && expected !== current.id)))
+  if (auth === "logout" && (!current || expected !== current.id))
     return respond(200,{ok:true,revocationConfirmed:false},current ? undefined : EXPIRED);
   // Only forward explicitly selected headers, never browser Authorization,
   // arbitrary Cookie headers, redirects or an attacker-selected destination.

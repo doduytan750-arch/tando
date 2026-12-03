@@ -61,8 +61,10 @@ test("login, account binding, renewal, error and logout do not expose credential
     const rejected=await handleRequest(request("/api/v1/me/profile",{headers:{Cookie:first,...(account?{"X-Tando-Account":account}:{})}}),env,provider);
     assert.equal(rejected.status,401);
   }
-  const stale=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,"X-Tando-Account":"other"}}),env,provider);
-  assert.equal(stale.status,200);assert.equal(stale.headers.get("set-cookie"),null);
+  for (const staleAccount of [undefined,"other"]) {
+    const stale=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,...(staleAccount?{"X-Tando-Account":staleAccount}:{})}}),env,provider);
+    assert.equal(stale.status,200);assert.equal(stale.headers.get("set-cookie"),null);
+  }
   assert.equal(calls.length,before);
   const business=await handleRequest(request("/api/v1/me/profile",{method:"PATCH",headers:{Cookie:first,"X-Tando-Account":"customer1"}}),env,provider);
   assert.equal(business.status,400);

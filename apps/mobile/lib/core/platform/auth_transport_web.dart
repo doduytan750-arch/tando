@@ -101,7 +101,7 @@ class TandoAuthApi implements AuthApi {
       if (path == '/api/v1/auth/login' || path == '/api/v1/me') {
         final user = AuthAccount.fromReply(AuthReply(data));
         if (user.role != 'CUSTOMER') throw const AuthFailure('wrong_role', 403);
-        final handle = 'web.' + user.id;
+        final handle = 'web.${user.id}';
         if (browserAccountId(handle) == null) throw const AuthFailure('invalid_response');
         if (account != null && account != user.id) throw const AuthFailure('unauthorized', 401);
         return AuthReply(data, token: handle);
