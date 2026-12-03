@@ -138,25 +138,32 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     await until(()=>evaluate("typeof globalThis.tandoBrowserRequest === 'function'"));
     assert.equal(await evaluate("isSecureContext && !!navigator.locks"),true);
     const login=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST',JSON.stringify({email:'fixture@example.invalid',password:'fixture'}),null).then(JSON.parse)");
-    assert.deepEqual(login,{status:200,body:{user}});
+    const handle=login.body.session;
+    const generation=handle.split(".")[2];
+    assert.deepEqual(login,{status:200,body:{user,session:handle}});
+    const snapshot=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(snapshot,{status:200,body:{session:handle}});
     assert.equal(await evaluate("document.cookie.includes('__Host-tando-session')"),false);
     const cookies=async()=> (await cdp.send("Network.getCookies",{urls:[origin]})).cookies.filter(c=>c.name===name);
     let stored=await cookies();
     assert.equal(stored.length,1);assert.equal(stored[0].httpOnly,true);
     assert.equal(stored[0].secure,true);assert.equal(stored[0].sameSite,"Strict");
     assert.equal(stored[0].domain,"localhost");assert.equal(stored[0].path,"/");
-    assert.equal(stored[0].value,"customer1:first.signed");
+    assert.equal(stored[0].value,"customer1:"+generation+":first.signed");
     // Both requests start together. The second must see the first renewal,
     // not an older cookie, because the real browser lock fences dispatch.
-    const results=await evaluate("Promise.all([tandoBrowserRequest('/api/v1/me','GET',null,null),tandoBrowserRequest('/api/v1/me','GET',null,'customer1')]).then(values=>values.map(JSON.parse))");
-    assert.deepEqual(results,[{status:200,body:{user}},{status:200,body:{user}}]);
+    const results=await evaluate(`Promise.all([tandoBrowserRequest('/api/v1/me','GET',null,${JSON.stringify(handle)}),tandoBrowserRequest('/api/v1/me','GET',null,${JSON.stringify(handle)})]).then(values=>values.map(JSON.parse))`);
+    assert.deepEqual(results,[{status:200,body:{user,session:handle}},{status:200,body:{user,session:handle}}]);
     assert.equal(renewals,1);assert.deepEqual(seen,[name+"=first.signed",name+"=renewed.signed"]);
-    stored=await cookies();assert.equal(stored[0].value,"customer1:renewed.signed");
-    const logout=await evaluate("tandoBrowserRequest('/api/v1/auth/logout','POST','{}','customer1').then(JSON.parse)");
-    assert.deepEqual(logout,{status:200,body:{ok:true,revocationConfirmed:true}});
+    stored=await cookies();assert.equal(stored[0].value,"customer1:"+generation+":renewed.signed");
+    const unbound=await evaluate("tandoBrowserRequest('/api/v1/auth/logout','POST','{}',null).then(JSON.parse)");
+    assert.equal(unbound.status,409);
+    assert.equal((await cookies()).length,1);
+    const logout=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
+    assert.deepEqual(logout,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
     assert.equal(revocations,1);assert.deepEqual(await cookies(),[]);
-    const restored=await evaluate("tandoBrowserRequest('/api/v1/me','GET',null,null).then(JSON.parse)");
-    assert.deepEqual(restored,{status:401,body:{error:'unauthorized'}});
+    const restored=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(restored,{status:200,body:{session:null}});
   }finally{
     cdp?.socket.close();
     if(chrome && chrome.exitCode===null && chrome.signalCode===null){

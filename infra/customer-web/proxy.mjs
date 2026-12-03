@@ -4,6 +4,7 @@ const COOKIE = "__Host-tando-session";
 const FLAGS = "; Path=/; Secure; HttpOnly; SameSite=Strict";
 const EXPIRED = COOKIE + "=" + FLAGS + "; Max-Age=0";
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
+const generationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const tokenPattern = /^[A-Za-z0-9._~%+=/-]{1,2048}$/;
 const authPaths = new Set(["signup","login","verify-email","resend-verification",
   "forgot-password","reset-password","logout"]);
@@ -29,12 +30,12 @@ function session(header) {
   const values = (header ?? "").split(";").map(v => v.trim()).filter(v => v.startsWith(COOKIE + "="));
   if (values.length !== 1) return null;
   const wrapped = values[0].slice(COOKIE.length + 1);
-  const split = wrapped.indexOf(":");
-  if (split < 1) return null;
-  const id = wrapped.slice(0, split), token = wrapped.slice(split + 1);
-  return idPattern.test(id) && tokenPattern.test(token) ? {id, token} : null;
+  const [id, generation, token, ...extra] = wrapped.split(":");
+  return extra.length === 0 && typeof token === "string" && idPattern.test(id) &&
+    generationPattern.test(generation) && tokenPattern.test(token) ? {id, generation, token} : null;
 }
-function issueCookie(id, token) { return COOKIE + "=" + id + ":" + token + FLAGS; }
+function handle(s) { return "web." + s.id + "." + s.generation; }
+function issueCookie(id, generation, token) { return COOKIE + "=" + id + ":" + generation + ":" + token + FLAGS; }
 function upstreamCookie(headers) {
   const value = headers.get("set-cookie");
   if (value === null) return null;
@@ -80,21 +81,26 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   if (url.search || !/^\/api\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path))
     return fail(404, "not_found");
   const auth = path.startsWith("/api/v1/auth/") ? path.slice("/api/v1/auth/".length) : "";
-  const isAuth = authPaths.has(auth);
+  const isSession = auth === "session";
+  const isAuth = authPaths.has(auth) || isSession;
   const isCustomer = path === "/api/v1/me" || path.startsWith("/api/v1/me/") || path.startsWith("/api/v1/catalog/");
   if ((!isAuth && !isCustomer) || path.startsWith("/api/v1/me/devices/"))
     return fail(404,"not_found");
-  if (!methods.has(method) || (isAuth && method !== "POST"))
+  if (!methods.has(method) || (isSession ? method !== "GET" : isAuth && method !== "POST"))
     return fail(405,"method_not_allowed");
   const api = httpsOrigin(env.TANDO_API_ORIGIN), authOrigin = httpsOrigin(env.TANDO_AUTH_ORIGIN);
   if (!api || !authOrigin || api === site) return fail(503,"not_configured");
   const current = session(h.get("cookie"));
-  const expected = h.get("x-tando-account");
-  if (expected !== null && !idPattern.test(expected)) return fail(400,"invalid_session");
-  if (isCustomer && (!current || (expected !== current.id &&
-      !(path === "/api/v1/me" && method === "GET" && expected === null))))
-    return fail(401,"unauthorized");
+  const expected = h.get("x-tando-account"), generation = h.get("x-tando-login-id");
+  if ((expected === null) !== (generation === null) ||
+      (expected !== null && (!idPattern.test(expected) || !generationPattern.test(generation))))
+    return fail(400,"invalid_session");
+  const matches = current && expected === current.id && generation === current.generation;
+  if (isCustomer && !matches) return fail(401,"unauthorized");
   if (isAuth && auth !== "logout" && expected !== null) return fail(400,"invalid_session");
+  // Snapshot the noncredential sign-in identity even when Compute/Neon is down.
+  // A later bound request cannot act on a replacement cookie, including the same account.
+  if (isSession) return respond(200,{session:current ? handle(current) : null},current ? undefined : EXPIRED);
 
   let body;
   if (method !== "GET") {
@@ -112,9 +118,11 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
     if (auth === "logout" && Object.keys(JSON.parse(body)).length !== 0)
       return fail(400,"unknown_field");
   }
-  // A stale tab may end its own local scope, never revoke a different account.
-  if (auth === "logout" && (!current || expected !== current.id))
-    return respond(200,{ok:true,revocationConfirmed:false},current ? undefined : EXPIRED);
+  // Never acknowledge an unbound logout: the caller must snapshot a sign-in first.
+  if (auth === "logout" && expected === null) return fail(409,"session_check");
+  if (auth === "logout" && !matches)
+    return respond(200,{ok:true,outcome:current ? "superseded" : "absent",revocationConfirmed:false},
+      current ? undefined : EXPIRED);
   // Only forward explicitly selected headers, never browser Authorization,
   // arbitrary Cookie headers, redirects or an attacker-selected destination.
   // Incoming Origin has been checked before using the configured backend origin.
@@ -130,7 +138,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
     if (auth === "logout") {
       // Browser logout succeeds locally even when Neon revocation failed.
       await upstream.body?.cancel().catch(() => {});
-      return respond(200,{ok:true,revocationConfirmed:upstream.ok},EXPIRED);
+      return respond(200,{ok:true,outcome:"expired",revocationConfirmed:upstream.ok},EXPIRED);
     }
     if (upstream.status < 200 || upstream.status >= 600 || (upstream.status >= 300 && upstream.status < 400) ||
         !upstream.headers.get("content-type")?.toLowerCase().startsWith("application/json") ||
@@ -147,20 +155,21 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
       const user = publicCustomer(data);
       if (!user) return fail(403,"wrong_role");
       if (!renewed) return fail(502,"invalid_response");
-      cookie = issueCookie(user.id, renewed);
-      result = {user};
+      const generation = crypto.randomUUID();
+      cookie = issueCookie(user.id, generation, renewed);
+      result = {user,session:handle({id:user.id,generation})};
     } else if (upstream.ok && path === "/api/v1/me") {
       const user = publicCustomer(data);
       if (!user || user.id !== current?.id) return fail(401,"unauthorized");
-      result = {user};
+      result = {user,session:handle(current)};
     }
     if (isCustomer && current && renewed && upstream.status !== 401 && upstream.status !== 403)
-      cookie = issueCookie(current.id, renewed);
+      cookie = issueCookie(current.id, current.generation, renewed);
     if (isAuth && !upstream.ok) result = {error:typeof data.error === "string" ? data.error : "auth_rejected"};
     else if (isAuth && auth !== "login") result = {ok:true};
     return respond(upstream.status,result,cookie);
   } catch {
-    if (auth === "logout") return respond(200,{ok:true,revocationConfirmed:false},EXPIRED);
+    if (auth === "logout") return respond(200,{ok:true,outcome:"expired",revocationConfirmed:false},EXPIRED);
     return fail(503,"unavailable");
   }
 }

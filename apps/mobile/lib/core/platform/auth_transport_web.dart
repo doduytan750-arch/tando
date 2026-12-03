@@ -3,7 +3,7 @@ import 'dart:js_interop';
 import '../auth_contract.dart';
 
 @JS('tandoBrowserRequest')
-external JSPromise<JSString> _request(String path, String method, String? body, String? account);
+external JSPromise<JSString> _request(String path, String method, String? body, String? handle);
 
 @JS('sessionStorage')
 external _Storage get _sessionStorage;
@@ -14,7 +14,7 @@ extension type _Storage(JSObject _) implements JSObject {
   external void removeItem(String key);
 }
 
-const _logoutKey = 'tando.pending-browser-logout.v1';
+const _logoutKey = 'tando.pending-browser-logout.v2';
 
 class _CookieSessionStore implements BrowserSessionStore {
   String? _handle = browserRestoreHandle;
@@ -24,13 +24,12 @@ class _CookieSessionStore implements BrowserSessionStore {
   String? get pendingLogout {
     String? value = _pending;
     try { value ??= _sessionStorage.getItem(_logoutKey); } catch (_) {}
-    return value == browserRestoreHandle || (value != null && browserAccountId(value) != null)
-        ? value : null;
+    return value != null && browserAccountId(value) != null ? value : null;
   }
 
   @override
   Future<void> beginLogout(String handle) async {
-    if (handle != browserRestoreHandle && browserAccountId(handle) == null) {
+    if (browserAccountId(handle) == null) {
       throw const AuthFailure('storage');
     }
     _pending = handle;
@@ -78,14 +77,12 @@ class TandoAuthApi implements AuthApi {
       throw const AuthFailure('invalid_response');
     }
     final account = token == null ? null : browserAccountId(token);
-    if (token != null && account == null &&
-        !(token == browserRestoreHandle &&
-          (path == '/api/v1/me' || path == '/api/v1/auth/logout'))) {
+    if (token != null && account == null) {
       throw const AuthFailure('unauthorized', 401);
     }
     try {
       final result = (await _request(path, method,
-          body == null ? null : jsonEncode(body), account).toDart).toDart;
+          body == null ? null : jsonEncode(body), token).toDart).toDart;
       if (_closed) throw const AuthFailure('session_changed');
       final decoded = jsonDecode(result);
       if (decoded is! Map || decoded['status'] is! int ||
@@ -101,9 +98,13 @@ class TandoAuthApi implements AuthApi {
       if (path == '/api/v1/auth/login' || path == '/api/v1/me') {
         final user = AuthAccount.fromReply(AuthReply(data));
         if (user.role != 'CUSTOMER') throw const AuthFailure('wrong_role', 403);
-        final handle = 'web.${user.id}';
-        if (browserAccountId(handle) == null) throw const AuthFailure('invalid_response');
-        if (account != null && account != user.id) throw const AuthFailure('unauthorized', 401);
+        final handle = data['session'];
+        if (handle is! String || browserAccountId(handle) != user.id) {
+          throw const AuthFailure('invalid_response');
+        }
+        if (account != null && (account != user.id || token != handle)) {
+          throw const AuthFailure('unauthorized', 401);
+        }
         return AuthReply(data, token: handle);
       }
       return AuthReply(data);

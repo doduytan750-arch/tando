@@ -46,32 +46,51 @@ test("login, account binding, renewal, error and logout do not expose credential
   };
   const logged=await handleRequest(request("/api/v1/auth/login",{method:"POST",body:{email:customer.email,password:"fixture"}}),env,provider);
   assert.equal(logged.status,200);
-  assert.deepEqual(await logged.json(),{user:customer});
+  const loginData=await logged.json();
+  const generation=loginData.session.split(".")[2];
+  const bound={"X-Tando-Account":customer.id,"X-Tando-Login-Id":generation};
+  assert.deepEqual(loginData,{user:customer,session:"web.customer1."+generation});
+  assert.match(generation,/^[0-9a-f-]{36}$/);
   assert.equal(logged.headers.get("x-tando-session"),null);
-  assert.equal(logged.headers.get("set-cookie"),cookie+"=customer1:first.signed"+flags);
+  const first=cookie+"=customer1:"+generation+":first.signed";
+  assert.equal(logged.headers.get("set-cookie"),first+flags);
   assert.match(logged.headers.get("cache-control"),/no-store/);
-  const first=cookie+"=customer1:first.signed";
-  const restored=await handleRequest(request("/api/v1/me",{headers:{Cookie:first}}),env,provider);
+  const snapshot=await handleRequest(request("/api/v1/auth/session",{headers:{Cookie:first}}),env,()=>{throw Error("must not dispatch")});
+  assert.deepEqual(await snapshot.json(),{session:loginData.session});
+  const restored=await handleRequest(request("/api/v1/me",{headers:{Cookie:first,...bound}}),env,provider);
   assert.equal(restored.status,200);
-  assert.equal(restored.headers.get("set-cookie"),cookie+"=customer1:renewed.signed"+flags);
+  assert.deepEqual(await restored.json(),loginData);
+  assert.equal(restored.headers.get("set-cookie"),cookie+"=customer1:"+generation+":renewed.signed"+flags);
   assert.equal(calls.at(-1).headers.get("cookie"),cookie+"=first.signed");
   assert.equal(calls.at(-1).headers.get("x-tando-account"),"customer1");
   const before=calls.length;
-  for(const account of [undefined,"other"]){
-    const rejected=await handleRequest(request("/api/v1/me/profile",{headers:{Cookie:first,...(account?{"X-Tando-Account":account}:{})}}),env,provider);
+  const replacement=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,provider);
+  const replacementData=await replacement.json();
+  const nextCookie=replacement.headers.get("set-cookie").split(";")[0];
+  assert.notEqual(replacementData.session,loginData.session);
+  for(const headers of [{Cookie:first},{Cookie:first,...bound,"X-Tando-Account":"other"},{Cookie:nextCookie,...bound}]){
+    const rejected=await handleRequest(request("/api/v1/me/profile",{headers}),env,provider);
     assert.equal(rejected.status,401);
   }
-  for (const staleAccount of [undefined,"other"]) {
-    const stale=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,...(staleAccount?{"X-Tando-Account":staleAccount}:{})}}),env,provider);
+  const unbound=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first}}),env,provider);
+  assert.equal(unbound.status,409);assert.equal(unbound.headers.get("set-cookie"),null);
+  for (const headers of [{Cookie:first,...bound,"X-Tando-Account":"other"},{Cookie:nextCookie,...bound}]) {
+    const stale=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers}),env,provider);
     assert.equal(stale.status,200);assert.equal(stale.headers.get("set-cookie"),null);
+    assert.deepEqual(await stale.json(),{ok:true,outcome:"superseded",revocationConfirmed:false});
   }
-  assert.equal(calls.length,before);
-  const business=await handleRequest(request("/api/v1/me/profile",{method:"PATCH",headers:{Cookie:first,"X-Tando-Account":"customer1"}}),env,provider);
+  assert.equal(calls.length,before+1);
+  const business=await handleRequest(request("/api/v1/me/profile",{method:"PATCH",headers:{Cookie:first,...bound}}),env,provider);
   assert.equal(business.status,400);
-  assert.equal(business.headers.get("set-cookie"),cookie+"=customer1:again.signed"+flags);
-  const logout=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,"X-Tando-Account":"customer1"}}),env,provider);
-  assert.deepEqual(await logout.json(),{ok:true,revocationConfirmed:false});
+  assert.equal(business.headers.get("set-cookie"),cookie+"=customer1:"+generation+":again.signed"+flags);
+  const logout=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,...bound}}),env,provider);
+  assert.deepEqual(await logout.json(),{ok:true,outcome:"expired",revocationConfirmed:false});
   assert.equal(logout.headers.get("set-cookie"),cookie+"="+flags+"; Max-Age=0");
+  const absent=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:bound}),env,provider);
+  assert.deepEqual(await absent.json(),{ok:true,outcome:"absent",revocationConfirmed:false});
+  assert.equal(absent.headers.get("set-cookie"),cookie+"="+flags+"; Max-Age=0");
+  const missing=await handleRequest(request("/api/v1/auth/session"),env,provider);
+  assert.deepEqual(await missing.json(),{session:null});
 });
 test("reject admin login and unexpected upstream credential channels; OTP routes remain public",async()=>{
   const denied=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async()=>Response.json({user:{...customer,role:"ADMIN"}},{headers:header("admin.signed")}));

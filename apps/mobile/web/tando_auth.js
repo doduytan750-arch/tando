@@ -1,10 +1,11 @@
 // No credential access: the browser alone sends/updates the HttpOnly cookie.
 // Serialize all cookie-bearing requests across tabs, including login/logout.
-globalThis.tandoBrowserRequest = async function(path, method, body, account) {
+globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
   const failure = (status, error) => JSON.stringify({status, body: {error}});
+  const match = typeof handle === "string" ? /^web\.([A-Za-z0-9_-]{1,100})\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.exec(handle) : null;
   if (!/^\/api\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
       !["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method) ||
-      (account != null && !/^[A-Za-z0-9_-]{1,100}$/.test(account))) {
+      (handle != null && (!match || match[0] !== handle))) {
     return failure(400, "invalid_response");
   }
   if (!globalThis.isSecureContext || !navigator.locks) {
@@ -15,7 +16,10 @@ globalThis.tandoBrowserRequest = async function(path, method, body, account) {
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
-      if (account != null) headers["X-Tando-Account"] = account;
+      if (match) {
+        headers["X-Tando-Account"] = match[1];
+        headers["X-Tando-Login-Id"] = match[2];
+      }
       if (body != null) headers["Content-Type"] = "application/json";
       const response = await fetch(new URL(path, location.origin), {
         method, headers, body: body ?? undefined, signal: controller.signal,

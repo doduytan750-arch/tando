@@ -95,11 +95,18 @@ abstract interface class SessionStore {
 }
 
 
-// These are local account handles, NOT session tokens. The browser transport
-// never accepts an Android bearer or returns a provider credential to Dart/JS.
+// These are local sign-in handles, NOT session tokens. A new login gets a
+// different noncredential generation, which is stable across cookie renewal.
 const browserRestoreHandle = 'web-restore';
 String? browserAccountId(String handle) {
-  final match = RegExp(r'^web\.([A-Za-z0-9_-]{1,100})$').firstMatch(handle);
+  final match = RegExp(r'^web\.([A-Za-z0-9_-]{1,100})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
+
+abstract interface class BrowserSessionStore implements SessionStore {
+  String? get pendingLogout;
+  Future<void> beginLogout(String handle);
+  Future<void> finishLogout();
+}
+).firstMatch(handle);
   return match?.group(0) == handle ? match?.group(1) : null;
 }
 
