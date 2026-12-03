@@ -23,9 +23,10 @@ HomeMap product() => {'id': 'p1', 'name': 'Mặt hàng thử', 'active': true, '
   'imageKey': null, 'hasVariants': false, 'variants': [], 'description': ''};
 
 class HomeFixture implements AuthApi {
-  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false, this.categories = false, this.featured = false});
+  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false, this.categories = false, this.featured = false, this.featuredItems});
   final Duration Function() elapsed;
   final bool campaign, cta, promo, personal, multi, categories, featured;
+  final List<HomeMap>? featuredItems;
   static const categoryFixtures = [
     {'id': 'g2', 'name': 'Sinh tố / Mứt', 'active': true},
     {'id': 'g1', 'name': 'Siro', 'active': true},
@@ -53,7 +54,7 @@ class HomeFixture implements AuthApi {
       'blocks': [if (showPromo) 'promotions', if (featured) 'featuredProducts',
         if (categories) 'featuredCategories', if (show) 'popup'],
       'heroSlideSeconds': 2, 'banners': [], 'promotions': [if (showPromo) promotion()],
-      'featuredProducts': featured ? [product()] : [], 'featuredCategories': categories ? categoryFixtures : [],
+      'featuredProducts': featured ? (featuredItems ?? [product()]) : [], 'featuredCategories': categories ? categoryFixtures : [],
       'popup': show ? popup(cta: cta) : null,
       if (multi) 'popupSlideSeconds': 2,
       if (multi) 'popups': [if (show) popup(cta: cta), if (show) {...popup(), 'id': 'second', 'title': 'Ưu đãi thứ hai'}]};
@@ -223,13 +224,52 @@ void main() {
     for(final (narrow,bold) in [(false,false),(true,false),(true,true)]){
       await mount(tester,HomeFixture(clock(tester),campaign:false,featured:true),narrow:narrow,bold:bold);
       final strip=find.byKey(const ValueKey('featured-product-strip'));
-      final price=find.descendant(of:strip,matching:find.text('12.000đ / Chai'));
-      expect(price,findsOneWidget);
-      final bottom=tester.getBottomLeft(strip).dy-tester.getBottomLeft(price).dy;
+      final unit=find.descendant(of:strip,matching:find.text('Chai'));
+      expect(unit,findsOneWidget);
+      final bottom=tester.getBottomLeft(strip).dy-tester.getBottomLeft(unit).dy;
       expect(bottom,greaterThanOrEqualTo(0));
       expect(bottom,lessThan(20));
       expect(tester.takeException(),isNull);
       await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('featured cards align titles, prices and units across mixed products', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final products = [
+      product(),
+      {...product(), 'id': 'p2', 'name': 'Sản phẩm tên dài cần hiển thị nhiều dòng',
+        'minPriceVnd': 18000, 'maxPriceVnd': 25000, 'unit': 'Hộp'},
+      {...product(), 'id': 'p3', 'name': 'Mặt hàng thứ ba', 'unit': 'Gói'},
+    ];
+    for (final width in [320.0, 390.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 720));
+      for (final large in [false, true]) {
+        await mount(tester, HomeFixture(clock(tester), campaign: false, featured: true,
+          featuredItems: products), narrow: large, bold: large);
+        final strip = find.byKey(const ValueKey('featured-product-strip'));
+        final first = find.byKey(const ValueKey('featured-product-p1'));
+        final second = find.byKey(const ValueKey('featured-product-p2'));
+        Finder label(Finder card, String text) => find.descendant(of: card, matching: find.text(text));
+        final firstPrice = label(first, '12.000đ');
+        final secondPrice = label(second, '18.000đ – 25.000đ');
+        final firstUnit = label(first, 'Chai');
+        final secondUnit = label(second, 'Hộp');
+        expect(tester.getSize(first), tester.getSize(second));
+        expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+        expect(tester.getTopLeft(firstPrice).dy, tester.getTopLeft(secondPrice).dy);
+        expect(tester.getTopLeft(firstUnit).dy, tester.getTopLeft(secondUnit).dy);
+        expect(tester.widget<Text>(firstPrice).style?.fontWeight, FontWeight.w700);
+        expect(tester.getBottomLeft(strip).dy - tester.getBottomLeft(firstUnit).dy, inInclusiveRange(0, 12));
+        expect(find.ancestor(of: strip, matching: find.byType(Card)), findsNothing);
+        expect(tester.getTopRight(second).dx, lessThanOrEqualTo(tester.getTopRight(strip).dx + 1));
+        expect(tester.takeException(), isNull);
+        await tester.drag(strip, const Offset(-240, 0));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('featured-product-p3')).hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
     }
   });
 
