@@ -46,7 +46,7 @@ Widget harness(FakeClient client, {bool enabled = true, VoidCallback? business})
       home: UpdateGate(
         client: client,
         enabled: enabled,
-        builder: (context, check, panel) => Scaffold(
+        builder: (context, check) => Scaffold(
           appBar: AppBar(actions: [
             if (check != null) IconButton(
               tooltip: 'Check',
@@ -55,7 +55,6 @@ Widget harness(FakeClient client, {bool enabled = true, VoidCallback? business})
             ),
           ]),
           body: Column(children: [
-            ?panel,
             TextButton(onPressed: business ?? () {}, child: const Text('Business')),
           ]),
         ),
@@ -102,6 +101,31 @@ void main() {
     expect(find.text('Cần cập nhật để tiếp tục'), findsNothing);
     await tester.tap(find.text('Business'));
     expect(taps, 1);
+  });
+
+  testWidgets('manual check keeps shell geometry and dismisses status', (tester) async {
+    final client = FakeClient();
+    await tester.binding.setSurfaceSize(const Size(360,640));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(harness(client));
+    await tester.pumpAndSettle();
+    final business=find.text('Business');
+    final before=tester.getRect(business);
+    await tester.tap(find.byTooltip('Check'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chưa có bản cập nhật mới.'),findsOneWidget);
+    expect(tester.getRect(business),before);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chưa có bản cập nhật mới.'),findsNothing);
+    client.offline=true;
+    await tester.tap(find.byTooltip('Check'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Không kiểm tra được'),findsOneWidget);
+    expect(tester.getRect(business),before);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(),isNull);
   });
 
   testWidgets('download and installer each need explicit tap', (tester) async {

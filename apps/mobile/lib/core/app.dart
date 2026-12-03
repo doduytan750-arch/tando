@@ -71,13 +71,13 @@ class _TandoAppState extends State<TandoApp> {
           ? _WebFoundationNotice(admin: admin)
           : UpdateGate(
         enabled: widget.updatesEnabled,
-        builder: (context, check, panel) => AuthGate(
+        builder: (context, check) => AuthGate(
           admin: admin, api: _api,
           store: _store,
-          checkUpdate: check, updatePanel: panel,
+          checkUpdate: check,
           builder: (account, token, api, logout, sessionError) => _FoundationShell(
             key: ObjectKey(api), channel: widget.channel, account: account, token: token, api: api,
-            logout: logout, sessionError: sessionError, checkUpdate: check, updatePanel: panel,
+            logout: logout, sessionError: sessionError, checkUpdate: check,
           ),
         ),
       ),
@@ -118,7 +118,7 @@ class _FoundationShell extends StatefulWidget {
     super.key,
     required this.channel, required this.account, required this.token,
     required this.api, required this.logout, required this.sessionError,
-    this.checkUpdate, this.updatePanel,
+    this.checkUpdate,
   });
   final AppChannel channel;
   final AuthAccount account;
@@ -127,7 +127,6 @@ class _FoundationShell extends StatefulWidget {
   final VoidCallback logout;
   final ValueChanged<AuthFailure> sessionError;
   final VoidCallback? checkUpdate;
-  final Widget? updatePanel;
 
   @override
   State<_FoundationShell> createState() => _FoundationShellState();
@@ -170,15 +169,28 @@ class _FoundationShellState extends State<_FoundationShell> {
             ('Tài khoản', Icons.person_outline),
           ];
     final scheme = Theme.of(context).colorScheme;
-    return DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
-      begin: Alignment.topLeft, end: Alignment.bottomRight,
-      colors: [scheme.primaryContainer.withValues(alpha: .60), scheme.surface,
-        scheme.secondaryContainer.withValues(alpha: .45)])), child: Scaffold(
-      backgroundColor: Colors.transparent,
+    final navigation = NavigationBar(
+      backgroundColor: admin ? Colors.transparent : scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0, indicatorColor: scheme.primaryContainer.withValues(alpha: .85),
+      selectedIndex: selected,
+      onDestinationSelected: (index) {
+        if (!kIsWeb) HapticFeedback.selectionClick();
+        setState(() { selected = index; cartOpen = false; });
+      },
+      destinations: [
+        for (var i = 0; i < tabs.length; i++)
+          NavigationDestination(icon: AnimatedScale(scale: selected == i ? 1.12 : 1,
+            duration: const Duration(milliseconds: 160), child: Icon(tabs[i].$2)), label: tabs[i].$1),
+      ],
+    );
+    final shell = Scaffold(
+      backgroundColor: admin ? Colors.transparent : scheme.surface,
       appBar: AppBar(
-        backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
+        backgroundColor: admin ? Colors.transparent : scheme.surface,
+        surfaceTintColor: Colors.transparent,
         elevation: 0, scrolledUnderElevation: 0,
-        flexibleSpace: const GlassSurface(radius: 0),
+        flexibleSpace: admin ? const GlassSurface(radius: 0) : null,
         leading: cartOpen ? IconButton(tooltip: 'Quay lại', icon: const Icon(Icons.arrow_back),
           onPressed: () => setState(() => cartOpen = false)) : Padding(
           padding: const EdgeInsets.all(8),
@@ -199,12 +211,9 @@ class _FoundationShellState extends State<_FoundationShell> {
           ],
         ],
       ),
-      body: Column(
-        children: [
-          if (widget.updatePanel != null)
-            Flexible(child: SingleChildScrollView(child: widget.updatePanel!)),
-          Expanded(
-            child: admin
+      // The update gate owns its own overlay; retained pages always occupy
+      // the same body, regardless of update checks, offers or downloads.
+      body: admin
                 ? LazyPageStack(index:selected,pages:[
                     AdminOrdersPanel(client:AdminOrderClient(widget.api,widget.token),sessionError:widget.sessionError,
                       overview:true,openOrders:openOrders,overviewHeader:SalesOverviewCard(client:AdminOrderClient(widget.api,widget.token),
@@ -251,23 +260,13 @@ class _FoundationShellState extends State<_FoundationShell> {
                     CartPanel(client:ordering,sessionError:widget.sessionError,
                       openAccount:openAccount,openOrders:openOrders),
                   ]),
-          ),
-        ],
-      ),
-      bottomNavigationBar: GlassSurface(radius: 22, child: NavigationBar(
-        backgroundColor: Colors.transparent, surfaceTintColor: Colors.transparent,
-        elevation: 0, indicatorColor: scheme.primaryContainer.withValues(alpha: .85),
-        selectedIndex: selected,
-        onDestinationSelected: (index) {
-          if (!kIsWeb) HapticFeedback.selectionClick();
-          setState(() { selected = index; cartOpen = false; });
-        },
-        destinations: [
-          for (var i = 0; i < tabs.length; i++)
-            NavigationDestination(icon: AnimatedScale(scale: selected == i ? 1.12 : 1,
-              duration: const Duration(milliseconds: 160), child: Icon(tabs[i].$2)), label: tabs[i].$1),
-        ],
-      )),
-    ));
+      bottomNavigationBar: admin ? GlassSurface(radius: 22, child: navigation) : navigation,
+    );
+    // Customer artwork belongs to login only. The authenticated customer
+    // shell is opaque and has no full-route gradient or backdrop filter.
+    return admin ? DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+      begin: Alignment.topLeft, end: Alignment.bottomRight,
+      colors: [scheme.primaryContainer.withValues(alpha: .60), scheme.surface,
+        scheme.secondaryContainer.withValues(alpha: .45)])), child: shell) : shell;
   }
 }

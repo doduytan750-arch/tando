@@ -119,7 +119,7 @@ class AndroidUpdateClient implements UpdateClient {
 }
 
 typedef UpdateShellBuilder = Widget Function(
-  BuildContext context, VoidCallback? check, Widget? updatePanel,
+  BuildContext context, VoidCallback? check,
 );
 
 /// Android only. Web/iOS never calls Android channels or shows APK controls.
@@ -147,6 +147,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   String? _dismissed;
   String? _message;
   bool _checking = false;
+  bool _manualChecking = false;
   bool _downloading = false;
   bool _installing = false;
   bool _ready = false;
@@ -183,6 +184,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     if (!_enabled || _busy || !mounted) return;
     setState(() {
       _checking = true;
+      _manualChecking = manual;
       if (manual) {
         _dismissed = null;
         _message = null;
@@ -207,7 +209,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         _message = manual ? 'Không kiểm tra được bản cập nhật. Hãy thử lại.' : null;
       });
     } finally {
-      if (mounted) setState(() => _checking = false);
+      if (mounted) setState(() { _checking = false; _manualChecking = false; });
     }
   }
 
@@ -330,44 +332,60 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     );
   }
 
+  Widget _checkPanel() => Card(
+    margin: const EdgeInsets.all(12),
+    child: Padding(padding: const EdgeInsets.all(16), child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Cập nhật ứng dụng', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        if (_checking) ...[
+          const LinearProgressIndicator(),
+          const Text('Đang kiểm tra…'),
+        ] else ...[
+          Text(_message ?? ''),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            TextButton(onPressed: () => _check(manual: true), child: const Text('Kiểm tra lại')),
+            TextButton(onPressed: () => setState(() => _message = null), child: const Text('Đóng')),
+          ]),
+        ],
+      ],
+    )),
+  );
+
   @override
   Widget build(BuildContext context) {
-    if (!_enabled) return widget.builder(context, null, null);
+    if (!_enabled) return widget.builder(context, null);
     final offer = _offer;
     final required = _required && offer != null;
     Widget? panel;
-    if (offer != null && !required && _dismissed != offer.key) {
-      panel = _panel(offer, full: false);
-    } else if (offer == null && _message != null) {
-      panel = Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(_message!),
-      );
+    if (offer != null && (required || _dismissed != offer.key)) {
+      panel = _panel(offer, full: required);
+    } else if (_manualChecking || (offer == null && _message != null)) {
+      panel = _checkPanel();
     }
-    final shell = widget.builder(context, _busy ? null : () => _check(manual: true), panel);
-    return Stack(
-      children: [
-        ExcludeSemantics(
-          excluding: required,
-          child: IgnorePointer(ignoring: required, child: shell),
-        ),
-        if (required)
-          Positioned.fill(
-            child: Material(
-              color: Theme.of(context).colorScheme.surface,
-              child: SafeArea(
-                child: Center(
-                  child: SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: _panel(offer, full: true),
-                    ),
-                  ),
-                ),
-              ),
+    final visible = panel != null;
+    final shell = widget.builder(context, _busy ? null : () => _check(manual: true));
+    // Never insert a variable-height update panel into the authenticated
+    // body or login form. Keep their constraints and state unchanged.
+    return Stack(fit: StackFit.expand, children: [
+      ExcludeFocus(excluding: visible, child: ExcludeSemantics(
+        excluding: visible,
+        child: IgnorePointer(ignoring: visible, child: shell),
+      )),
+      if (visible)
+        Positioned.fill(child: BlockSemantics(child: Stack(fit: StackFit.expand, children: [
+          ModalBarrier(dismissible: false,
+            color: required ? Theme.of(context).colorScheme.surface : Colors.black54),
+          SafeArea(child: Center(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: panel!,
             ),
-          ),
-      ],
-    );
+          )))),
+        ]))),
+    ]);
   }
 }

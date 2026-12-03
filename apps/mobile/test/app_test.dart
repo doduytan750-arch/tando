@@ -272,11 +272,65 @@ void main() {
       await login(tester);
       expect(find.byType(LoginBackdrop), findsNothing);
       expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.ancestor(of: find.byType(NavigationBar), matching: find.byType(GlassSurface)), findsOneWidget);
+      expect(find.ancestor(of: find.byType(NavigationBar), matching: find.byType(GlassSurface)),
+        admin ? findsOneWidget : findsNothing);
+      if (!admin) {
+        expect(find.byType(GlassSurface), findsNothing);
+      }
       expect(logo, findsOneWidget);
       expect((tester.widget<Image>(logo).image as AssetImage).assetName, expected);
     });
   }
+
+  testWidgets('customer artwork is absent outside the login screen', (tester) async {
+    await open(tester, AppChannel.customer, FakeApi('CUSTOMER'), FakeStore());
+    expect(find.byType(LoginBackdrop), findsOneWidget);
+    await tap(tester, find.text('Tạo tài khoản'));
+    expect(find.byType(LoginBackdrop), findsNothing);
+    await tap(tester, find.text('Về đăng nhập'));
+    expect(find.byType(LoginBackdrop), findsOneWidget);
+    await tap(tester, find.text('Quên mật khẩu?'));
+    expect(find.byType(LoginBackdrop), findsNothing);
+  });
+
+  testWidgets('customer update popup retains account layout and tab state', (tester) async {
+    const channel=MethodChannel('vn.tando/app_update');
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var available=false;
+    messenger.setMockMethodCallHandler(channel,(call) async {
+      expect(call.method,'check');
+      if(!available)return {'status':'none'};
+      return {'status':'available','versionCode':99,'versionName':'9.9.9',
+        'sha256':List.filled(64,'a').join(),'size':100,'required':false,
+        'notes':List.filled(20,'Ghi chú bản cập nhật').join(' '),'ready':false};
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    await tester.binding.setSurfaceSize(const Size(390,720));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(TandoApp(channel:AppChannel.customer,
+      authApi:FakeApi('CUSTOMER'),sessionStore:FakeStore('test.signed'),updatesEnabled:true));
+    await tester.pumpAndSettle();
+    await tap(tester,find.text('Tài khoản'));
+    final account=find.byType(AccountPanel);
+    final update=find.descendant(of:account,matching:find.widgetWithText(ListTile,'Kiểm tra cập nhật'));
+    await tester.ensureVisible(update);
+    await tester.pumpAndSettle();
+    final before=tester.getRect(account);
+    final navBefore=tester.getRect(find.byType(NavigationBar));
+    available=true;
+    await tester.tap(update);
+    await tester.pumpAndSettle();
+    expect(find.text('Có bản cập nhật mới'),findsOneWidget);
+    expect(tester.getRect(account),before);
+    expect(tester.getRect(find.byType(NavigationBar)),navBefore);
+    expect(tester.takeException(),isNull);
+    await tap(tester,find.text('Để sau'));
+    expect(find.text('Có bản cập nhật mới'),findsNothing);
+    expect(tester.getRect(account),before);
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,4);
+    expect(find.byType(LoginBackdrop),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test('production origin requires HTTPS and no extra URL components', () {
     for (final value in ['', 'http://api.example.invalid', 'https://api.example.invalid/path',

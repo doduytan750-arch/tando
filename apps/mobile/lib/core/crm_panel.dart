@@ -119,22 +119,28 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
       if(busy)const LinearProgressIndicator(),
       _error(error),
       if(!busy&&error==null&&customers.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có khách hàng.')),
-      for(final c in customers)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        ListTile(
-          leading:const CircleAvatar(child:Icon(Icons.person_outline)),
-          title:Text(_customerName(c)),
-          subtitle:Text(customerAccountLabel(c),style:Theme.of(context).textTheme.bodySmall),
-          trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c)),
-        Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),child:Column(
-          crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-            CompactPair(first:SummaryField(label:'Mã khách',value:asText(c['code'])),
-              second:SummaryField(label:'Điện thoại',value:asText(c['phone']))),
-            SummaryField(label:'Mua gần nhất',value:_last(c['lastPurchaseAt'])),
-            CompactPair(first:SummaryField(label:'Doanh số tháng',value:crmMoney(c['monthVnd'])),
-              second:SummaryField(label:'Tích lũy',value:crmMoney(c['lifetimeVnd']))),
+      for(final c in customers)Card(
+        key:ValueKey('customer-card:${itemId(c)}'),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          ListTile(
+            dense:true,visualDensity:VisualDensity.compact,
+            contentPadding:const EdgeInsets.symmetric(horizontal:12),
+            title:Text(_customerName(c),maxLines:1,overflow:TextOverflow.ellipsis,
+              style:Theme.of(context).textTheme.titleSmall),
+            subtitle:Text('${asText(c['phone']).trim().isEmpty?'Chưa có SĐT':asText(c['phone'])} · ${customerAccountLabel(c)}',
+              maxLines:1,overflow:TextOverflow.ellipsis,
+              style:Theme.of(context).textTheme.bodySmall),
+            trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(c)),
+          Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
+            Expanded(child:Text('Tháng: ${crmMoney(c['monthVnd'])}',
+              maxLines:1,overflow:TextOverflow.ellipsis,
+              style:Theme.of(context).textTheme.bodySmall)),
+            const SizedBox(width:8),
+            // Reserve one action row regardless of the available contact methods.
+            ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
+              child:CustomerContactActions(customer:c)),
           ])),
-        CustomerContactActions(customer:c),
-      ])),
+        ])),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
       TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Tải lại')),
     ],
