@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 part 'session_read_cache.dart';
 
@@ -271,6 +272,31 @@ class SessionManager implements AuthApi {
   final void Function(AuthFailure) onInvalid;
   final void Function() onStorageFailure;
   final _SessionReadCache _reads;
+  // RAM-only badge for this validated login; no optimistic count or polling.
+  final _cartQuantity = ValueNotifier<int?>(null);
+  int? _cartQuantityRevision;
+  ValueListenable<int?> get cartQuantity => _cartQuantity;
+  bool get cartQuantityCurrent => _cartQuantity.value != null &&
+      _cartQuantityRevision == readRevision(ReadDomain.cart);
+
+  void _observeCart(String path, AuthReply reply) {
+    if (_closed || invalidated ||
+        (path != '/api/v1/me/cart' &&
+          !RegExp(r'^/api/v1/me/orders/[A-Za-z0-9_-]{1,100}/reorder$').hasMatch(path))) return;
+    final cart = reply.data['cart'];
+    if (cart is! Map) return;
+    final lines = cart['lines'];
+    if (lines is! List || lines.length > 40) return;
+    var quantity = 0;
+    for (final line in lines) {
+      if (line is! Map) return;
+      final n = line['quantity'];
+      if (n is! int || n < 1 || n > 999) return;
+      quantity += n;
+    }
+    _cartQuantityRevision = readRevision(ReadDomain.cart);
+    _cartQuantity.value = quantity;
+  }
   Stream<Set<ReadDomain>> get readChanges => _reads.changes.stream;
   int readRevision(ReadDomain domain) => _reads.revisions[domain] ?? 0;
   Duration get readTime => _reads.clock();
@@ -322,6 +348,7 @@ class SessionManager implements AuthApi {
     if (_closed || invalidated) return;
     _rejection = error;
     _reads.clear();
+    _cartQuantity.value = null;
     lock();
     onInvalid(error);
   }
@@ -330,6 +357,7 @@ class SessionManager implements AuthApi {
     if (forSignOut) _signOutRequested = true;
     _closed = true;
     _reads.clear();
+    _cartQuantity.value = null;
     unawaited(_reads.changes.close());
     lock();
     // A native write already in progress must finish before clearing storage.
@@ -466,7 +494,10 @@ class SessionManager implements AuthApi {
         final reply = await _reads.read(policy, path, method, body, send);
         await credential(token);
         if (invalidated) throw const AuthFailure('session_changed');
-        if (readRevision(policy.$1) == revision) return reply;
+        if (readRevision(policy.$1) == revision) {
+          if (policy.$1 == ReadDomain.cart) _observeCart(path, reply);
+          return reply;
+        }
       }
       throw const AuthFailure('data_changed');
     }
@@ -475,10 +506,20 @@ class SessionManager implements AuthApi {
     await credential(token);
     if (invalidated) throw const AuthFailure('session_changed');
     final write = _reads.beginWrite(domains);
+    final cartRevision = domains.contains(ReadDomain.cart) ? readRevision(ReadDomain.cart) : null;
+    AuthReply? result;
     try {
-      return await send();
+      final reply = await send();
+      result = reply;
+      return reply;
     } finally {
+      // Overlapping writes can commit in a different order from their replies.
+      // Let the existing invalidation reconcile the count in that case.
+      final unchanged = cartRevision != null && readRevision(ReadDomain.cart) == cartRevision;
       _reads.endWrite(domains, write);
+      if (unchanged && !_reads.hasWrites(ReadDomain.cart) && result != null) {
+        _observeCart(path, result);
+      }
     }
   }
 }

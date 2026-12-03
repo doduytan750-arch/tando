@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'auth_api.dart';
 import 'catalog_images.dart';
 import 'catalog_panel.dart';
-import 'contact_panel.dart';
 import 'home_content.dart';
 import 'featured_category_grid.dart';
 import 'popup_carousel.dart';
@@ -447,8 +446,34 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
   Widget _horizontalCards(List<HomeMap> items, {required bool product}) =>
     LayoutBuilder(builder: (context, constraints) {
       final width = (constraints.maxWidth * .82).clamp(120.0, product ? 184.0 : 248.0).toDouble();
-      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      return SizedBox(height: width * 9 / 16 + 94 * scale, child: ListView.separated(
+      final scaler = MediaQuery.textScalerOf(context);
+      final scale = scaler.scale(14) / 14;
+      final titleStyle = Theme.of(context).textTheme.titleSmall;
+      final priceStyle = catalogPriceStyle(context, base: Theme.of(context).textTheme.bodySmall);
+      // Keep the horizontal list lazy; measure just the bounded text, not
+      // off-screen image widgets. Size to the tallest actual product content.
+      double textHeight(String value, TextStyle? style) {
+        final painter = TextPainter(text: TextSpan(text: value,
+          style: DefaultTextStyle.of(context).style.merge(style)),
+          maxLines: 2, ellipsis: '…', textDirection: Directionality.of(context),
+          textScaler: scaler, locale: Localizations.maybeLocaleOf(context))
+          ..layout(maxWidth: width - 16);
+        final height = painter.height.ceilToDouble();
+        painter.dispose();
+        return height;
+      }
+      String price(HomeMap item) => '${priceRange(item)} / ${asText(item['unit'])}';
+      var detailHeight = 0.0;
+      if (product) {
+        for (final item in items) {
+          final height = textHeight(asText(item['name']), titleStyle) +
+            textHeight(price(item), priceStyle);
+          if (height > detailHeight) detailHeight = height;
+        }
+      }
+      return SizedBox(key: product ? const ValueKey('featured-product-strip') : null,
+        height: width * 9 / 16 + (product ? detailHeight + 16 : 94 * scale),
+        child: ListView.separated(
         scrollDirection: Axis.horizontal, itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
@@ -465,12 +490,11 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
             }, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               CustomerHomeArtwork(imageKey: item['imageKey']),
               Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 2), child: Text(title,
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleSmall)),
-              Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text(
-                product ? '${priceRange(item)} / ${asText(item['unit'])}' : asText(item['description']),
+                maxLines: 2, overflow: TextOverflow.ellipsis, style: titleStyle)),
+              Padding(padding: EdgeInsets.fromLTRB(8, 0, 8, product ? 6 : 0), child: Text(
+                product ? price(item) : asText(item['description']),
                 maxLines: 2, overflow: TextOverflow.ellipsis, style: product
-                  ? catalogPriceStyle(context, base: Theme.of(context).textTheme.bodySmall)
-                  : Theme.of(context).textTheme.bodySmall)),
+                  ? priceStyle : Theme.of(context).textTheme.bodySmall)),
             ])),
           ));
         },
@@ -549,10 +573,6 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
                 ])))),
           ], trailing: TextButton(onPressed: _actionBusy ? null : _allPurchased, child: const Text('Xem thêm'))),
           if (_personalError != null) Padding(padding: const EdgeInsets.all(8), child: Text(_personalError!)),
-          Card(child: ListTile(leading: const Icon(Icons.support_agent_outlined),
-            title: const Text('Liên hệ hỗ trợ'), subtitle: const Text('Gọi điện hoặc Zalo'),
-            trailing: ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError,
-              tooltip: 'Gọi điện hoặc Zalo'))),
         ]),
       ))),
       if (showing) _overlay(),

@@ -16,6 +16,7 @@ import 'ordering_panel.dart';
 import 'update_gate.dart';
 import 'retained_tabs.dart';
 import 'glass_surface.dart';
+import 'count_badge.dart';
 
 enum AppChannel { admin, customer }
 
@@ -155,8 +156,12 @@ class _FoundationShellState extends State<_FoundationShell> {
             token: widget.token, sessionError: widget.sessionError, openOrder: openNotifiedOrder),
           if (!admin) ...[
             ContactButton(api: widget.api, token: widget.token, sessionError: widget.sessionError),
-            IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
-              onPressed: cartOpen ? null : openCart),
+            if (widget.api is SessionManager)
+              CartBadgeButton(session: widget.api as SessionManager, token: widget.token,
+                sessionError: widget.sessionError, onPressed: cartOpen ? null : openCart)
+            else
+              IconButton(tooltip: 'Giỏ hàng', icon: const Icon(Icons.shopping_cart_outlined),
+                onPressed: cartOpen ? null : openCart),
           ],
         ],
       ),

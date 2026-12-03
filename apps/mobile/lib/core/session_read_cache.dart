@@ -115,6 +115,7 @@ class _SessionReadCache {
   final _flights = <String, _ReadFlight>{};
   final _writes = <ReadDomain, Set<Completer<void>>>{};
   bool _cleared = false;
+  bool hasWrites(ReadDomain domain) => _writes[domain]?.isNotEmpty ?? false;
 
   // Expire old filter/page keys once. A separate monotonic counter lets every
   // retained page notice that expiry even if another page pruned the key first.

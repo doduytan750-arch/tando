@@ -7,6 +7,7 @@ import 'package:tando/core/account_panel.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/auth_gate.dart';
 import 'package:tando/core/glass_surface.dart';
+import 'package:tando/core/count_badge.dart';
 
 class FakeStore implements SessionStore {
   FakeStore([this.token]);
@@ -64,6 +65,7 @@ class FakeApi implements AuthApi {
         'refreshAfterSeconds': 15, 'nextChangeAt': null, 'blocks': [], 'heroSlideSeconds': 5,
         'banners': [], 'promotions': [], 'featuredProducts': [], 'featuredCategories': [], 'popup': null});
     }
+    if (path == '/api/v1/me/cart') return const AuthReply({'cart': {'version': null, 'lines': [], 'totalVnd': 0}});
     if (path == '/api/v1/me/orders/search') return const AuthReply({'orders': [], 'nextOffset': null});
     if (path == '/api/v1/me/orders/purchased-products') return const AuthReply({'products': [], 'nextOffset': null});
     if (path == '/api/v1/admin/settings/contact') {
@@ -106,6 +108,30 @@ class FakeApi implements AuthApi {
     }
     expect(body?.containsKey('role'), isFalse);
     return const AuthReply({'ok': true});
+  }
+}
+
+class BadgeCartApi extends FakeApi {
+  BadgeCartApi() : super('CUSTOMER');
+  int quantity = 2, cartReads = 0;
+  static const product = {'id':'p','groupId':'g','groupName':'Siro','name':'Hàng thử badge',
+    'sku':'BADGE','unit':'Chai','active':true,'hasVariants':false,'imageKey':null,
+    'priceVnd':12000,'minPriceVnd':12000,'maxPriceVnd':12000};
+  AuthReply cart() => AuthReply({'cart':{'version':'v','totalVnd':12000*quantity,'lines':[
+    if(quantity>0){'productId':'p','variantId':null,'quantity':quantity,'name':'Hàng thử badge',
+      'sku':'BADGE','unit':'Chai','available':true,'unitPriceVnd':12000}
+  ]}});
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/cart'){
+      if(method=='GET'){cartReads++;return cart();}
+      final items=body!['items'] as List;
+      quantity=items.isEmpty?0:(items.single as Map)['quantity'] as int;
+      return cart();
+    }
+    if(path=='/api/v1/catalog/groups')return const AuthReply({'groups':[{'id':'g','name':'Siro','active':true}]});
+    if(path=='/api/v1/catalog/products/search')return const AuthReply({'products':[product],'nextOffset':null});
+    return super.call(path,method:method,body:body,token:token);
   }
 }
 
@@ -288,6 +314,31 @@ void main() {
     expect(api.calls, contains('GET /api/v1/me/invoice'));
     expect(api.calls, contains('GET /api/v1/me/address-locations'));
     expect(find.byTooltip('Đăng xuất'), findsNothing);
+  });
+
+  testWidgets('cart badge shows stored quantity and confirmed add, edit and remove', (tester) async {
+    final api=BadgeCartApi();
+    await open(tester,AppChannel.customer,api,FakeStore('test.signed'));
+    final badge=find.byKey(const ValueKey('cart-count-badge'));
+    int count()=>tester.widget<RedCountBadge>(badge).count;
+    expect(count(),2);
+    expect(api.cartReads,1);
+    await tap(tester,find.text('Đặt nhanh'));
+    expect(api.cartReads,1);
+    await tap(tester,find.byTooltip('Thêm nhanh'));
+    expect(count(),3);
+    expect(api.cartReads,1);
+    await tap(tester,find.byTooltip('Giỏ hàng'));
+    await tap(tester,find.byTooltip('Tăng số lượng'));
+    expect(count(),4);
+    await tap(tester,find.byTooltip('Giảm số lượng'));
+    expect(count(),3);
+    await tap(tester,find.byTooltip('Xóa khỏi giỏ'));
+    expect(count(),0);
+    final widget=tester.widget<Badge>(find.descendant(of:badge,matching:find.byType(Badge)));
+    expect(widget.isLabelVisible,isFalse);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('admin requires server admin role, restores valid session', (tester) async {

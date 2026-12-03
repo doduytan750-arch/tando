@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/admin_order_panel.dart';
 import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/notification_panel.dart';
+import 'package:tando/core/count_badge.dart';
 
 class IntakeFixture implements AuthApi {
   int unread=1;
@@ -35,7 +36,9 @@ class IntakeFixture implements AuthApi {
         'body':'Có đơn hàng cần xử lý','createdAt':'2026-12-02T00:00:00.000Z','readAt':unread==0?'2026-12-02T00:00:01.000Z':null}],
       });
     }
-    if(path=='/api/v1/me/notifications/read'){unread=0;return const AuthReply({'ok':true,'unread':0});}
+    if(path=='/api/v1/me/notifications/read'||path=='/api/v1/me/notifications/read-all'){
+      unread=0;return const AuthReply({'ok':true,'unread':0});
+    }
     throw const AuthFailure('not_found',404);
   }
 }
@@ -79,6 +82,21 @@ class ColdPickerFixture extends PickerFixture {
     return super.call(path,method:method,body:body,token:token);
   }
 }
+class NativeNoticeFixture extends TandoAuthApi {
+  final fixture=IntakeFixture();
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})=>
+    fixture.call(path,method:method,body:body,token:token);
+}
+class NoticeStore implements SessionStore {
+  @override
+  Future<String?> read()async=>'fixture.signed';
+  @override
+  Future<void> write(String value)async{}
+  @override
+  Future<void> clear()async{}
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -182,11 +200,57 @@ void main() {
         token:'fixture.signed',sessionError:(_)=>fail('unexpected session error'),openOrder:(id)=>opened=id),
     ]))));
     await tester.pumpAndSettle();
+    final badge=find.byKey(const ValueKey('notification-count-badge'));
+    expect(tester.widget<RedCountBadge>(badge).count,1);
     await tester.tap(find.byTooltip('Thông báo'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Đơn hàng mới'));
     await tester.pumpAndSettle();
     expect(opened,'o');
     expect(api.unread,0);
+    expect(tester.widget<RedCountBadge>(badge).count,0);
+  });
+
+  testWidgets('native push marker refreshes unread once and read-all clears the badge', (tester)async{
+    const push=MethodChannel('vn.tando/push');
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    String? marker;
+    messenger.setMockMethodCallHandler(push,(call)async=>call.method=='marker'?marker:null);
+    addTearDown(()=>messenger.setMockMethodCallHandler(push,null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final api=NativeNoticeFixture();
+    final session=SessionManager(api,NoticeStore(),'fixture.signed',
+      onInvalid:(_)=>fail('unexpected session error'),onStorageFailure:()=>fail('storage'));
+    final badge=find.byKey(const ValueKey('notification-count-badge'));
+    int count()=>tester.widget<RedCountBadge>(badge).count;
+    int reads()=>api.fixture.calls.where((c)=>c=='GET /api/v1/me/notifications').length;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(appBar:AppBar(actions:[
+      NotificationBell(api:session,account:const AuthAccount(id:'u',email:'qa@example.invalid',role:'ADMIN'),
+        token:session.handle,sessionError:(_)=>fail('session'),openOrder:(_){}),
+    ]))));
+    await tester.pumpAndSettle();
+    expect(count(),1);expect(reads(),1);
+    api.fixture.unread=2;marker='new-notice';
+    Future<void> signal()async{
+      await messenger.handlePlatformMessage('vn.tando/push',
+        const StandardMethodCodec().encodeMethodCall(const MethodCall('changed')),(_){});
+      await tester.pumpAndSettle();
+    }
+    await signal();
+    expect(count(),2);expect(reads(),2);
+    await signal();
+    expect(reads(),2);
+    await tester.tap(find.byTooltip('Thông báo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đọc tất cả'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    expect(count(),0);
+    expect(api.fixture.unread,0);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await session.close();
+    api.close();
   });
 }
