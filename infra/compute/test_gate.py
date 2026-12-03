@@ -138,6 +138,7 @@ class CodeRabbitGateTests(unittest.TestCase):
             "pull_requests": [{"number": 11, "head": {"sha": HEAD, "repo": {"id": gate.REPO_ID}},
                                "base": {"repo": {"id": gate.REPO_ID}}}],
             "output": {"summary": "Result: Success - Review completed"},
+            "details_url": "https://app.coderabbit.ai/change-stack/" + gate.REPO + "/pull/11?scope=test",
             "started_at": "2026-12-02T15:00:00Z",
         }
         review = {
@@ -182,14 +183,38 @@ class CodeRabbitGateTests(unittest.TestCase):
                     c["conclusion"] = "failure"
                 if failure == "skipped-review":
                     c["output"]["summary"] = "Review skipped"
-                return {"check_runs": [] if failure == "missing-check" else [c]}
+                if failure == "missing-associations":
+                    del c["pull_requests"]
+                if failure and failure.startswith("empty-"):
+                    c["pull_requests"] = []
+                    bad_urls = {
+                        "empty-wrong-url-pr": c["details_url"].replace("/11?", "/12?"),
+                        "empty-wrong-url-repo": c["details_url"].replace(gate.REPO, "other/repo"),
+                        "empty-wrong-url-host": c["details_url"].replace("app.coderabbit.ai", "app.coderabbit.ai.evil.example"),
+                        "empty-wrong-url-scheme": c["details_url"].replace("https://", "http://"),
+                        "empty-missing-url": None,
+                    }
+                    if failure in bad_urls:
+                        c["details_url"] = bad_urls[failure]
+                return {"check_runs": [] if failure == "missing-check" else
+                        [c, copy.deepcopy(c)] if failure == "ambiguous-check" else [c]}
+            if path == prefix + "/pulls/11":
+                self.assertTrue(failure and failure.startswith("empty-"))
+                return {
+                    "number": 12 if failure == "empty-wrong-pr-number" else 11,
+                    "merged": failure != "empty-unmerged",
+                    "head": {"sha": SHA if failure == "empty-wrong-pr-head" else HEAD,
+                             "repo": {"id": 12 if failure == "empty-wrong-head-repo" else gate.REPO_ID}},
+                    "base": {"ref": "feature" if failure == "empty-wrong-base" else "main",
+                             "repo": {"id": 12 if failure == "empty-wrong-base-repo" else gate.REPO_ID}},
+                }
             if "/reviews?" in path:
                 v = copy.deepcopy(review)
                 if failure == "fake-bot":
                     v["user"]["id"] = 123
                 if failure == "human":
                     v["user"]["type"] = "User"
-                if failure == "stale-approval":
+                if failure in ("stale-approval", "empty-stale-approval"):
                     v["commit_id"] = SHA
                 if failure == "old-approval":
                     v["submitted_at"] = "2026-12-02T14:59:00Z"
@@ -200,13 +225,20 @@ class CodeRabbitGateTests(unittest.TestCase):
                 return [] if failure == "missing-approval" else [v]
             raise AssertionError(path)
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get, actor_id=gate.OWNER_ID), "CodeRabbit")
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
+                                                lambda path: get(path, "empty-association"),
+                                                actor_id=gate.OWNER_ID), "CodeRabbit")
         with self.assertRaisesRegex(RuntimeError, "requires repository owner"):
             gate.verify_code_review(prefix, 11, HEAD, get, actor_id="42")
         for failure in ("wrong-app", "wrong-check-head", "wrong-pr", "wrong-repo", "pending-check",
                         "failed-check", "skipped-review", "missing-check", "fake-bot", "human",
                         "stale-approval", "old-approval", "dismissed", "findings", "missing-approval",
                         "codex-finding", "codex-finding-then-failed", "codex-finding-then-other-head",
-                        "codex-missing-fields", "changed-policy"):
+                        "codex-missing-fields", "changed-policy", "missing-associations", "ambiguous-check",
+                        "empty-wrong-url-pr", "empty-wrong-url-repo", "empty-wrong-url-host",
+                        "empty-wrong-url-scheme", "empty-missing-url", "empty-wrong-pr-number",
+                        "empty-unmerged", "empty-wrong-pr-head", "empty-wrong-head-repo",
+                        "empty-wrong-base", "empty-wrong-base-repo", "empty-stale-approval"):
             with self.subTest(failure=failure), self.assertRaises(RuntimeError):
                 gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure),
                                         actor_id=gate.OWNER_ID)
