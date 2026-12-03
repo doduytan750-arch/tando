@@ -206,6 +206,34 @@ void main() {
     await session.close();
   });
 
+  test('draft PUT distinguishes local session rejection from transport failure', () async {
+    final store=MemoryStore('old.signed');
+    final api=FixtureApi();
+    final session=SessionManager(api,store,'old.signed',
+      onInvalid:(_)=>fail('invalid'),onStorageFailure:()=>fail('storage'));
+    const body=<String,Object?>{'version':null,'items':[]};
+    session.pause();
+    final pending=session.transferDraftCart(session.handle,body);
+    final check=expectLater(pending,throwsA(isA<DraftTransferNotDispatched>()
+      .having((e)=>e.code,'code','session_check')
+      .having(draftTransferRejected,'safe to release',isTrue)));
+    await Future<void>.delayed(Duration.zero);
+    session.lock();
+    await check;
+    expect(api.used,isEmpty);
+    session.allow();
+    // Identical error code after invocation is NOT proof of non-dispatch.
+    api.reply=(_)async=>throw const AuthFailure('session_check');
+    await expectLater(session.transferDraftCart(session.handle,body),
+      throwsA(isA<AuthFailure>().having(draftTransferRejected,'safe to release',isFalse)));
+    expect(api.used,['old.signed']);
+    api.reply=(_)async=>throw const AuthFailure('cart_limit',400);
+    await expectLater(session.transferDraftCart(session.handle,body),
+      throwsA(isA<AuthFailure>().having(draftTransferRejected,'safe to release',isTrue)));
+    expect(api.used.length,2);
+    await session.close();
+  });
+
   test('secure renewal write failure locks the scope rather than losing credential silently', () async {
     final store = MemoryStore('old.signed')..failWrite=true;
     final api = FixtureApi()..reply=(_) async => const AuthReply({'ok':true},token:'new.signed');

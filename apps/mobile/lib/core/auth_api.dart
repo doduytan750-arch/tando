@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, kIsWeb;
 import 'auth_contract.dart';
+import 'customer_offline.dart';
 import 'platform/auth_transport_unsupported.dart'
     if (dart.library.io) 'platform/auth_transport_io.dart'
     if (dart.library.js_interop) 'platform/auth_transport_web.dart';
@@ -9,6 +10,7 @@ import 'platform/session_store_android.dart';
 import 'platform/browser_session_factory.dart';
 
 export 'auth_contract.dart';
+export 'customer_offline.dart';
 export 'platform/auth_transport_unsupported.dart'
     if (dart.library.io) 'platform/auth_transport_io.dart'
     if (dart.library.js_interop) 'platform/auth_transport_web.dart';
@@ -43,6 +45,8 @@ class SessionManager implements AuthApi {
   final void Function(AuthFailure) onInvalid;
   final void Function() onStorageFailure;
   final _SessionReadCache _reads;
+  late final CustomerOffline? offline = kIsWeb && store is BrowserSessionStore && browserAccountId(handle)!=null
+      ? CustomerOffline(handle) : null;
   // RAM-only badge for this validated login; no optimistic count or polling.
   final _cartQuantity = ValueNotifier<int?>(null);
   int? _cartQuantityRevision;
@@ -123,6 +127,7 @@ class SessionManager implements AuthApi {
   void _reject(AuthFailure error) {
     if (_closed || invalidated) return;
     _rejection = error;
+    offline?.close();
     _reads.clear();
     _cartQuantity.value = null;
     lock();
@@ -132,6 +137,7 @@ class SessionManager implements AuthApi {
   Future<void> close({bool forSignOut = false}) async {
     if (forSignOut) _signOutRequested = true;
     _closed = true;
+    offline?.close();
     _reads.clear();
     _cartQuantity.value = null;
     unawaited(_reads.changes.close());
@@ -254,12 +260,32 @@ class SessionManager implements AuthApi {
     }
   }
 
+  /// Only the draft transfer needs proof that a local session barrier
+  /// rejected the PUT before transport invocation. After dispatch, preserve
+  /// all original errors, even if their code matches a local rejection.
+  Future<AuthReply> transferDraftCart(String token, Map<String,Object?> body) async {
+    var dispatched=false;
+    try {
+      return await _call('/api/v1/me/cart',method:'PUT',body:body,token:token,
+        onDispatch:()=>dispatched=true);
+    } on AuthFailure catch (error) {
+      if(!dispatched)throw DraftTransferNotDispatched(error);
+      rethrow;
+    }
+  }
+
   @override
   Future<AuthReply> call(String path, {String method = 'GET',
-      Map<String, Object?>? body, String? token}) async {
+      Map<String, Object?>? body, String? token}) =>
+    _call(path,method:method,body:body,token:token);
+
+  Future<AuthReply> _call(String path, {required String method,
+      Map<String,Object?>? body,String? token,void Function()? onDispatch}) async {
     final policy = _readPolicy(path, method, body);
-    Future<AuthReply> send() => request(token, (used) =>
-        transport.call(path, method: method, body: body, token: used));
+    Future<AuthReply> send() => request(token, (used) {
+      onDispatch?.call();
+      return transport.call(path, method: method, body: body, token: used);
+    });
     if (policy != null) {
       // A cache hit must not bypass the existing session barrier, including
       // storage rotation and foreground revalidation. Never key on a bearer.

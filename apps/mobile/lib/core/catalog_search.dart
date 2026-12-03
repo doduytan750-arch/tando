@@ -5,6 +5,7 @@ import 'auth_api.dart';
 typedef CatalogSearchCall = Future<AuthReply> Function(String path,
     {String method, Map<String, Object?>? body});
 typedef SearchProduct = Map<String, dynamic>;
+typedef CatalogIndexSnapshot = (List<SearchProduct>, int?);
 
 /// NPP-style folded, token-AND search on a single product/variant identity.
 /// Dart has no built-in Unicode NFD; explicitly fold Vietnamese precomposed
@@ -140,20 +141,24 @@ Future<T> _waitFor<T>(Future<T> work, CatalogReadRequest? request) =>
 /// mounted picker. Completed pages still use the session's bounded TTL cache;
 /// each logical search separately pins its snapshot for stable pagination.
 class CatalogIndexFlight {
-  Future<List<SearchProduct>>? _flight;
+  Future<CatalogIndexSnapshot>? _flight;
   int? _revision;
+  bool _forced = false;
   bool _closed = false;
 
   void close() { _closed = true; }
   void _checkOpen() { if (_closed) throw const CatalogSearchSuperseded(); }
 
-  Future<List<SearchProduct>> load(int? revision,
-      Future<List<SearchProduct>> Function() fetch) {
+  Future<CatalogIndexSnapshot> load(int? revision,
+      Future<CatalogIndexSnapshot> Function() fetch,{bool forceNetwork=false}) {
     _checkOpen();
     final existing = _flight;
-    if (existing != null && _revision == revision) return existing;
+    // Ordinary searches may share an already-forced load. A forced refresh
+    // must never join an ordinary flight that can return a cached snapshot.
+    if (existing != null && _revision == revision && (!forceNetwork || _forced)) return existing;
     final pending = fetch();
     _revision = revision;
+    _forced = forceNetwork;
     _flight = pending;
     void clear() { if (identical(_flight, pending)) _flight = null; }
     // Also observe errors when every waiting query has been superseded.
@@ -168,18 +173,30 @@ class CatalogIndexFlight {
 /// catalog or price authority is introduced on the client.
 class CatalogSearch {
   CatalogSearch(this.api, this.call, {required this.token,
-      bool startWithServer = false, CatalogIndexFlight? indexFlight})
+      bool startWithServer = false, CatalogIndexFlight? indexFlight, this.forceNetwork=false,
+      this.allowOffline=false})
       : _serverFallback = startWithServer,
         _indexFlight = indexFlight ?? CatalogIndexFlight();
   final AuthApi api;
   final CatalogSearchCall call;
   final String token;
   final CatalogIndexFlight _indexFlight;
-  Future<List<SearchProduct>>? _pending;
+  final bool forceNetwork, allowOffline;
+  Future<CatalogIndexSnapshot>? _pending;
   int? _snapshotRevision;
   bool _serverFallback;
   bool _oldServer = false;
   bool get usingServerFallback => _serverFallback;
+  CustomerOffline? get _offline => allowOffline ? _manager?.offline : null;
+  List<SearchProduct>? _localIndex;
+  int? _indexDeadline;
+  bool get _expired=>_indexDeadline!=null&&DateTime.now().millisecondsSinceEpoch>=_indexDeadline!;
+  SearchProduct? localProduct(String id) {
+    final rows=_localIndex;
+    if(rows==null||_expired)return null;
+    for(final p in rows){if(p['id']==id)return {...p,'variants':p['searchVariants']};}
+    return null;
+  }
   SessionManager? get _manager => api is SessionManager ? api as SessionManager : null;
 
   Future<void> _checkSession() async {
@@ -222,7 +239,7 @@ class CatalogSearch {
     return AuthReply({...reply.data,'products':products});
   }
 
-  Future<List<SearchProduct>> _load() async {
+  Future<List<SearchProduct>> _loadNetwork() async {
     final manager = api is SessionManager ? api as SessionManager : null;
     final revision = manager?.readRevision(ReadDomain.products);
     final entries = <SearchProduct>[], seen = <String>{};
@@ -264,11 +281,29 @@ class CatalogSearch {
     throw const AuthFailure('catalog_search_limit');
   }
 
+  Future<CatalogIndexSnapshot> _load() async {
+    final offline=_offline;
+    if(offline==null)return (await _loadNetwork(),null);
+    final snapshot=await offline.readCatalog('catalog');
+    if(!forceNetwork&&snapshot?.fresh==true)return (snapshot!.rows,snapshot.savedAt+86400000);
+    try {
+      final rows=offlineCatalog(await _loadNetwork());
+      await offline.saveCatalog('catalog',rows);
+      return (rows,DateTime.now().millisecondsSinceEpoch+86400000);
+    } catch(error) {
+      // Never mask a session/permission failure or splice partial pages.
+      if(snapshot!=null&&offlineUnavailable(error)&&DateTime.now().millisecondsSinceEpoch<snapshot.savedAt+86400000){
+        return (snapshot.rows,snapshot.savedAt+86400000);
+      }
+      rethrow;
+    }
+  }
+
   Future<AuthReply> page({required String query, String? groupId,
       required int offset, bool sellableOnly = false,
       CatalogReadRequest? request}) async {
     request?.check();
-    if (query.trim().isEmpty || _serverFallback) {
+    if ((_offline==null && query.trim().isEmpty) || _serverFallback) {
       return _waitFor(_serverPage(query,groupId,offset,sellableOnly,request),request);
     }
     await _waitFor(_checkSession(),request);
@@ -277,14 +312,14 @@ class CatalogSearch {
     // Pin this logical search's index across all its result pages, even if
     // individual session cache entries expire. A local mutation invalidates
     // the whole result window rather than mixing offsets with a new snapshot.
-    if (_pending != null && _snapshotRevision != revision) {
+    if (_pending != null && (_snapshotRevision != revision || _expired)) {
       throw const AuthFailure('data_changed');
     }
     _snapshotRevision = revision;
-    final pending = _pending ??= _indexFlight.load(revision,_load);
-    late final List<SearchProduct> index;
+    final pending = _pending ??= _indexFlight.load(revision,_load,forceNetwork:forceNetwork);
+    late final CatalogIndexSnapshot snapshot;
     try {
-      index = await _waitFor(pending,request);
+      snapshot = await _waitFor(pending,request);
     } on CatalogSearchSuperseded {
       rethrow;
     } catch (error) {
@@ -308,6 +343,10 @@ class CatalogSearch {
     if (manager?.readRevision(ReadDomain.products) != revision) {
       throw const AuthFailure('data_changed');
     }
+    final (index,deadline)=snapshot;
+    _indexDeadline=deadline;
+    if(_expired)throw const AuthFailure('data_changed');
+    _localIndex=index;
     return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly);
   }
 }
