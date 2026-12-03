@@ -46,7 +46,7 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal((await call("admin/orders/create","other",order)).status,403);
     const direct=await call("admin/orders/create","admin",order);assert.equal(direct.status,200);
     const o=direct.data.order;assert.equal(o.totalVnd,14000);assert.equal(o.source,"ADMIN");
-    assert.match(o.code,/^DH-[0-9]{6,11}$/);
+    assert.match(o.code,/^[0-9A-HJKMNP-TV-Z]{12}$/);
     assert.deepEqual(o.customerIdentity,{name:"LOT07A Renamed",storeName:"LOT07A Original Shop"});
     await db.customer.update({where:{id},data:{storeName:"LOT07A New Shop"}});
     const byOldShop=await call("admin/orders/search","admin",{query:"LOT07A Original Shop",offset:0,status:null});
@@ -106,7 +106,8 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal(legacyDetail.status,200);assert.equal(legacyDetail.data.order.customerIdentity,null);
     assert.equal(legacyDetail.data.order.code,"DH-987654321012");
     const newOrder=await call("admin/orders/create","admin",{...order,operationId:randomUUID()});assert.equal(newOrder.status,200);
-    assert.equal(Number(newOrder.data.order.code.slice(3)),Number(o.code.slice(3))+1);
+    assert.match(newOrder.data.order.code,/^[0-9A-HJKMNP-TV-Z]{12}$/);
+    assert.notEqual(newOrder.data.order.code,o.code);
     assert.deepEqual(newOrder.data.order.customerIdentity,{name:"LOT07A Renamed",storeName:"LOT07A New Shop"});
     assert.equal(await db.notification.count({where:{orderId:newOrder.data.order.id,userId:linked.userId!}}),1);
     await db.orderCheckout.create({data:{orderId:legacy.id,requestHash:"legacy-fixture",snapshotJson:"{invalid"}});

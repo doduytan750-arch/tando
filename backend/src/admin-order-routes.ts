@@ -7,7 +7,7 @@ import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
 import { zaloNumbers } from "./customer-contacts";
-import { nextOrderCode, withOrderCode } from "./order-code";
+import { withOrderCode } from "./order-code";
 
 // List/search must remain usable even if an old imported snapshot is corrupt.
 // Detail/edit still use the strict parser: never silently replace historical data.
@@ -166,7 +166,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     return old;
   }
   if(!await directSalesReady(db))throw new ApiError(503,"direct_sales_not_ready");
-  return withOrderCode(() => db.$transaction(async tx=>{
+  return withOrderCode(code => db.$transaction(async tx=>{
     const existing=await replay(tx);if(existing)return existing;
     const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true,name:true,storeName:true}});
     if(!customer)throw new ApiError(404,"not_found");
@@ -182,7 +182,6 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
     const details:Snapshot={source:"ADMIN",customerIdentity:{name:customer.name,storeName:customer.storeName},addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
       longitude:delivery?.location?.longitude??null,invoice,lines};
-    const code=await nextOrderCode(tx);
     const order=await tx.order.create({data:{id:operationId,customerId,code,idempotencyKey:operationId,
       totalVnd:amount,recipient:delivery?.recipient??recipient,phone:delivery?.phone??phone,
       addressSnapshot:delivery?.address??(address||"Nhận trực tiếp"),notes,

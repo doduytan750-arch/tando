@@ -1,68 +1,12 @@
-import type { Prisma } from "@prisma/client";
+import { randomBytes } from "node:crypto";
 
-// Orders are never deleted by the application, including cancelled orders.
-// Use the existing unique index and allocate inside the same transaction as
-// the order. Legacy UUID/base32 codes remain untouched and are not counters.
-const maxNumber = 99_999_999_999;
-export function formatOrderCode(number: number): string {
-  if (!Number.isSafeInteger(number) || number < 1 || number > maxNumber)
-    throw new Error("Order number exhausted or invalid");
-  return "DH-" + String(number).padStart(6, "0");
-}
-export async function nextOrderCode(tx: Prisma.TransactionClient): Promise<string> {
-  // A numeric maximum needs length-aware ordering: DH-1000000 sorts
-  // before DH-999999. Seek the greatest canonical code of each supported
-  // width via the existing unique text index, then aggregate at most six
-  // candidates. Legacy UUID/12-character base32 codes are excluded.
-  // Residual length/digit filters can still scan mixed-width legacy ranges;
-  // this is not a dedicated constant-time sequence.
-  const rows = await tx.$queryRaw<{last: bigint | number}[]>`
-    SELECT COALESCE(MAX(CAST(substr("code", 4) AS INTEGER)), 0) AS "last"
-    FROM (
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-000000' AND "code" <= 'DH-999999'
-          AND length("code") = 9 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-      UNION ALL
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-1000000' AND "code" <= 'DH-9999999'
-          AND length("code") = 10 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-      UNION ALL
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-10000000' AND "code" <= 'DH-99999999'
-          AND length("code") = 11 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-      UNION ALL
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-100000000' AND "code" <= 'DH-999999999'
-          AND length("code") = 12 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-      UNION ALL
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-1000000000' AND "code" <= 'DH-9999999999'
-          AND length("code") = 13 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-      UNION ALL
-      SELECT "code" FROM (
-        SELECT "code" FROM "orders"
-        WHERE "code" >= 'DH-10000000000' AND "code" <= 'DH-99999999999'
-          AND length("code") = 14 AND substr("code", 4) NOT GLOB '*[^0-9]*'
-        ORDER BY "code" DESC LIMIT 1
-      )
-    )
-  `;
-  return formatOrderCode(Number(rows[0]?.last ?? 0) + 1);
+// Twelve Crockford-style base32 characters retain the production allocator's
+// 60 bits of entropy, but omit the redundant DH- prefix. No history scan,
+// sequence reset or shared counter; existing codes are never rewritten.
+// The database unique index is authoritative; codes are not authorization.
+const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export function newOrderCode(): string {
+  return Array.from(randomBytes(12), byte => alphabet.charAt(byte & 31)).join("");
 }
 
 function retryable(error: unknown): boolean {
@@ -85,12 +29,12 @@ function retryable(error: unknown): boolean {
 // Reconcile uncertain commits before retrying, and allocate again in a new
 // transaction only on an explicit code collision/write conflict.
 export async function withOrderCode<T>(
-  create: () => Promise<T>,
+  create: (code: string) => Promise<T>,
   replay: () => Promise<T | null>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await create();
+      return await create(newOrderCode());
     } catch (error) {
       const committed = await replay();
       if (committed !== null) return committed;

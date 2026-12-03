@@ -5,7 +5,7 @@ import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
-import { nextOrderCode, withOrderCode } from "./order-code";
+import { withOrderCode } from "./order-code";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
@@ -126,7 +126,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
   const wantsInvoice=b.invoice;
   const notes=optionalField(b,"notes",1000)??null;
   const hash=createHash("sha256").update(JSON.stringify([addressId,wantsInvoice,notes])).digest("hex");
-  return withOrderCode(() => db.$transaction(async tx=>{
+  return withOrderCode(code => db.$transaction(async tx=>{
       const previous=await existing(tx,customerId,revision,hash);
       if(previous) return previous;
       const cart=await readCart(tx,customerId);
@@ -144,7 +144,6 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
       const customerIdentity=await tx.customer.findUniqueOrThrow({where:{id:customerId},select:{name:true,storeName:true}});
       const details:Snapshot={customerIdentity,addressLabel:address.label,latitude:address.location?.latitude??null,
         longitude:address.location?.longitude??null,invoice,lines};
-      const code=await nextOrderCode(tx);
       const o=await tx.order.create({data:{customerId,code,idempotencyKey:revision,
         totalVnd:BigInt(total(lines)),recipient:address.recipient,phone:address.phone,addressSnapshot:address.address,notes,
         items:{create:lines.map(l=>({productId:l.productId,skuSnapshot:l.sku,

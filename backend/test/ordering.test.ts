@@ -68,7 +68,7 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     const sent=await call("cart/checkout","a","POST",body);
     assert.equal(sent.status,200);const order=sent.data.order;
     assert.equal(order.totalVnd,1400);assert.equal(order.status,"NEW");
-    assert.match(order.code,/^DH-[0-9]{6,11}$/);
+    assert.match(order.code,/^[0-9A-HJKMNP-TV-Z]{12}$/);
     assert.equal(order.items.length,3);assert.equal(order.invoice.taxCode,"123");
     assert.equal(order.latitude,9);
     assert.deepEqual(order.customerIdentity,{name:"Synthetic owner",storeName:"Synthetic original store"});
