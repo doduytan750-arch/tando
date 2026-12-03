@@ -7,3 +7,5 @@ Tracks #56 and #1, after merged #61 (3237aab).
 - Version remains 0.1.9+10; no production write or APK publication before exact-head CI/review, merge, exact-main CI, production API deploy, schema verification and signed releases.
 
 Review follow-up: match the text-height measurement to accessibility bold text, guard all inbox count callbacks with the bell serial captured before the request, and hide an uncertain cart count when reconciliation is needed. Added regressions for late inbox results and unsuccessful cart reconciliation; expanded layout test to bold text. Fixed three analyzer brace lints without altering CI gates.
+
+Second review follow-up: latest-started request owns the unread badge (both completion orders tested; additional pages do not claim count ownership). A failed forced or marker-triggered refresh gets one bounded retry, without duplicate invalidation. Clear the old cart badge at mutation dispatch, with no extra GET or change to write barriers. Unknown quantity is hidden until confirmation.

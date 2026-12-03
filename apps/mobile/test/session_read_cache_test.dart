@@ -346,6 +346,8 @@ void main(){
     await s.call(path,token:s.handle);
     final first=s.call(path,method:'PUT',body:{},token:s.handle);
     await Future<void>.delayed(Duration.zero);
+    expect(s.cartQuantity.value,isNull);
+    expect(s.cartQuantityCurrent,isFalse);
     final second=s.call(path,method:'PUT',body:{},token:s.handle);
     await Future<void>.delayed(Duration.zero);
     expect(writes,2);

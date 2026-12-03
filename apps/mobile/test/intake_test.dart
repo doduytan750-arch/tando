@@ -83,20 +83,33 @@ class ColdPickerFixture extends PickerFixture {
   }
 }
 class DelayedInboxFixture extends IntakeFixture {
-  final pending=Completer<AuthReply>();
+  DelayedInboxFixture({this.holdBell=false});
+  final bool holdBell;
+  final pending=Completer<AuthReply>(),bellPending=Completer<AuthReply>();
   int reads=0;
   @override
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
-    if(path=='/api/v1/me/notifications'&&++reads==2)return pending.future;
+    if(path=='/api/v1/me/notifications'){
+      reads++;
+      if(reads==2)return pending.future;
+      if(holdBell&&reads==3)return bellPending.future;
+    }
     return super.call(path,method:method,body:body,token:token);
   }
 }
 
 class NativeNoticeFixture extends TandoAuthApi {
   final fixture=IntakeFixture();
+  int inboxFailures=0;
   @override
-  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})=>
-    fixture.call(path,method:method,body:body,token:token);
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/notifications'&&inboxFailures>0){
+      inboxFailures--;
+      fixture.calls.add('$method $path');
+      throw const AuthFailure('unavailable',503);
+    }
+    return fixture.call(path,method:method,body:body,token:token);
+  }
 }
 class NoticeStore implements SessionStore {
   @override
@@ -248,6 +261,35 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('earlier inbox response cannot block a later pending bell request', (tester)async{
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final api=DelayedInboxFixture(holdBell:true);
+    final badge=find.byKey(const ValueKey('notification-count-badge'));
+    int count()=>tester.widget<RedCountBadge>(badge).count;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(appBar:AppBar(actions:[
+      NotificationBell(api:api,account:const AuthAccount(id:'u',email:'qa@example.invalid',role:'ADMIN'),
+        token:'fixture.signed',sessionError:(_)=>fail('session'),openOrder:(_){}),
+    ]))));
+    await tester.pumpAndSettle();
+    expect(count(),1);
+    await tester.tap(find.byTooltip('Thông báo'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:300));
+    expect(api.reads,2);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(api.reads,3);
+    // The older inbox request finishes first, but it no longer owns the badge.
+    api.pending.complete(const AuthReply({'notifications':[],'unread':4,'nextOffset':null}));
+    await tester.pumpAndSettle();
+    expect(count(),1);
+    api.bellPending.complete(const AuthReply({'notifications':[],'unread':2,'nextOffset':null}));
+    await tester.pumpAndSettle();
+    expect(count(),2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('native push marker refreshes unread once and read-all clears the badge', (tester)async{
     const push=MethodChannel('vn.tando/push');
     final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -277,6 +319,16 @@ void main() {
     expect(count(),2);expect(reads(),2);
     await signal();
     expect(reads(),2);
+    // A transient error following the self-invalidation gets one retry.
+    marker='retry-notice';api.fixture.unread=3;api.inboxFailures=1;
+    await signal();
+    expect(count(),3);expect(reads(),4);
+    // A persistent error must not spin on the native marker.
+    marker='offline-notice';api.fixture.unread=4;api.inboxFailures=2;
+    await signal();
+    expect(count(),3);expect(reads(),6);
+    await signal();
+    expect(count(),4);expect(reads(),7);
     await tester.tap(find.byTooltip('Thông báo'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Đọc tất cả'));

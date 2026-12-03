@@ -123,9 +123,11 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     api.invalidateReads(domains);
     _ownRevision=api.readRevision(ReadDomain.notifications);
   }
+  // Allocate the serial when a count request starts, not when it finishes.
+  // Older replies must never win regardless of response completion order.
+  int _beginCountRequest()=>++_countSerial;
   void _applyUnread(int count){
     if(!mounted||count<0)return;
-    _countSerial++;
     if(count==unread)return;
     setState((){
       if(count>unread)pulse++;
@@ -156,13 +158,13 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       return false;
     }finally{registering=false;}
   }
-  Future<void> refresh({bool force=false})async{
+  Future<void> refresh({bool force=false,bool recovery=false})async{
     if(!mounted)return;
     if(loading){_again=true;_forceAgain=_forceAgain||force;return;}
     loading=true;
+    var pushed=false,retry=false;
     try{
       final api=widget.api;
-      var pushed=false;
       if(supportsNativeAuth(api)){
         final marker=await PushDevice.marker();
         if(!mounted)return;
@@ -173,10 +175,11 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         }
       }
       if(force&&!pushed&&api is SessionManager)_invalidateInbox(api,{ReadDomain.notifications});
-      final serial=_countSerial;
+      final serial=_beginCountRequest();
       final reply=await call('notifications');
-      if(mounted&&reply.data['unread'] is int){
-        final count=reply.data['unread'] as int;
+      final count=reply.data['unread'];
+      if(count is! int||count<0)throw const AuthFailure('invalid_response');
+      if(mounted){
         final list=reply.data['notifications'];
         final latest=list is List&&list.isNotEmpty&&list.first is Map
             ? (list.first as Map)['id'] : null;
@@ -188,13 +191,24 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         _latestId=id;
         _applyUnreadIfCurrent(count,serial);
       }
-    }catch(e){if(mounted&&e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
+    }catch(e){
+      if(mounted&&e is AuthFailure&&e.invalidSession){
+        widget.sessionError(e);
+      }else if(mounted&&!recovery&&(force||pushed)&&
+          !(e is AuthFailure&&e.code=='session_changed')){
+        // The self-invalidation was already consumed. Preserve one recovery
+        // attempt on failure, without repeating the invalidation or polling.
+        retry=true;
+      }
+    }
     finally{
       loading=false;
       if(mounted&&_again){
         final forceNext=_forceAgain;
         _again=false;_forceAgain=false;
         unawaited(refresh(force:forceNext));
+      }else if(mounted&&!_backgrounded&&retry){
+        unawaited(refresh(recovery:true));
       }
     }
     if(mounted)await register();
@@ -207,7 +221,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   Future<void> open()async{
     final id=await showDialog<String>(context:context,builder:(_)=>_InboxDialog(
       api:widget.api,token:widget.token,sessionError:widget.sessionError,
-      enablePush:enablePush,countSerial:()=>_countSerial,onUnread:_applyUnreadIfCurrent));
+      enablePush:enablePush,beginCountRequest:_beginCountRequest,onUnread:_applyUnreadIfCurrent));
     if(!mounted)return;
     if(id!=null)widget.openOrder(id);
     await refresh();
@@ -224,12 +238,12 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
 
 class _InboxDialog extends StatefulWidget{
   const _InboxDialog({required this.api,required this.token,required this.sessionError,
-    required this.enablePush,required this.countSerial,required this.onUnread});
+    required this.enablePush,required this.beginCountRequest,required this.onUnread});
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
   final Future<String> Function() enablePush;
-  final int Function() countSerial;
+  final int Function() beginCountRequest;
   final void Function(int,int) onUnread;
   @override
   State<_InboxDialog> createState()=>_InboxDialogState();
@@ -263,7 +277,8 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
   Future<void> load({bool more=false,bool retain=false})async{
     if(busy||(more&&next==null))return;
     retainedReadStarted();
-    final serial=widget.countSerial();
+    // Loading additional pages alone does not publish an unread count.
+    final serial=more?null:widget.beginCountRequest();
     setState((){busy=true;error=null;});
     try{
       int? firstUnread;
@@ -276,7 +291,7 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
       final data=rows(reply.data['notifications']);
       retainedReadCheck();
       if(mounted){
-        if(firstUnread!=null)widget.onUnread(firstUnread!,serial);
+        if(firstUnread!=null&&serial!=null)widget.onUnread(firstUnread!,serial);
         setState((){items=more?[...items,...data]:data;next=reply.data['nextOffset'] as int?;
           if(more){pages++;}else{if(!retain)pages=1;retainedReadSucceeded();}});
       }
@@ -285,7 +300,7 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
   }
   Future<void> read(Map<String,dynamic>? item)async{
     if(busy)return;
-    final serial=widget.countSerial();
+    final serial=widget.beginCountRequest();
     setState((){busy=true;error=null;});
     try{
       final reply=await call(item==null?'notifications/read-all':'notifications/read',method:'POST',

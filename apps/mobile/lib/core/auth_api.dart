@@ -512,6 +512,9 @@ class SessionManager implements AuthApi {
     if (invalidated) throw const AuthFailure('session_changed');
     final write = _reads.beginWrite(domains);
     final cartRevision = domains.contains(ReadDomain.cart) ? readRevision(ReadDomain.cart) : null;
+    // The previous quantity is no longer confirmed once a cart write starts.
+    // Do not notify readChanges at beginWrite or issue a second GET here.
+    if (cartRevision != null) _cartQuantity.value = null;
     AuthReply? result;
     try {
       final reply = await send();
