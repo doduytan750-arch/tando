@@ -64,6 +64,37 @@ class ProductionGateTests(unittest.TestCase):
         gate.verify_main_ci(SHA, get)
         self.assertEqual(pages, [1, 2])
 
+    def test_main_ci_requires_all_six_exact_jobs(self):
+        names = {
+            "backend", "flutter", "release-infra", "customer-web",
+            "android (admin, lib/main_admin.dart, vn.tando.sales)",
+            "android (customer, lib/main_customer.dart, vn.tando.order)",
+        }
+        self.assertEqual(gate.CHECKS, names)
+        run = {"id": 1, "path": ".github/workflows/ci.yml", "head_sha": SHA,
+               "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}
+        jobs = [{"name": n, "status": "completed", "conclusion": "success"} for n in sorted(names)]
+        def verify(actual_jobs):
+            def get(path):
+                if "/git/ref/" in path:
+                    return {"object": {"sha": SHA}}
+                if "/actions/runs?" in path:
+                    return {"workflow_runs": [run]}
+                if "/actions/runs/1/jobs?" in path:
+                    return {"jobs": actual_jobs}
+                raise AssertionError(path)
+            gate.verify_main_ci(SHA, get)
+        verify(jobs)
+        for invalid in (
+            [j for j in jobs if j["name"] != "customer-web"],
+            [{**j, "conclusion": "failure"} if j["name"] == "customer-web" else j for j in jobs],
+            [{**j, "conclusion": "skipped"} if j["name"] == "customer-web" else j for j in jobs],
+            jobs + [jobs[0]],
+            [{**j, "name": "unrelated"} if j["name"] == "customer-web" else j for j in jobs],
+        ):
+            with self.subTest(jobs=invalid), self.assertRaisesRegex(RuntimeError, "all required main checks"):
+                verify(invalid)
+
     def test_intake_release_requires_actual_completed_migration(self):
         def get(path, fail=False, read_only=False):
             if "/git/ref/" in path:

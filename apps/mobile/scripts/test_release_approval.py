@@ -14,6 +14,15 @@ ENV = {"id":123,"name":"apk-production",
 POLICIES = {"total_count":1,"branch_policies":[{"id":456,"node_id":"policy-node","name":"main"}]}
 
 class ApprovalTests(unittest.TestCase):
+    def test_only_gated_production_jobs_enter_release_queue(self):
+        workflow = (pathlib.Path(__file__).resolve().parents[3] /
+                    ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("\nconcurrency:", workflow)
+        self.assertEqual(workflow.count("group: tando-apk-production"), 1)
+        self.assertIn("\n  production:\n    needs: gate\n", workflow)
+        self.assertIn("\n    concurrency:\n      group: tando-apk-production\n      cancel-in-progress: false\n",
+                      workflow.split("\n  production:\n", 1)[1])
+
     def test_main_without_required_reviewers(self):
         self.assertEqual(protection(ENV, POLICIES),123)
         explicit = copy.deepcopy(POLICIES)

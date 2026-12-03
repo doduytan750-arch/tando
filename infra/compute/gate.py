@@ -19,7 +19,7 @@ CODERABBIT_POLICY_BLOBS = {
     "AGENTS.md": "05a5da0a0e3025a1172f5beccb16165bb7b728a7",
 }
 CHECKS = {
-    "backend", "flutter", "release-infra",
+    "backend", "flutter", "release-infra", "customer-web",
     "android (admin, lib/main_admin.dart, vn.tando.sales)",
     "android (customer, lib/main_customer.dart, vn.tando.order)",
 }
@@ -85,7 +85,7 @@ def verify_main_ci(sha, get=api):
     jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
     require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
             and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
-            "all five main checks must pass")
+            "all required main checks must pass (including customer-web)")
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
