@@ -39,6 +39,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _backgrounded = false;
   String? _message;
   bool _busy = true;
+  bool _showPassword = false;
   bool _locked = false;
   bool _mustClear = false;
   bool _revalidating = false;
@@ -307,6 +308,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _password.clear();
       _otp.clear();
       _mode = _Mode.login;
+      _showPassword = false;
       _message = message;
     });
     _removeResumeOverlay();
@@ -324,6 +326,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       _mode = mode;
+      _showPassword = false;
       _message = null;
       _password.clear();
       _otp.clear();
@@ -340,7 +343,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     final otp = _otp.text.trim();
     final name = _name.text.trim();
     final mode = _mode;
-    setState(() { _busy = true; _message = null; });
+    setState(() { _busy = true; _message = null; _showPassword = false; });
     String? candidate;
     try {
       switch (mode) {
@@ -411,11 +414,16 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     child: TextFormField(
       controller: controller,
       enabled: !_busy,
-      obscureText: secret,
+      obscureText: secret && !_showPassword,
       autocorrect: !secret,
       enableSuggestions: !secret,
       keyboardType: keyboard,
-      decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+      decoration: InputDecoration(labelText: label, border: const OutlineInputBorder(),
+        suffixIcon: secret ? IconButton(
+          tooltip: _showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu',
+          onPressed: _busy ? null : () => setState(() => _showPassword = !_showPassword),
+          icon: Icon(_showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+        ) : null),
       validator: validator ?? (v) => v == null || v.trim().isEmpty ? 'Vui lòng nhập thông tin' : null,
     ),
   );

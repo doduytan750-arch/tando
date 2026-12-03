@@ -193,6 +193,9 @@ void main() {
     expect(tester.getSize(preview).height, tester.getSize(preview).width);
     final price = tester.widget<Text>(find.text('95.000đ – 110.000đ'));
     expect(price.style?.color, scheme.primary);
+    final name=find.descendant(of:first,matching:find.text('Siro trái cây'));
+    final cardPrice=find.descendant(of:first,matching:find.text('95.000đ – 110.000đ'));
+    expect(tester.getTopLeft(cardPrice).dy-tester.getBottomLeft(name).dy,lessThanOrEqualTo(6));
     expect(find.textContaining('TD-FAM-'), findsNothing);
     expect(find.byTooltip('Thêm nhanh'), findsNothing);
     expect(tester.takeException(), isNull);

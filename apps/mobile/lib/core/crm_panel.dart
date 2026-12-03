@@ -7,7 +7,7 @@ import 'customer_actions.dart';
 import 'compact_ui.dart';
 import 'sales_filters.dart';
 import 'catalog_panel.dart' show row, rows, itemId, asText;
-import 'ordering_panel.dart' show orderTime, orderStatus;
+import 'ordering_panel.dart' show orderTime, OrderStatusBadge, OrderCodeLabel;
 
 String crmMoney(Object? value) {
   // Totals may exceed JavaScript's safe integer range. Never round money.
@@ -294,10 +294,13 @@ class _CustomerHistoryState extends State<_CustomerHistory> with RetainedReads<_
       if(!busy&&error==null&&entries.isEmpty)const Text('Chưa có dữ liệu.'),
       for(final e in entries)
         if(widget.kind=='orders')Card(child:ListTile(
-          title:Text('${asText(e['code'])} · ${orderStatus(e['status'])}'),
-          subtitle:Text('${crmMoney(e['totalVnd'])} · Đặt: ${orderTime(e['createdAt'])}'
-            '${e['completedAt']!=null?'\nHoàn thành: ${orderTime(e['completedAt'])}':''}'),
-          trailing:const Icon(Icons.chevron_right),
+          title:OrderCodeLabel(e['code']),
+           subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+             OrderStatusBadge(e['status']),
+             Text('${crmMoney(e['totalVnd'])} · Đặt: ${orderTime(e['createdAt'])}'
+               '${e['completedAt']!=null?'\nHoàn thành: ${orderTime(e['completedAt'])}':''}'),
+           ]),
+           trailing:const Icon(Icons.chevron_right),
           onTap:()=>Navigator.of(context).pop(itemId(e))))
         else Card(child:ListTile(
           title:Text('${asText(e['sku'])} · ${asText(e['name'])}'),

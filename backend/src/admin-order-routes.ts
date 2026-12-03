@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrderStatus, Prisma, PrismaClient } from "@prisma/client";
 import { authenticatedAccount, directSalesReady } from "./accounts";
@@ -7,6 +7,7 @@ import { field, json, keys, optionalField } from "./request-fields";
 import { orderDetail, orderInclude, quote, snapshot, type Line, type Snapshot } from "./ordering-routes";
 import { notifyOrderChange } from "./notification-routes";
 import { zaloNumbers } from "./customer-contacts";
+import { withOrderCode } from "./order-code";
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
@@ -156,7 +157,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     return old;
   }
   if(!await directSalesReady(db))throw new ApiError(503,"direct_sales_not_ready");
-  try{return await db.$transaction(async tx=>{
+  return withOrderCode(code => db.$transaction(async tx=>{
     const existing=await replay(tx);if(existing)return existing;
     const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true}});
     if(!customer)throw new ApiError(404,"not_found");
@@ -172,7 +173,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
     const details:Snapshot={source:"ADMIN",addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
       longitude:delivery?.location?.longitude??null,invoice,lines};
-    const order=await tx.order.create({data:{id:operationId,customerId,code:"DH-"+randomUUID(),idempotencyKey:operationId,
+    const order=await tx.order.create({data:{id:operationId,customerId,code,idempotencyKey:operationId,
       totalVnd:amount,recipient:delivery?.recipient??recipient,phone:delivery?.phone??phone,
       addressSnapshot:delivery?.address??(address||"Nhận trực tiếp"),notes,
       items:{create:lines.map(x=>({productId:x.productId,skuSnapshot:x.sku,nameSnapshot:x.variantName?x.name+" · "+x.variantName:x.name,
@@ -182,9 +183,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     if(customer.userId)await tx.notification.create({data:{userId:customer.userId,kind:"ORDER_STATUS",title:"Đơn hàng mới",
       body:"Nhân viên đã tạo đơn hàng cho bạn.",dedupeKey:"direct-order:"+order.id,orderId:order.id}});
     return order;
-  },{timeout:15000});}catch(e){
-    const committed=await replay(db);if(committed)return committed;throw e;
-  }
+  },{timeout:15000}), () => replay(db));
 }
 export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=()=>{}){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{

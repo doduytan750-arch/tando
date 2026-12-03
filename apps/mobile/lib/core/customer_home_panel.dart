@@ -526,10 +526,13 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
           }
         case 'featuredCategories':
           if (snapshot.categories.isNotEmpty) {
-            widgets.add(_section('Danh mục nổi bật', [
-              FeaturedCategoryGrid(categories: snapshot.categories,
-                onSelected: _actionBusy ? null : (id) => _category(id)),
-            ]));
+            widgets.add(Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('Danh mục nổi bật', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                FeaturedCategoryGrid(categories: snapshot.categories,
+                  onSelected: _actionBusy ? null : (id) => _category(id)),
+              ])));
           }
       }
     }
@@ -558,8 +561,11 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
           ..._marketing(),
           if (_deliveries.isNotEmpty) _section('Đơn đang giao', [
             for (final order in _deliveries) ListTile(contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.local_shipping_outlined), title: Text(asText(order['code'])),
-              subtitle: Text('${orderStatus(order['status'])} · ${money(order['totalVnd'])}\n${orderTime(order['createdAt'])}'),
+              leading: const Icon(Icons.local_shipping_outlined), title: OrderCodeLabel(order['code']),
+               subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                 OrderStatusBadge(order['status']),
+                 Text('${money(order['totalVnd'])} · ${orderTime(order['createdAt'])}'),
+               ]),
               trailing: const Icon(Icons.chevron_right), onTap: () => widget.openOrder(itemId(order))),
           ], trailing: TextButton(onPressed: widget.openOrders, child: const Text('Xem đơn'))),
           if (_purchased.isNotEmpty) _section('Mua lại', [

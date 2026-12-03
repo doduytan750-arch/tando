@@ -248,8 +248,10 @@ void main() {
       expect(tester.getSize(tiles[i]), tester.getSize(tiles.first));
     }
     expect(tester.getTopLeft(tiles.last).dy, greaterThan(first.dy));
-    expect(find.byIcon(Icons.blender_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.local_drink_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.blender), findsOneWidget);
+    expect(find.byIcon(Icons.local_drink), findsOneWidget);
+    expect(find.ancestor(of:find.byType(FeaturedCategoryGrid),matching:find.byType(Card)),findsNothing);
+    expect(tester.widget<Material>(tiles.first).color,Colors.transparent);
     await tap(tester, tiles.first);
     expect(find.byType(CatalogPanel), findsOneWidget);
     expect(api.searchedGroup, 'g2');

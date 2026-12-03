@@ -185,7 +185,12 @@ class _AdminOrdersPanelState extends State<AdminOrdersPanel> with RetainedReads<
       if(!busy&&error==null&&orders.isEmpty)const Padding(padding:EdgeInsets.all(16),child:Text('Không có đơn hàng.')),
       for(final order in orders)Card(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[ListTile(
         title:Text(asText(order['recipient']),style:const TextStyle(fontWeight:FontWeight.w600)),
-        subtitle:Text('${orderStatus(order['status'])} · ${orderTime(order['createdAt'])}\n${asText(order['code'])}'),
+        subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+          OrderStatusBadge(order['status']),
+          const SizedBox(height:4),
+          Text(orderTime(order['createdAt'])),
+          OrderCodeLabel(order['code']),
+        ]),
         trailing:Text(money(order['totalVnd'])),onTap:busy?null:()=>open(itemId(order))),
         Wrap(alignment:WrapAlignment.end,children:[
           if(order['customer'] is Map&&contactNumber(row(order['customer'])['zalo'])!=null)
@@ -269,9 +274,9 @@ class _AdminOrderDialogState extends State<_AdminOrderDialog>{
     titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
     contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      title:Text(asText(detail['code'])),
+      title:SelectableText(asText(detail['code'])),
       content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(orderStatus(detail['status']),style:Theme.of(context).textTheme.titleLarge),
+        OrderStatusBadge(detail['status']),
         Text('Ngày đặt: ${orderTime(detail['createdAt'])}'),
         if(customer!=null)Text('Khách: ${asText(customer['name'])} · ${asText(customer['storeName'])}'),
         Text('Người nhận: ${asText(detail['recipient'])} · ${asText(detail['phone'])}\n${asText(detail['address'])}'),
@@ -732,7 +737,11 @@ class _AuditDialogState extends State<_AuditDialog>{
   Widget snapshotView(String label,Object? raw){
     final data=row(raw);
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text('$label: ${orderStatus(data['status'])} · ${money(data['totalVnd'])}',style:const TextStyle(fontWeight:FontWeight.bold)),
+      Wrap(spacing:8,runSpacing:4,crossAxisAlignment:WrapCrossAlignment.center,children:[
+        Text('$label:',style:const TextStyle(fontWeight:FontWeight.bold)),
+        OrderStatusBadge(data['status']),
+        Text(money(data['totalVnd'])),
+      ]),
       for(final i in rows(data['items']))Text('${i['sku']} · ${i['name']} — ${i['quantity']} × ${money(i['unitPriceVnd'])}'),
     ]);
   }
