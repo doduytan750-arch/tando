@@ -10,14 +10,57 @@ export function formatOrderCode(number: number): string {
   return "DH-" + String(number).padStart(6, "0");
 }
 export async function nextOrderCode(tx: Prisma.TransactionClient): Promise<string> {
-  // Prior codes use 12 base32 characters (or a UUID); exclude those even
-  // when a legacy random code happens to consist entirely of digits.
+  // A numeric maximum needs length-aware ordering: DH-1000000 sorts
+  // before DH-999999. Seek the greatest canonical code of each supported
+  // width via the existing unique text index, then aggregate at most six
+  // candidates. Legacy UUID/12-character base32 codes are excluded.
+  // Residual length/digit filters can still scan mixed-width legacy ranges;
+  // this is not a dedicated constant-time sequence.
   const rows = await tx.$queryRaw<{last: bigint | number}[]>`
     SELECT COALESCE(MAX(CAST(substr("code", 4) AS INTEGER)), 0) AS "last"
-    FROM "orders"
-    WHERE "code" >= 'DH-' AND "code" < 'DH.'
-      AND length("code") BETWEEN 9 AND 14
-      AND substr("code", 4) NOT GLOB '*[^0-9]*'
+    FROM (
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-000000' AND "code" <= 'DH-999999'
+          AND length("code") = 9 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+      UNION ALL
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-1000000' AND "code" <= 'DH-9999999'
+          AND length("code") = 10 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+      UNION ALL
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-10000000' AND "code" <= 'DH-99999999'
+          AND length("code") = 11 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+      UNION ALL
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-100000000' AND "code" <= 'DH-999999999'
+          AND length("code") = 12 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+      UNION ALL
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-1000000000' AND "code" <= 'DH-9999999999'
+          AND length("code") = 13 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+      UNION ALL
+      SELECT "code" FROM (
+        SELECT "code" FROM "orders"
+        WHERE "code" >= 'DH-10000000000' AND "code" <= 'DH-99999999999'
+          AND length("code") = 14 AND substr("code", 4) NOT GLOB '*[^0-9]*'
+        ORDER BY "code" DESC LIMIT 1
+      )
+    )
   `;
   return formatOrderCode(Number(rows[0]?.last ?? 0) + 1);
 }

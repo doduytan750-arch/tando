@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {formatOrderCode,withOrderCode} from "../src/order-code";
+import {DatabaseSync} from "node:sqlite";
+import type {Prisma} from "@prisma/client";
+import {formatOrderCode,nextOrderCode,withOrderCode} from "../src/order-code";
 
 const conflict={code:"P2002",meta:{modelName:"Order",target:["code"]}};
 test("numeric codes are compact, grow without reset and reject overflow",()=>{
@@ -46,4 +48,32 @@ test("a committed replay wins before any retry, including on a code conflict",as
   const result=await withOrderCode(async()=>{attempts++;throw conflict;},async()=>original);
   assert.deepEqual(result,original);
   assert.equal(attempts,1);
+});
+
+test("indexed width candidates preserve sparse numeric maxima and exclude legacy codes",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    db.exec('CREATE TABLE "orders" ("code" TEXT NOT NULL UNIQUE)');
+    const insert=db.prepare('INSERT INTO "orders" ("code") VALUES (?)');
+    let query="";
+    const tx={$queryRaw:async (parts:TemplateStringsArray)=>{
+      assert.equal(parts.length,1);
+      query=parts[0];
+      return db.prepare(query).all();
+    }} as unknown as Prisma.TransactionClient;
+    assert.equal(await nextOrderCode(tx),"DH-000001");
+    for(const code of ["DH-000004","DH-000001","DH-999999999999","DH-99999A","legacy-uuid"])insert.run(code);
+    assert.equal(await nextOrderCode(tx),"DH-000005");
+    insert.run("DH-999999");
+    assert.equal(await nextOrderCode(tx),"DH-1000000");
+    insert.run("DH-1000000");
+    assert.equal(await nextOrderCode(tx),"DH-1000001");
+    insert.run("DH-9000000000");insert.run("DH-10000000001");
+    assert.equal(await nextOrderCode(tx),"DH-10000000002");
+    const plan=db.prepare("EXPLAIN QUERY PLAN "+query).all().map(row=>String(row.detail));
+    assert.equal(plan.filter(line=>line.includes("SEARCH orders USING COVERING INDEX")).length,6);
+    assert.equal(plan.some(line=>line.includes("USE TEMP B-TREE")),false);
+    insert.run("DH-99999999999");
+    await assert.rejects(nextOrderCode(tx),/exhausted/);
+  }finally{db.close();}
 });
