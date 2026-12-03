@@ -63,7 +63,7 @@ class HomeFixture implements AuthApi {
     if (path == '/api/v1/me/home/popup/dismiss') {
       expect(method, 'POST');
       final id = body?['campaignId'];
-      expect(id, anyOf('campaign', if (multi) 'second'));
+      expect(multi ? ['campaign', 'second'] : ['campaign'], contains(id));
       dismissedIds.add(id as String);
       dismissAttempts++;
       if (failDismiss) throw const AuthFailure('unavailable', 503);

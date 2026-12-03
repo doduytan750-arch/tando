@@ -8,7 +8,7 @@ import 'home_content.dart';
 /// One overlay with multiple eligible campaigns. The owning screen manages
 /// eligibility/dismissal; moving between slides never writes a dismissal.
 class CustomerPopupCarousel extends StatefulWidget {
-  const CustomerPopupCarousel({super.key, required this.campaigns,
+  CustomerPopupCarousel({super.key, required this.campaigns,
     required this.seconds, required this.running, this.onClose, this.onAction})
     : assert(campaigns.length > 0);
   final List<HomeMap> campaigns;
@@ -89,7 +89,7 @@ class _CustomerPopupCarouselState extends State<CustomerPopupCarousel> {
           child: Image.network('${CatalogImages.origin}/v1/images/$key',
             fit: BoxFit.contain, errorBuilder: (_, _, _) => Center(child: fallback()),
             frameBuilder: (context, child, frame, sync) => frame != null || sync
-              ? child : const Center(child: CircularProgressIndicator()),
+              ? child : const Center(child: Icon(Icons.image_outlined, color: Colors.white70)),
           )))) : Center(child: fallback());
     return Column(children: [
       Expanded(child: Center(child: artwork)),
