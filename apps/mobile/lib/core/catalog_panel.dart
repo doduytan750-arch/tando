@@ -395,32 +395,45 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     );
   });
 
+  // All three catalog screens share the same controls and retained search.
+  Widget _catalogFilters(BuildContext context) {
+    final height = (56.0 + (MediaQuery.textScalerOf(context).scale(16) - 16)
+      .clamp(0.0, double.infinity)).toDouble();
+    return SizedBox(height: height, child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Expanded(flex: 7, child: CatalogSearchField(
+          controller: _query, enabled: !_busy || _reading,
+          onChanged: (_) => _queueSearch(), onSubmit: () => _queueSearch(immediate: true))),
+        const SizedBox(width: 8),
+        Expanded(flex: 3, child: DropdownButtonFormField<String>(
+          key: ValueKey(_visibleGroup),
+          initialValue: _visibleGroup, isExpanded: true, iconSize: 18,
+          decoration: const InputDecoration(labelText: 'Danh mục',
+            border: OutlineInputBorder(), isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+          items: [
+            const DropdownMenuItem(value: '', child: Text('Tất cả',
+              maxLines: 1, overflow: TextOverflow.ellipsis)),
+            for (final g in _groups) DropdownMenuItem(value: itemId(g), child: Text(
+              '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
+              maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ],
+          onChanged: _busy ? null : (value) => _changeGroup(value == '' ? null : value),
+        )),
+      ],
+    ));
+  }
+
   @override
   Widget build(BuildContext context) => Column(children: [
     Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
-      CatalogSearchField(controller:_query, enabled:!_busy||_reading,
-        onChanged:(_) => _queueSearch(), onSubmit:() => _queueSearch(immediate:true)),
-      const SizedBox(height: 8),
-      if (widget.quick && !widget.admin)
-        CatalogCategoryChips(groups:_groups,selected:_group,onChanged:_busy?null:_changeGroup)
-      else Row(children:[
-        Expanded(child:DropdownButtonFormField<String>(
-        key: ValueKey(_visibleGroup),
-        initialValue: _visibleGroup,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Danh mục', border: OutlineInputBorder()),
-        items: [
-          const DropdownMenuItem(value: '', child: Text('Tất cả danh mục')),
-          for (final g in _groups) DropdownMenuItem(value: itemId(g), child: Text(
-            '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
-            overflow: TextOverflow.ellipsis)),
-        ],
-        onChanged: _busy ? null : (value) => _changeGroup(value == '' ? null : value),
-      )),
-        if(widget.admin&&_visibleGroup.isNotEmpty)IconButton(tooltip:'Sửa danh mục',
-          onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
-          icon:const Icon(Icons.edit_outlined)),
-      ]),
+      _catalogFilters(context),
+      if(widget.admin&&_visibleGroup.isNotEmpty)
+        Align(alignment: Alignment.centerRight, child: Tooltip(message: 'Sửa danh mục',
+          child: TextButton.icon(
+            onPressed: _busy ? null : () => _editGroup(_groups.firstWhere((g) => itemId(g) == _group)),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Sửa danh mục')))),
       if(widget.admin)Padding(padding:const EdgeInsets.only(top:6),child:CompactCatalogActions(
         addProduct:_busy?null:()=>_editProduct(null),
         addGroup:_busy?null:()=>_editGroup(null),
