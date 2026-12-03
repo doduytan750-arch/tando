@@ -336,79 +336,104 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     final priceStyle = catalogPriceStyle(context).copyWith(height: 1.25);
     final unitStyle = (theme.textTheme.bodySmall ?? const TextStyle(fontSize: 12))
       .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.25);
-    // Reserve scaled line heights rather than using a fixed aspect ratio:
-    // long names/prices must not overflow on narrow phones at large text sizes.
-    double linesHeight(TextStyle style, int lines) {
+    // Measure only the visible row's two products. Keep the square photo and
+    // align its name, price and unit consecutively, with no stretching spacer.
+    double textHeight(String value, TextStyle style, int lines) {
       final painter = TextPainter(
-        text: TextSpan(text: List.filled(lines, 'Áy').join('\n'), style: style),
+        text: TextSpan(text: value, style: (theme.textTheme.bodyMedium ?? const TextStyle()).merge(style)
+          .merge(MediaQuery.boldTextOf(context) ? const TextStyle(fontWeight: FontWeight.bold) : null)),
+        maxLines: lines, ellipsis: '…',
         textDirection: Directionality.of(context), textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context))..layout();
-      final height = painter.height;
+        locale: Localizations.maybeLocaleOf(context))..layout(maxWidth: (width - 18).clamp(1.0, double.infinity).toDouble());
+      final height = painter.height.ceilToDouble();
       painter.dispose();
       return height;
     }
-    final extent = width + linesHeight(nameStyle, 2) + linesHeight(priceStyle, 2)
-      + linesHeight(unitStyle, 1) + 32;
+    double detailsHeight(Map<String,dynamic> p) =>
+      textHeight(asText(p['name']), nameStyle, 2) +
+      textHeight(priceRange(p), priceStyle, 2) +
+      textHeight(asText(p['unit']), unitStyle, 1) + 24;
+    Widget card(Map<String,dynamic> p) => Card(
+      key: ValueKey('catalog-card-${itemId(p)}'), margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias, elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: theme.colorScheme.outlineVariant)),
+      child: InkWell(onTap: _blocked ? null : () => _open(p), child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          AspectRatio(aspectRatio: 1, child: CatalogImage(
+            key: ValueKey('catalog-preview-${itemId(p)}'), imageKey: p['imageKey'], size: width)),
+          Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(asText(p['name']), style: nameStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 4),
+              Text(priceRange(p), style: priceStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 2),
+              Text(asText(p['unit']), style: unitStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ]))),
+        ])));
     return CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         if (!_busy && _products.isEmpty) const SliverToBoxAdapter(child: Padding(
           padding: EdgeInsets.all(24), child: Center(child: Text('Chưa có sản phẩm phù hợp.')))),
-        SliverPadding(padding: const EdgeInsets.all(inset), sliver: SliverGrid(
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2,
-            crossAxisSpacing: gap, mainAxisSpacing: gap, mainAxisExtent: extent),
-          delegate: SliverChildBuilderDelegate((context, index) {
-            final p = _products[index];
-            return Card(key: ValueKey('catalog-card-${itemId(p)}'), margin: EdgeInsets.zero,
-              clipBehavior: Clip.antiAlias, elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: theme.colorScheme.outlineVariant)),
-              child: InkWell(onTap: _blocked ? null : () => _open(p), child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  AspectRatio(aspectRatio: 1, child: CatalogImage(
-                    key: ValueKey('catalog-preview-${itemId(p)}'), imageKey: p['imageKey'], size: width)),
-                  Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(asText(p['name']), style: nameStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      const Spacer(),
-                      Text(priceRange(p), style: priceStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      const SizedBox(height: 2),
-                      Text(asText(p['unit']), style: unitStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ]))),
-                ])));
-          }, childCount: _products.length))),
+        SliverPadding(padding: const EdgeInsets.all(inset), sliver: SliverList(
+          delegate: SliverChildBuilderDelegate((context, rowIndex) {
+            final first = _products[rowIndex * 2];
+            final second = rowIndex * 2 + 1 < _products.length ? _products[rowIndex * 2 + 1] : null;
+            final a = detailsHeight(first), b = second == null ? 0.0 : detailsHeight(second);
+            final extent = width + (a > b ? a : b);
+            return Padding(padding: EdgeInsets.only(bottom: rowIndex * 2 + 2 < _products.length ? gap : 0),
+              child: SizedBox(height: extent, child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Expanded(child: card(first)),
+                const SizedBox(width: gap),
+                Expanded(child: second == null ? const SizedBox.shrink() : card(second)),
+              ])));
+          }, childCount: (_products.length + 1) ~/ 2))),
         if (_next != null) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.only(bottom: 12),
           child: TextButton(onPressed: _blocked ? null : () => _load(more: true), child: const Text('Xem thêm')))),
       ],
     );
   });
 
+  // All three catalog screens share the same controls and retained search.
+  Widget _catalogFilters(BuildContext context) {
+    final height = (56.0 + (MediaQuery.textScalerOf(context).scale(16) - 16)
+      .clamp(0.0, double.infinity)).toDouble();
+    return SizedBox(height: height, child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Expanded(flex: 7, child: CatalogSearchField(
+          controller: _query, enabled: !_busy || _reading,
+          onChanged: (_) => _queueSearch(), onSubmit: () => _queueSearch(immediate: true))),
+        const SizedBox(width: 8),
+        Expanded(flex: 3, child: DropdownButtonFormField<String>(
+          key: ValueKey(_visibleGroup),
+          initialValue: _visibleGroup, isExpanded: true, iconSize: 18,
+          decoration: const InputDecoration(labelText: 'Danh mục',
+            border: OutlineInputBorder(), isDense: true,
+            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 10)),
+          items: [
+            const DropdownMenuItem(value: '', child: Text('Tất cả',
+              maxLines: 1, overflow: TextOverflow.ellipsis)),
+            for (final g in _groups) DropdownMenuItem(value: itemId(g), child: Text(
+              '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
+              maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ],
+          onChanged: _busy ? null : (value) => _changeGroup(value == '' ? null : value),
+        )),
+      ],
+    ));
+  }
+
   @override
   Widget build(BuildContext context) => Column(children: [
     Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 4), child: Column(children: [
-      CatalogSearchField(controller:_query, enabled:!_busy||_reading,
-        onChanged:(_) => _queueSearch(), onSubmit:() => _queueSearch(immediate:true)),
-      const SizedBox(height: 8),
-      if (widget.quick && !widget.admin)
-        CatalogCategoryChips(groups:_groups,selected:_group,onChanged:_busy?null:_changeGroup)
-      else Row(children:[
-        Expanded(child:DropdownButtonFormField<String>(
-        key: ValueKey(_visibleGroup),
-        initialValue: _visibleGroup,
-        isExpanded: true,
-        decoration: const InputDecoration(labelText: 'Danh mục', border: OutlineInputBorder()),
-        items: [
-          const DropdownMenuItem(value: '', child: Text('Tất cả danh mục')),
-          for (final g in _groups) DropdownMenuItem(value: itemId(g), child: Text(
-            '${asText(g['name'])}${g['active'] == false ? ' (Ngừng bán)' : ''}',
-            overflow: TextOverflow.ellipsis)),
-        ],
-        onChanged: _busy ? null : (value) => _changeGroup(value == '' ? null : value),
-      )),
-        if(widget.admin&&_visibleGroup.isNotEmpty)IconButton(tooltip:'Sửa danh mục',
-          onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
-          icon:const Icon(Icons.edit_outlined)),
-      ]),
+      _catalogFilters(context),
+      if(widget.admin&&_visibleGroup.isNotEmpty)
+        Align(alignment: Alignment.centerRight, child: Tooltip(message: 'Sửa danh mục',
+          child: TextButton.icon(
+            onPressed: _busy ? null : () => _editGroup(_groups.firstWhere((g) => itemId(g) == _group)),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Sửa danh mục')))),
       if(widget.admin)Padding(padding:const EdgeInsets.only(top:6),child:CompactCatalogActions(
         addProduct:_busy?null:()=>_editProduct(null),
         addGroup:_busy?null:()=>_editGroup(null),

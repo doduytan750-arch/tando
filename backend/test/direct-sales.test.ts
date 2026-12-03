@@ -46,7 +46,11 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal((await call("admin/orders/create","other",order)).status,403);
     const direct=await call("admin/orders/create","admin",order);assert.equal(direct.status,200);
     const o=direct.data.order;assert.equal(o.totalVnd,14000);assert.equal(o.source,"ADMIN");
-    assert.equal((await call("admin/orders/create","admin",order)).data.order.id,o.id);
+    assert.match(o.code,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
+    const replayed=(await call("admin/orders/create","admin",order)).data.order;
+    assert.equal(replayed.id,o.id);assert.equal(replayed.code,o.code);
+    const byCode=await call("admin/orders/search","admin",{query:o.code,offset:0,status:null});
+    assert.equal(byCode.status,200);assert.equal(byCode.data.orders[0]?.id,o.id);
     assert.equal((await call("admin/orders/create","admin",{...order,notes:"changed"})).status,400);
     assert.equal(await db.order.count({where:{customerId:id}}),1);
     assert.equal(await db.notification.count({where:{orderId:o.id}}),0);

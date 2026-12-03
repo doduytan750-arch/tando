@@ -22,6 +22,42 @@ String orderStatus(Object? value) => switch (value) {
   _ => asText(value),
 };
 
+/// Keep the real code intact: older UUID-based codes are ellipsized only in
+/// lists, never rewritten in storage, export or detail.
+class OrderCodeLabel extends StatelessWidget {
+  const OrderCodeLabel(this.code, {super.key});
+  final Object? code;
+  @override
+  Widget build(BuildContext context) {
+    final value = asText(code);
+    return Tooltip(message: value, child: Text(value, maxLines: 1, overflow: TextOverflow.ellipsis));
+  }
+}
+
+(Color, Color) orderStatusPalette(Object? status) => switch (status) {
+  'NEW' => (const Color(0xFFFEF3C7), const Color(0xFF854D0E)),
+  'CONFIRMED' => (const Color(0xFFDBEAFE), const Color(0xFF1D4ED8)),
+  'DELIVERING' => (const Color(0xFFEDE9FE), const Color(0xFF6D28D9)),
+  'COMPLETED' => (const Color(0xFFDCFCE7), const Color(0xFF166534)),
+  'CANCELLED' => (const Color(0xFFFEE2E2), const Color(0xFFB91C1C)),
+  _ => (const Color(0xFFF1F5F9), const Color(0xFF475569)),
+};
+
+class OrderStatusBadge extends StatelessWidget {
+  const OrderStatusBadge(this.status, {super.key});
+  final Object? status;
+  @override
+  Widget build(BuildContext context) {
+    final (background, foreground) = orderStatusPalette(status);
+    return DecoratedBox(
+      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(6)),
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Text(orderStatus(status), style: Theme.of(context).textTheme.labelMedium?.copyWith(
+          color: foreground, fontWeight: FontWeight.w700))),
+    );
+  }
+}
+
 Map<String,Object?> cartRef(Map<String,dynamic> line) => {
   'productId': line['productId'], 'variantId': line['variantId'], 'quantity': line['quantity'],
 };
@@ -138,6 +174,28 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
     } catch (e) { fail(e, operation: true); }
     finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
+  Future<void> changeQuantity(int index) async {
+    if (locked || cart == null || index >= lines.length) return;
+    final line = lines[index];
+    if (line['available'] != true) return;
+    final version = cart!['version'];
+    final initial = line['quantity'] as int;
+    final quantity = await showDialog<int>(context: context,
+      builder: (_) => _CartQuantityDialog(initial: initial));
+    if (!mounted || quantity == null || quantity == initial) return;
+    // The retained cart may refresh while the dialog is open. Never apply an
+    // edited number to a different line or a newer cart snapshot.
+    final current = lines;
+    if (locked || cart?['version'] != version || index >= current.length ||
+        current[index]['productId'] != line['productId'] ||
+        current[index]['variantId'] != line['variantId'] ||
+        current[index]['quantity'] != initial || current[index]['available'] != true) {
+      tandoToast(context, 'Giỏ hàng đã thay đổi. Vui lòng nhập lại số lượng.', error: true);
+      return;
+    }
+    await edit(index: index, quantity: quantity);
+  }
+
   Future<void> submit() async {
     if (busy) return;
     if (pending == null) {
@@ -185,7 +243,11 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
             Row(children: [
               IconButton(tooltip:'Giảm số lượng',onPressed: locked || (items[i]['quantity'] as int) <= 1 ? null :
                 () => edit(index:i,quantity:(items[i]['quantity'] as int)-1),icon: const Icon(Icons.remove_circle_outline)),
-              Text('${items[i]['quantity']}'),
+              Tooltip(message: 'Nhập số lượng', child: OutlinedButton(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(64, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 8)),
+                onPressed: locked || items[i]['available'] != true ? null : () => changeQuantity(i),
+                child: Text('${items[i]['quantity']}'))),
               IconButton(tooltip:'Tăng số lượng',onPressed: locked || items[i]['available'] != true || (items[i]['quantity'] as int) >= 999 ? null :
                 () => edit(index:i,quantity:(items[i]['quantity'] as int)+1),icon: const Icon(Icons.add_circle_outline)),
               const Spacer(),
@@ -223,6 +285,57 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
       ],
     ]);
   }
+}
+
+class _CartQuantityDialog extends StatefulWidget {
+  const _CartQuantityDialog({required this.initial});
+  final int initial;
+  @override
+  State<_CartQuantityDialog> createState() => _CartQuantityDialogState();
+}
+
+class _CartQuantityDialogState extends State<_CartQuantityDialog> {
+  late final TextEditingController controller;
+  int? get quantity {
+    final value = controller.text.trim();
+    if (!RegExp(r'^[0-9]{1,3}$').hasMatch(value)) return null;
+    final parsed = int.tryParse(value);
+    return parsed != null && parsed >= 1 && parsed <= 999 ? parsed : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final text = widget.initial.toString();
+    controller = TextEditingController.fromValue(TextEditingValue(text: text,
+      selection: TextSelection(baseOffset: 0, extentOffset: text.length)));
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void save() {
+    final value = quantity;
+    if (value != null) Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Nhập số lượng'),
+    content: TextField(key: const ValueKey('cart-quantity-input'), controller: controller,
+      autofocus: true, selectAllOnFocus: true, keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.done, onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => save(),
+      decoration: InputDecoration(labelText: 'Số lượng (1–999)',
+        errorText: quantity == null ? 'Nhập số nguyên từ 1 đến 999' : null)),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Hủy')),
+      FilledButton(onPressed: quantity == null ? null : save, child: const Text('Lưu')),
+    ],
+  );
 }
 
 class CustomerOrdersTabs extends StatelessWidget {
@@ -434,9 +547,9 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
     titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
     contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      title:Text(asText(detail['code'])),
+      title:SelectableText(asText(detail['code'])),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text(orderStatus(detail['status'])),
+        OrderStatusBadge(detail['status']),
         Text('${asText(detail['recipient'])} · ${asText(detail['phone'])}\n${asText(detail['address'])}'),
         if (bill != null) Text('Hóa đơn: ${[bill['legalName'],bill['taxCode'],bill['billingAddress'],bill['invoiceEmail']].whereType<String>().join(' · ')}'),
         if (asText(detail['notes']).isNotEmpty) Text('Ghi chú: ${asText(detail['notes'])}'),
@@ -504,8 +617,13 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
       if(busy&&!_shareDialogOpen) const LinearProgressIndicator(),
       if(error != null) Text(error!),
       if(!busy && orders.isEmpty) const Text('Chưa có đơn hàng.'),
-      for(final o in orders)Card(child:ListTile(title:Text(asText(o['code'])),
-        subtitle:Text('${orderStatus(o['status'])} · ${orderTime(o['createdAt'])}\n${money(o['totalVnd'])}'),
+      for(final o in orders)Card(child:ListTile(title:OrderCodeLabel(o['code']),
+        subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+          OrderStatusBadge(o['status']),
+          const SizedBox(height:4),
+          Text(orderTime(o['createdAt'])),
+          Text(money(o['totalVnd'])),
+        ]),
         trailing:IconButton(tooltip:'Chia sẻ đơn',icon:const Icon(Icons.ios_share),
           onPressed:busy?null:()=>exportOrder(o)),
         onTap:busy?null:()=>open(o))),
@@ -556,7 +674,9 @@ class _OrderProgressState extends State<_OrderProgress>{
   Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     const Divider(),const Text('Tiến độ đơn hàng',style:TextStyle(fontWeight:FontWeight.bold)),
     for(final event in events)ListTile(contentPadding:EdgeInsets.zero,
-      leading:const Icon(Icons.history),title:Text(event['status']==event['previous']?'Đã chỉnh sửa đơn':orderStatus(event['status'])),
+      leading:const Icon(Icons.history),
+      title:Align(alignment:Alignment.centerLeft,child:event['status']==event['previous']?
+        const Text('Đã chỉnh sửa đơn'):OrderStatusBadge(event['status'])),
       subtitle:Text([orderTime(event['createdAt']),asText(event['note'])].where((x)=>x.isNotEmpty).join('\n'))),
     if(busy)const LinearProgressIndicator(),
     if(error!=null)Text(error!),

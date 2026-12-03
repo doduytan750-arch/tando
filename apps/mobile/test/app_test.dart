@@ -8,6 +8,7 @@ import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/auth_gate.dart';
 import 'package:tando/core/glass_surface.dart';
 import 'package:tando/core/count_badge.dart';
+import 'package:tando/core/ordering_panel.dart';
 
 class FakeStore implements SessionStore {
   FakeStore([this.token]);
@@ -113,7 +114,7 @@ class FakeApi implements AuthApi {
 
 class BadgeCartApi extends FakeApi {
   BadgeCartApi() : super('CUSTOMER');
-  int quantity = 2, cartReads = 0;
+  int quantity = 2, cartReads = 0, cartWrites = 0;
   static const product = {'id':'p','groupId':'g','groupName':'Siro','name':'Hàng thử badge',
     'sku':'BADGE','unit':'Chai','active':true,'hasVariants':false,'imageKey':null,
     'priceVnd':12000,'minPriceVnd':12000,'maxPriceVnd':12000};
@@ -125,6 +126,7 @@ class BadgeCartApi extends FakeApi {
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
     if(path=='/api/v1/me/cart'){
       if(method=='GET'){cartReads++;return cart();}
+      cartWrites++;
       final items=body!['items'] as List;
       quantity=items.isEmpty?0:(items.single as Map)['quantity'] as int;
       return cart();
@@ -282,6 +284,67 @@ void main() {
     });
   }
 
+  testWidgets('password is hidden by default, can be shown and hides again on mode changes', (tester) async {
+    await open(tester,AppChannel.customer,FakeApi('CUSTOMER'),FakeStore());
+    Finder password() => find.byWidgetPredicate((w) => w is TextField &&
+      w.decoration?.labelText == 'Mật khẩu');
+    expect(password(),findsOneWidget);
+    expect(tester.widget<TextField>(password()).obscureText,isTrue);
+    await tester.enterText(password(),'test-password');
+    await tap(tester,find.byTooltip('Hiện mật khẩu'));
+    expect(tester.widget<TextField>(password()).obscureText,isFalse);
+    expect(tester.widget<TextField>(password()).controller!.text,'test-password');
+    await tap(tester,find.byTooltip('Ẩn mật khẩu'));
+    expect(tester.widget<TextField>(password()).obscureText,isTrue);
+    await tap(tester,find.byTooltip('Hiện mật khẩu'));
+    await tap(tester,find.widgetWithText(FilledButton,'Đăng nhập'));
+    expect(find.text('Email không hợp lệ'),findsOneWidget);
+    expect(tester.widget<TextField>(password()).obscureText,isTrue);
+    await tap(tester,find.byTooltip('Hiện mật khẩu'));
+    await tap(tester,find.text('Tạo tài khoản'));
+    expect(tester.widget<TextField>(password()).obscureText,isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final channel in AppChannel.values) {
+    testWidgets('revealed password cannot be selected and is masked on focus loss: $channel', (tester) async {
+      final api = FakeApi(channel == AppChannel.admin ? 'ADMIN' : 'CUSTOMER');
+      await open(tester, channel, api, FakeStore());
+      final password = find.byWidgetPredicate((w) => w is TextField &&
+        w.decoration?.labelText == 'Mật khẩu');
+      TextField field() => tester.widget<TextField>(password);
+      await tester.enterText(password, 'test-password');
+      expect(field().enableInteractiveSelection, isTrue);
+      await tap(tester, find.byTooltip('Hiện mật khẩu'));
+      expect(field().obscureText, isFalse);
+      expect(field().enableInteractiveSelection, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(field().obscureText, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(field().controller!.text, 'test-password');
+      expect(field().enableInteractiveSelection, isTrue);
+      await tap(tester, find.byTooltip('Hiện mật khẩu'));
+      backgroundAndResume(tester);
+      await tester.pumpAndSettle();
+      expect(field().obscureText, isTrue);
+      expect(field().controller!.text, 'test-password');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('order status colors are distinct and labels are retained', () {
+    const statuses=['NEW','CONFIRMED','DELIVERING','COMPLETED','CANCELLED'];
+    expect(statuses.map(orderStatusPalette).toSet().length,5);
+    expect(statuses.map(orderStatus).toList(),['Chờ xác nhận','Đã xác nhận','Đang giao','Hoàn thành','Đã hủy']);
+    for(final status in statuses){
+      final (bg,fg)=orderStatusPalette(status);
+      expect((bg.computeLuminance()+.05)/(fg.computeLuminance()+.05),greaterThanOrEqualTo(4.5));
+    }
+  });
+
   testWidgets('customer artwork is absent outside the login screen', (tester) async {
     await open(tester, AppChannel.customer, FakeApi('CUSTOMER'), FakeStore());
     expect(find.byType(LoginBackdrop), findsOneWidget);
@@ -391,6 +454,42 @@ void main() {
     expect(count(),0);
     final widget=tester.widget<Badge>(find.descendant(of:badge,matching:find.byType(Badge)));
     expect(widget.isLabelVisible,isFalse);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('cart number can be selected and replaced in one validated write', (tester) async {
+    final api=BadgeCartApi();
+    await open(tester,AppChannel.customer,api,FakeStore('test.signed'));
+    await tap(tester,find.byTooltip('Giỏ hàng'));
+    await tap(tester,find.byTooltip('Nhập số lượng'));
+    final input=find.byKey(const ValueKey('cart-quantity-input'));
+    final controller=tester.widget<TextField>(input).controller!;
+    expect(controller.text,'2');
+    expect(controller.selection.start,0);
+    expect(controller.selection.end,1);
+    for(final invalid in ['0','1000','-5','1.5','']){
+      await tester.enterText(input,invalid);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Lưu')).onPressed,isNull);
+    }
+    expect(api.cartWrites,0);
+    await tester.enterText(input,'100');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Lưu')).onPressed,isNotNull);
+    await tap(tester,find.widgetWithText(FilledButton,'Lưu'));
+    expect(api.quantity,100);
+    expect(api.cartWrites,1);
+    expect(tester.widget<RedCountBadge>(find.byKey(const ValueKey('cart-count-badge'))).count,100);
+    await tap(tester,find.byTooltip('Nhập số lượng'));
+    expect(tester.widget<TextField>(input).controller!.selection, const TextSelection(baseOffset:0,extentOffset:3));
+    await tap(tester,find.widgetWithText(FilledButton,'Lưu'));
+    expect(api.cartWrites,1);
+    await tap(tester,find.byTooltip('Nhập số lượng'));
+    await tester.enterText(input,'23');
+    await tap(tester,find.text('Hủy'));
+    expect(api.cartWrites,1);
+    expect(api.quantity,100);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

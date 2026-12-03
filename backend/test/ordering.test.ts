@@ -66,9 +66,11 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     const sent=await call("cart/checkout","a","POST",body);
     assert.equal(sent.status,200);const order=sent.data.order;
     assert.equal(order.totalVnd,1400);assert.equal(order.status,"NEW");
+    assert.match(order.code,/^DH-[0-9A-HJKMNP-TV-Z]{12}$/);
     assert.equal(order.items.length,3);assert.equal(order.invoice.taxCode,"123");
     assert.equal(order.latitude,9);
-    assert.equal((await call("cart/checkout","a","POST",body)).data.order.id,order.id);
+    const replayed=(await call("cart/checkout","a","POST",body)).data.order;
+    assert.equal(replayed.id,order.id);assert.equal(replayed.code,order.code);
     assert.equal((await call("cart/checkout","a","POST",{...body,notes:"Different"})).data.error,"order_conflict");
     assert.equal((await call("cart","a")).data.cart.lines.length,0);
     assert.equal((await call("orders/"+order.id,"b")).status,404);

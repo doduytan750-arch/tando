@@ -5,6 +5,7 @@ import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
+import { withOrderCode } from "./order-code";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
@@ -124,8 +125,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
   const wantsInvoice=b.invoice;
   const notes=optionalField(b,"notes",1000)??null;
   const hash=createHash("sha256").update(JSON.stringify([addressId,wantsInvoice,notes])).digest("hex");
-  try {
-    return await db.$transaction(async tx=>{
+  return withOrderCode(code => db.$transaction(async tx=>{
       const previous=await existing(tx,customerId,revision,hash);
       if(previous) return previous;
       const cart=await readCart(tx,customerId);
@@ -142,7 +142,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
       const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
       const details:Snapshot={addressLabel:address.label,latitude:address.location?.latitude??null,
         longitude:address.location?.longitude??null,invoice,lines};
-      const o=await tx.order.create({data:{customerId,code:"DH-"+randomUUID(),idempotencyKey:revision,
+      const o=await tx.order.create({data:{customerId,code,idempotencyKey:revision,
         totalVnd:BigInt(total(lines)),recipient:address.recipient,phone:address.phone,addressSnapshot:address.address,notes,
         items:{create:lines.map(l=>({productId:l.productId,skuSnapshot:l.sku,
           nameSnapshot:l.variantName?l.name+" · "+l.variantName:l.name,unitSnapshot:l.unit,quantity:l.quantity,
@@ -152,13 +152,7 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
       await saveCart(tx,customerId,cart,[]);
       await notifyNewOrder(tx,o.id);
       return o;
-    });
-  } catch(error) {
-    // A lost response, unique-key race or uncertain commit must never create a second order.
-    const committed=await existing(db,customerId,revision,hash);
-    if(committed) return committed;
-    throw error;
-  }
+    }), () => existing(db,customerId,revision,hash));
 }
 // Purchased SKUs are grouped across completed orders only, scoped to the
 // authenticated customer. Re-add is an ordinary cart operation at today's price.
