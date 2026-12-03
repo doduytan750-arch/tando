@@ -94,6 +94,9 @@ void main() {
     await store.finishLogout();
     expect(await store.read(), browserRestoreHandle);
     await expectLater(store.write('fixture.signed'), throwsA(isA<AuthFailure>()));
+    await expectLater(store.write('web.customer1'), throwsA(isA<AuthFailure>()));
+    await expectLater(store.write('$_handle\n'), throwsA(isA<AuthFailure>()));
+    expect(browserAccountId(_handle), 'customer1');
     await store.write(_handle);
     expect(await store.read(), _handle);
     await store.beginLogout(_handle);

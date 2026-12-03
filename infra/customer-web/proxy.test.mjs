@@ -64,6 +64,12 @@ test("login, account binding, renewal, error and logout do not expose credential
   assert.equal(calls.at(-1).headers.get("cookie"),cookie+"=first.signed");
   assert.equal(calls.at(-1).headers.get("x-tando-account"),"customer1");
   const before=calls.length;
+  const blocked=await handleRequest(request("/api/v1/auth/login",{method:"POST",headers:{Cookie:first}}),env,provider);
+  assert.equal(blocked.status,409);
+  assert.deepEqual(await blocked.json(),{error:"browser_session_exists"});
+  assert.equal(blocked.headers.get("set-cookie"),null);
+  assert.equal(calls.length,before);
+  // A replacement is possible only after the browser no longer has the old cookie.
   const replacement=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,provider);
   const replacementData=await replacement.json();
   const nextCookie=replacement.headers.get("set-cookie").split(";")[0];

@@ -46,6 +46,7 @@ class AuthFailure implements Exception {
     'invoice_required' => 'Vui lòng bổ sung tên đơn vị và địa chỉ xuất hóa đơn.',
     'not_found' => 'Không tìm thấy dữ liệu hoặc sản phẩm đã ngừng bán.',
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
+    'browser_session_exists' => 'Trình duyệt đang có phiên đăng nhập. Tải lại trang và đăng xuất trước khi đăng nhập lại.',
     'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
     'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     'data_changed' => 'Dữ liệu vừa thay đổi. Vui lòng tải lại.',
@@ -99,14 +100,9 @@ abstract interface class SessionStore {
 // different noncredential generation, which is stable across cookie renewal.
 const browserRestoreHandle = 'web-restore';
 String? browserAccountId(String handle) {
-  final match = RegExp(r'^web\.([A-Za-z0-9_-]{1,100})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
-
-abstract interface class BrowserSessionStore implements SessionStore {
-  String? get pendingLogout;
-  Future<void> beginLogout(String handle);
-  Future<void> finishLogout();
-}
-).firstMatch(handle);
+  final match = RegExp(
+    r'^web\.([A-Za-z0-9_-]{1,100})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  ).firstMatch(handle);
   return match?.group(0) == handle ? match?.group(1) : null;
 }
 

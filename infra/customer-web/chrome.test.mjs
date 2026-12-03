@@ -159,6 +159,10 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     const unbound=await evaluate("tandoBrowserRequest('/api/v1/auth/logout','POST','{}',null).then(JSON.parse)");
     assert.equal(unbound.status,409);
     assert.equal((await cookies()).length,1);
+    const blocked=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    assert.deepEqual(blocked,{status:409,body:{error:"browser_session_exists"}});
+    assert.equal((await cookies())[0].value,"customer1:"+generation+":renewed.signed");
+    assert.equal(revocations,0);
     const logout=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
     assert.deepEqual(logout,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
     assert.equal(revocations,1);assert.deepEqual(await cookies(),[]);

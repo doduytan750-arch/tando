@@ -120,6 +120,10 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   }
   // Never acknowledge an unbound logout: the caller must snapshot a sign-in first.
   if (auth === "logout" && expected === null) return fail(409,"session_check");
+  // Never overwrite an existing sign-in and lose its revocation credential.
+  // The user must end that browser session first. Web Locks serialize the
+  // check with the cookie update for normal browser requests.
+  if (auth === "login" && current) return fail(409,"browser_session_exists");
   if (auth === "logout" && !matches)
     return respond(200,{ok:true,outcome:current ? "superseded" : "absent",revocationConfirmed:false},
       current ? undefined : EXPIRED);
