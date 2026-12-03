@@ -5,6 +5,7 @@ import 'catalog_images.dart';
 import 'catalog_panel.dart';
 import 'contact_panel.dart';
 import 'home_content.dart';
+import 'popup_carousel.dart';
 import 'ordering_panel.dart';
 import 'ui_feedback.dart';
 
@@ -37,7 +38,8 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
   StreamSubscription<Set<ReadDomain>>? _changes;
   Timer? _timer;
   CustomerHomeSnapshot? _snapshot;
-  HomeMap? _popup;
+  List<HomeMap> _popups = [];
+  bool get _popupOpen => _popups.isNotEmpty;
   List<HomeMap> _deliveries = [], _purchased = [];
   Duration _stamp = Duration.zero, _nextFetch = Duration.zero, _quietUntil = Duration.zero;
   Duration? _personalAt;
@@ -96,7 +98,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       _timer?.cancel();
       // Leaving home while an overlay is open counts as closing it. Do not
       // perform a dismissal request while the session/page is hidden.
-      if (_popup != null) _closeLocal(_popup!);
+      if (_popupOpen) _closeLocal();
     } else {
       _scheduleEntry();
     }
@@ -171,7 +173,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       if (!mounted) return;
       setState(() {
         _error = 'Chưa tải lại được trang chủ. Kéo xuống để thử lại.';
-        _popup = null;
+        _popups = [];
         _nextFetch = _elapsed + _retry;
         _retry = Duration(seconds: (_retry.inSeconds * 2).clamp(15, 120).toInt());
       });
@@ -233,22 +235,20 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
 
   void _syncPopup() {
     final now = _serverNow;
-    final candidate = _snapshot?.popup;
     final elapsed = _elapsed;
     _dismissed.removeWhere((_, until) => until <= elapsed);
-    if (!_visible || now == null || candidate == null || _error != null ||
-        !CustomerHomeSnapshot.activeAt(candidate, now) ||
-        _dismissed.containsKey(candidate['id'])) {
-      _popup = null;
+    if (!_visible || now == null || _error != null) {
+      _popups = [];
       return;
     }
-    if (_popup?['id'] == candidate['id']) {
-      _popup = candidate;
+    final candidates = (_snapshot?.popups ?? <HomeMap>[]).where((candidate) =>
+      CustomerHomeSnapshot.activeAt(candidate, now) && !_dismissed.containsKey(candidate['id'])).toList();
+    if (candidates.isEmpty) {
+      _popups = [];
       return;
     }
-    _popup = null;
-    if (_actionBusy || elapsed < _quietUntil || elapsed >= _nextFetch) return;
-    _popup = candidate;
+    if (!_popupOpen && (_actionBusy || elapsed < _quietUntil || elapsed >= _nextFetch)) return;
+    _popups = candidates;
   }
 
   void _scheduleTimer() {
@@ -262,7 +262,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     // network request is delayed/offline. Start times require a server refresh.
     if (now != null && _snapshot != null) {
       for (final item in [..._snapshot!.banners, ..._snapshot!.promotions,
-        if (_snapshot!.popup != null) _snapshot!.popup!]) {
+        ..._snapshot!.popups]) {
         final end = item['endAt'] as String?;
         if (end == null) continue;
         final remaining = DateTime.parse(end).difference(now);
@@ -282,23 +282,30 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     });
   }
 
-  void _closeLocal(HomeMap campaign) {
-    final id = campaign['id'] as String;
-    final until = _elapsed + Duration(seconds: campaign['cooldownSeconds'] as int);
-    _dismissed[id] = until;
-    final end = campaign['endAt'] as String?;
-    _pending[id] = _PendingDismissal(until, end == null ? null : DateTime.parse(end));
-    // Avoid a burst of different campaigns immediately after a close.
-    _quietUntil = _elapsed + const Duration(seconds: 60);
-    _popup = null;
+  void _closeLocal() {
+    // Closing the carousel closes the whole offered set, not just its
+    // current slide. Keep each campaign's own expiry and cooldown.
+    final elapsed = _elapsed;
+    for (final campaign in _popups) {
+      final id = campaign['id'] as String;
+      final until = elapsed + Duration(seconds: campaign['cooldownSeconds'] as int);
+      _dismissed[id] = until;
+      final end = campaign['endAt'] as String?;
+      _pending[id] = _PendingDismissal(until, end == null ? null : DateTime.parse(end));
+    }
+    _quietUntil = elapsed + const Duration(seconds: 60);
+    _popups = [];
   }
 
-  void _dismiss({bool follow = false}) {
-    final campaign = _popup;
-    if (campaign == null) return;
-    setState(() => _closeLocal(campaign));
+  void _dismiss({HomeMap? selected}) {
+    if (!_popupOpen) return;
+    final now = _serverNow;
+    final matches = selected == null ? <HomeMap>[] : _popups.where((p) =>
+      p['id'] == selected['id'] && now != null && CustomerHomeSnapshot.activeAt(p, now)).toList();
+    final action = matches.length == 1 ? row(matches.single['action']) : null;
+    setState(_closeLocal);
     unawaited(_flushDismissals());
-    if (follow) unawaited(_follow(row(campaign['action'])));
+    if (action != null) unawaited(_follow(action));
   }
 
   Future<void> _flushDismissals() async {
@@ -478,7 +485,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
           final banners = _active(snapshot.banners);
           if (banners.isNotEmpty) {
             widgets.add(CustomerHeroCarousel(banners: banners, seconds: snapshot.slideSeconds,
-              running: _visible && _popup == null && !_actionBusy,
+              running: _visible && !_popupOpen && !_actionBusy,
               onAction: (a) => _follow(a)));
           }
         case 'promotions':
@@ -505,36 +512,21 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     return widgets;
   }
 
-  Widget _overlay(HomeMap campaign) => Positioned.fill(child: Stack(fit: StackFit.expand, children: [
-    const ModalBarrier(dismissible: false, color: Colors.black54),
-    SafeArea(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
-      child: Padding(padding: const EdgeInsets.all(16), child: Material(
-        color: Theme.of(context).colorScheme.surface, elevation: 6, borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias, child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(
-          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(child: Text(asText(campaign['title']), style: Theme.of(context).textTheme.titleLarge)),
-              IconButton(tooltip: 'Đóng popup', onPressed: _dismiss, icon: const Icon(Icons.close)),
-            ]),
-            if (campaign['imageKey'] != null) CustomerHomeArtwork(imageKey: campaign['imageKey']),
-            if (asText(campaign['description']).isNotEmpty)
-              Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(asText(campaign['description']))),
-            if (asText(campaign['buttonLabel']).isNotEmpty)
-              FilledButton(onPressed: () => _dismiss(follow: true), child: Text(asText(campaign['buttonLabel']))),
-            TextButton(onPressed: _dismiss, child: const Text('Đóng')),
-          ],
-        )),
-      )),
-    ))),
+  Widget _overlay() => Positioned.fill(child: Stack(fit: StackFit.expand, children: [
+    const ModalBarrier(dismissible: false, color: Color(0x66000000)),
+    SafeArea(child: CustomerPopupCarousel(
+      campaigns: _popups, seconds: _snapshot!.popupSlideSeconds,
+      running: _visible && !_actionBusy, onClose: _dismiss,
+      onAction: (campaign) => _dismiss(selected: campaign))),
   ]));
 
   @override
   Widget build(BuildContext context) {
-    final campaign = _visible ? _popup : null;
-    return PopScope(canPop: campaign == null, onPopInvokedWithResult: (didPop, _) {
-      if (!didPop && _popup != null) _dismiss();
+    final showing = _visible && _popupOpen;
+    return PopScope(canPop: !showing, onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _popupOpen) _dismiss();
     }, child: Stack(fit: StackFit.expand, children: [
-      ExcludeSemantics(excluding: campaign != null, child: ExcludeFocus(excluding: campaign != null, child: RefreshIndicator(
+      ExcludeSemantics(excluding: showing, child: ExcludeFocus(excluding: showing, child: RefreshIndicator(
         onRefresh: () => _refresh(manual: true),
         child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
           if (_loading && _snapshot == null) const LinearProgressIndicator(),
@@ -568,7 +560,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
               tooltip: 'Gọi điện hoặc Zalo'))),
         ]),
       ))),
-      if (campaign != null) _overlay(campaign),
+      if (showing) _overlay(),
     ]));
   }
 

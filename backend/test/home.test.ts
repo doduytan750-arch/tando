@@ -25,10 +25,14 @@ test("home parser rejects malformed schedules, unsafe images, unknown actions an
     {...base,banners:[{...banner,action:{type:"promotion",targetId:"missing"}}]},
     {...base,banners:[banner,banner]},
     {...base,heroSlideSeconds:0},
+    {...base,popupSlideSeconds:0},
+    {...base,popupSlideSeconds:null},
     {...base,blocks:[...base.blocks.slice(1),base.blocks[1]]},
     {...base,popups:[{...schedule,id:"x",title:"x",description:"x",imageKey:null,buttonLabel:"",action:{type:"none"},cooldownSeconds:0}]},
   ])assert.throws(()=>parseHome(input),ApiError);
   assert.deepEqual(parseHome(base),base);
+  const {popupSlideSeconds: _omitted, ...legacy}=base;
+  assert.deepEqual(parseHome(legacy),base);
 });
 
 test("image verification uses a fresh deadline for each bounded batch of 100 images",async t=>{
@@ -94,12 +98,17 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
       banners:[{...schedule,id:"banner",title:"Synthetic",imageKey:image,action:{type:"promotion",targetId:"promo"}},
         {...schedule,id:"future",title:"Future",imageKey:image,startAt:at(start+1000),action:{type:"none"}}],
       promotions:[{...schedule,id:"promo",title:"Synthetic",imageKey:image,album:[image],description:"Fixture",endAt:at(start+1000)}],
-      popups:[{...schedule,id:"campaign",title:"Synthetic",imageKey:null,description:"Fixture",buttonLabel:"Shop",action:{type:"product",targetId:p.id},cooldownSeconds:60}],
+      popupSlideSeconds:3,
+      popups:[{...schedule,id:"campaign",title:"Synthetic",imageKey:null,description:"Fixture",buttonLabel:"Shop",action:{type:"product",targetId:p.id},cooldownSeconds:60},
+        {...schedule,id:"second",title:"Second",imageKey:image,description:"",buttonLabel:"",action:{type:"none"},cooldownSeconds:60}],
       featuredProductIds:[hidden.id,p.id],featuredCategoryIds:[group.id]};
     assert.equal((await call(admin,"admin","PUT",{revision:0,content:{...content,featuredProductIds:["missing"]}})).status,200);
     assert.equal((await call(admin+"/publish","admin","POST",{revision:1})).status,400);
     assert.equal((await call(admin,"admin","PUT",{revision:0,content})).status,409);
-    assert.equal((await call(admin,"admin","PUT",{revision:1,content})).status,200);
+    const legacy={...content} as Partial<HomeContent>;
+    delete legacy.popupSlideSeconds;
+    assert.equal((await call(admin,"admin","PUT",{revision:1,content:legacy})).status,200);
+    assert.equal((await call(admin,"admin")).data.draft.popupSlideSeconds,3);
     assert.equal((await call(customer,"one")).data.popup,null);
     assert.equal((await call(admin+"/publish","one","POST",{revision:2})).status,403);
     assert.equal((await call(admin+"/publish","admin","POST",{revision:1})).status,409);
@@ -113,13 +122,18 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.deepEqual(live.featuredProducts.map((x:{id:string})=>x.id),[p.id]);
     assert.equal(live.featuredProducts[0].priceVnd,1000);
     assert.equal(live.popup.id,"campaign");
+    assert.equal(live.popupSlideSeconds,3);
+    assert.deepEqual(live.popups.map((x:{id:string})=>x.id),["campaign","second"]);
     assert.equal(live.draft,undefined);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"unknown"})).status,404);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign",userId:"two"})).status,400);
     assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"campaign"})).status,200);
+    assert.deepEqual((await call(customer,"one")).data.popups.map((x:{id:string})=>x.id),["second"]);
+    assert.equal((await call(customer+"/popup/dismiss","one","POST",{campaignId:"second"})).status,200);
     const dismissed=(await call(customer,"one")).data;
     assert.equal(dismissed.nextChangeAt,at(start+1000));
     assert.equal(dismissed.popup,null);
+    assert.deepEqual(dismissed.popups,[]);
     assert.ok(!dismissed.blocks.includes("popup"));
     const other=(await call(customer,"two")).data;
     assert.equal(other.popup.id,"campaign");

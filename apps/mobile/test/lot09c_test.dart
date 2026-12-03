@@ -113,7 +113,9 @@ void main() {
     final api = HomeFixture();
     final client = HomeAdminClient(api, 'fixture.signed');
     final initial = await client.load();
-    final edited = initial.draft.copy()..heroSlideSeconds = 8;
+    final edited = initial.draft.copy()
+      ..heroSlideSeconds = 8
+      ..popupSlideSeconds = 3;
     final saved = await client.save(initial, edited);
     expect(saved.revision, 1);
     expect(api.published, isNull);
@@ -121,6 +123,8 @@ void main() {
     final live = await client.publish(saved, clear: false);
     expect(live.publishedRevision, 2);
     expect(live.published!.heroSlideSeconds, 8);
+    expect(live.published!.popupSlideSeconds, 3);
+    expect(initial.draft.popupSlideSeconds, 5);
     final cleared = await client.publish(live, clear: true);
     expect(cleared.published, isNull);
     expect(cleared.draft.heroSlideSeconds, 8);

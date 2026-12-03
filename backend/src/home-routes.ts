@@ -63,7 +63,14 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
       published:row.publishedJson?stored(row.publishedJson):null,publishedRevision:row.publishedRevision}:
       {revision:0,draft:emptyHome(),published:null,publishedRevision:null};
   }
-  async function saveDraft(revision:number,content:HomeContent){
+  async function saveDraft(revision:number,content:HomeContent,legacy:boolean){
+    // An older Admin APK does not send the new interval. Preserve the prior
+    // draft's value under the same optimistic revision instead of resetting it.
+    if(legacy&&revision>0){
+      const row=await db.homeContent.findUnique({where:{id:HOME}});
+      if(!row||row.revision!==revision)return conflict();
+      content={...content,popupSlideSeconds:stored(row.draftJson).popupSlideSeconds};
+    }
     const draftJson=JSON.stringify(content);
     if(revision===0){
       try{await db.homeContent.create({data:{id:HOME,revision:1,draftJson}});}
@@ -115,10 +122,11 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
     const banners=enabledBlock(content,"hero")?content.banners.filter(p=>activeAt(p,finalNow)).map(p=>({...p,action:action(p.action)})):[];
     const featuredProducts=enabledBlock(content,"featuredProducts")?content.featuredProductIds.flatMap(id=>productMap.has(id)?[productMap.get(id)!]:[]):[];
     const featuredCategories=enabledBlock(content,"featuredCategories")?content.featuredCategoryIds.flatMap(id=>categoryMap.has(id)?[categoryMap.get(id)!]:[]):[];
-    const candidate=candidates.find(p=>activeAt(p,finalNow)&&(!dismissed.has(p.id)||finalNow>=dismissed.get(p.id)!+p.cooldownSeconds*1000));
-    const popup=candidate?{...candidate,action:action(candidate.action),
-      buttonLabel:action(candidate.action).type==="none"?"":candidate.buttonLabel}:null;
-    const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:popup?1:0};
+    const popups=candidates.filter(p=>activeAt(p,finalNow)&&(!dismissed.has(p.id)||finalNow>=dismissed.get(p.id)!+p.cooldownSeconds*1000))
+      .map(p=>{const visible=action(p.action);return {...p,action:visible,buttonLabel:visible.type==="none"?"":p.buttonLabel};});
+    // Keep the singular projection for older APKs during a rolling update.
+    const popup=popups[0]??null;
+    const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:popups.length};
     // A bounded schedule hint contains no unpublished content or other account data.
     // The customer can refresh at a start/end/cooldown boundary before the usual TTL.
     const scheduled=[
@@ -135,7 +143,8 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
     return {revision:shared.revision,serverTime:new Date(finalNow).toISOString(),refreshAfterSeconds:TTL/1000,
       nextChangeAt:Number.isFinite(next)?new Date(next).toISOString():null,
       blocks:content.blocks.filter(b=>b.enabled&&counts[b.kind]>0).map(b=>b.kind),
-      heroSlideSeconds:content.heroSlideSeconds,banners,promotions,featuredProducts,featuredCategories,popup};
+      heroSlideSeconds:content.heroSlideSeconds,popupSlideSeconds:content.popupSlideSeconds,
+      banners,promotions,featuredProducts,featuredCategories,popup,popups};
   }
   async function dismiss(userId:string,campaignId:string){
     const {content}=await snapshot();
@@ -164,7 +173,8 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
       const body=await json(req,MAX_BODY);keys(body,["revision","content"]);
       const content=parseHome(body.content);
       if(homeImages(content).length>100)throw new ApiError(400,"too_many_home_images");
-      send(res,200,await saveDraft(homeInteger(body.revision,0,2147483646),content));return true;
+      const legacy=!("popupSlideSeconds" in (body.content as Record<string,unknown>));
+      send(res,200,await saveDraft(homeInteger(body.revision,0,2147483646),content,legacy));return true;
     }
     if(admin&&path!==ADMIN&&req.method==="POST"){
       const body=await json(req);keys(body,["revision"]);
