@@ -22,8 +22,8 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
       const purge = async (op,scope) => {
         try {
           const result = JSON.parse(await globalThis.tandoOfflineRequest(op, scope, "", null));
-          return result.state === "ok";
-        } catch (_) { return false; }
+          return result.state === "ok" ? result : null;
+        } catch (_) { return null; }
       };
       if(logout){
         // Separate the bounded lock wait/IDB cleanup from the logout fetch
@@ -31,7 +31,7 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         clearTimeout(timer);
         try{globalThis.tandoOfflineFence?.("logout",handle);}catch(_){}
       }
-      const purged=logout?await purge("purge",handle):false;
+      const purged=logout?await purge("purge",handle):null;
       if(logout)timer=setTimeout(()=>controller.abort(),30000);
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
       if (match) {
@@ -68,8 +68,17 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
           if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
             await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
         } catch (_) {}
-        if(response.ok&&logout&&data.ok===true&&!purged&&!await purge("purge",handle)){
-          return failure(503,"offline_cleanup_pending");
+        if(response.ok&&logout&&data.ok===true){
+          const absent=data.outcome==="expired"||data.outcome==="absent";
+          let cleaned=purged??await purge("purge",handle);
+          if(absent){
+            try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
+            // A bound purge intentionally preserves mismatched data before
+            // knowing whether a newer cookie exists. Once the edge confirms
+            // absence, there is no replacement session to protect.
+            if(cleaned?.value==="different_scope")cleaned=await purge("purgeAbsent",null);
+          }
+          if(!cleaned)return failure(503,"offline_cleanup_pending");
         }
         // Recover orphaned records if the cookie disappeared independently
         // (expiry, older browser build, cleared cookie, or lost tab marker).
@@ -78,7 +87,7 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         // device clear must check this result before acknowledging cleanup.
         if (response.ok && path === "/api/v1/auth/session" && data.session === null) {
           try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
-          data.offlineCleanupConfirmed = await purge("purgeAbsent",null);
+          data.offlineCleanupConfirmed = !!await purge("purgeAbsent",null);
         }
         return JSON.stringify({status: response.status, body: data});
       } finally {

@@ -31,11 +31,16 @@
     try{return localStorage.getItem(fenceKey);}catch{return null;}
   }
   function writeFence(value){
-    try{localStorage.setItem(fenceKey,value);}catch{}
+    try{localStorage.setItem(fenceKey,value);}catch{
+      // A failed replacement write must not leave a stale active marker.
+      try{localStorage.removeItem(fenceKey);}catch{}
+    }
   }
   function fenced(scope){
     const marker=readFence(), gen=generation(scope);
-    return revoked.has(gen)||marker==="blocked:*"||marker==="blocked:"+gen||
+    // The shared marker describes the origin's current session, not a
+    // per-generation allowlist. Any blocked marker means no active session.
+    return revoked.has(gen)||marker?.startsWith("blocked:")===true||
       (marker?.startsWith("active:")&&marker!=="active:"+gen);
   }
   globalThis.tandoOfflineFence=(op,scope)=>{
@@ -48,7 +53,10 @@
     const gen=generation(scope), marker=readFence();
     if(op==="activate"){
       // A pending logout of this exact generation cannot be reactivated by /me.
-      if(!revoked.has(gen)&&marker!=="blocked:"+gen)writeFence("active:"+gen);
+      if(!revoked.has(gen)&&marker!=="blocked:"+gen){
+        if(marker?.startsWith("active:")&&marker!=="active:"+gen)revoke(marker.slice(7));
+        writeFence("active:"+gen);
+      }
     }else if(op==="logout"){
       revoke(gen);
       // Never fence a replacement generation during a stale logout retry.
@@ -160,7 +168,10 @@
             await request(store.clear());
             await request(store.put({key:"@scope",scope,blocked:true}));
           }
-          result=status("ok");return;
+          // A mismatched scope is safe to leave untouched only while a
+          // replacement cookie exists. Tell auth so an acknowledged absent
+          // cookie can instead clear orphaned records under the cookie lock.
+          result=status("ok",meta&&meta.scope!==scope?"different_scope":null);return;
         }
         if(!meta){result=status("disabled");return;}
         if(meta.scope!==scope||meta.blocked){result=status("blocked");return;}
@@ -277,7 +288,7 @@
       if(bound&&!special&&fenced(scope))return JSON.stringify(status("blocked"));
       // Unsupported browsers can use public catalog RAM/cache, but not
       // customer drafts without the live cross-document revocation channel.
-      if(bound&&!special&&key==="draft"&&!fenceChannel){
+      if(bound&&!special&&key==="draft"&&(!fenceChannel||readFence()!=="active:"+generation(scope))){
         return JSON.stringify(status("fence_unavailable"));
       }
       const result=bound&&key==="draft"&&op==="draftClaim"
@@ -296,7 +307,8 @@
         // A readable localStorage marker can be stale if its logout write
         // failed. Draft data requires a successful IDB scope probe, including
         // when a quota failure has forced its editable copy into RAM.
-        if(key==="draft"&&result.state==="disabled"){
+        if(key==="draft"&&(result.state==="disabled"||readFence()!=="active:"+generation(scope))){
+          if(op==="draftClaim"&&result.state==="ok")finishTransfer(scope,result.value.version);
           return JSON.stringify(status("fence_unavailable"));
         }
       }
