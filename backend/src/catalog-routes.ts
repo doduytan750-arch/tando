@@ -86,7 +86,7 @@ export function presentSummary(product:SummaryItem,admin:boolean) {
 function present(product:Item,admin:boolean,detail:boolean) {
   const variants=admin?product.variants:product.variants.filter(v=>v.active);
   return {...presentSummary(product,admin),
-    ...(detail?{description:product.details?.description??"",optionName1:product.details?.optionName1??null,
+    ...(detail?{groupActive:product.group.active,description:product.details?.description??"",optionName1:product.details?.optionName1??null,
       optionName2:product.details?.optionName2??null,variants:variants.map(v=>({
         id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,sortOrder:v.sortOrder,imageKey:publicImage(v.imageKey),
         priceOverrideVnd:v.priceVnd===null?null:Number(v.priceVnd),priceVnd:Number(v.priceVnd??product.priceVnd),

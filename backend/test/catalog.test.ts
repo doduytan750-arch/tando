@@ -86,7 +86,9 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal(subsequent.status,200);
     assert.ok((await subsequent.json()).products.every((v:{id:string})=>v.id>saved.id));
     const detail=await call("/catalog/products/"+saved.id,"customer");
-    const variants=(await detail.json()).product.variants;
+    const detailed=(await detail.json()).product;
+    assert.equal(detailed.groupActive,true);
+    const variants=detailed.variants;
     assert.equal(variants.length,2);assert.equal(variants[0].priceVnd,95000);assert.equal(variants[1].priceVnd,110000);
     assert.equal((await call("/admin/catalog/products/"+saved.id,"admin","PUT",{...input,variants:[]})).status,400);
     const updated={...input,priceVnd:99000,variants:input.variants.map((v,i)=>({...v,id:saved.variants[i].id,active:false}))};

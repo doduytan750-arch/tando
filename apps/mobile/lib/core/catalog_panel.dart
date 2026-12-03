@@ -104,6 +104,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   bool _busy = false, _reading = false, _searchQueued = false;
   Timer? _searchTimer;
   CatalogSearch? _activeSearch;
+  bool _serverMode = false;
   bool get _blocked => _busy || _searchQueued || _query.text.trim() != _appliedQuery;
   String? _error;
   String get _prefix => widget.admin ? '/api/v1/admin/catalog' : '/api/v1/catalog';
@@ -153,7 +154,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     await _load(retain:!_searchQueued && _query.text.trim()==_appliedQuery);
   }
   Future<void> _load({bool more = false,bool retain = false}) async {
-    if (_busy || (more && (_next == null || _blocked))) return;
+    if (_busy || (more && (_next == null || _activeSearch == null || _blocked))) return;
     if (!more && !retain) { _searchTimer?.cancel(); _searchQueued = false; }
     retainedReadStarted();
     setState(() { _busy = true; _reading = true; _error = null; });
@@ -163,7 +164,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final search = more ? _activeSearch! :
-        CatalogSearch(widget.api, _call, token:widget.token);
+        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode);
       final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset),
         'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       final products = rows(reply.data['products']);
@@ -174,6 +175,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       _group = group;
       _appliedQuery = query;
       _activeSearch = search;
+      _serverMode = search.usingServerFallback;
       _products = more ? [..._products, ...products] : products;
       final next = reply.data['nextOffset'];
       _next = next is int ? next : null;
@@ -398,6 +400,14 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
         importPrices:_busy?null:_importPrices,
       )),
     ])),
+    if (_serverMode && _query.text.trim().isNotEmpty)
+      Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[
+        const Expanded(child:Text('Tìm trên máy chủ: dùng đúng tên có dấu hoặc SKU.')),
+        TextButton(onPressed:_busy?null:(){
+          setState((){_serverMode=false;_activeSearch=null;_next=null;_products=[];_pages=1;});
+          _queueSearch(immediate:true);
+        },child:const Text('Thử tìm nhanh')),
+      ])),
     if (_reading || _searchQueued) const LinearProgressIndicator(),
     if (_error != null) Padding(padding: const EdgeInsets.all(12), child: Text(_error!)),
     Expanded(child: RefreshIndicator(onRefresh: _refresh,

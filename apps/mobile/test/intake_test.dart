@@ -38,6 +38,27 @@ class IntakeFixture implements AuthApi {
     throw const AuthFailure('not_found',404);
   }
 }
+class PickerFixture extends IntakeFixture {
+  bool groupActive=true;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    final summary=<String,dynamic>{
+      'id':'p','groupId':'outside-list','groupName':'Nhóm ngoài danh sách','name':'Hàng chọn thử',
+      'sku':'FIXTURE-P','unit':'Chai','active':true,'hasVariants':false,
+      'priceVnd':12000,'minPriceVnd':12000,'maxPriceVnd':12000,
+    };
+    if(path.endsWith('/catalog/groups'))throw const AuthFailure('unavailable');
+    if(path.endsWith('/catalog/search-index'))throw const AuthFailure('not_found',404);
+    if(path.endsWith('/catalog/products/search')){
+      expect(body?['sellableOnly'],true);
+      return AuthReply({'products':[summary],'nextOffset':null});
+    }
+    if(path.endsWith('/catalog/products/p')){
+      return AuthReply({'product':{...summary,'groupActive':groupActive,'variants':[]}});
+    }
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -53,6 +74,30 @@ void main() {
     expect(nextOrderStatuses('DELIVERING'),['COMPLETED','CANCELLED']);
     expect(nextOrderStatuses('COMPLETED'),isEmpty);
     expect(nextOrderStatuses('CANCELLED'),isEmpty);
+  });
+  testWidgets('admin picker can select a sellable product when group list fails', (tester)async{
+    final api=PickerFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminOrdersPanel(
+      client:AdminOrderClient(api,'fixture.signed'),sessionError:(_)=>fail('unexpected session error')))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tạo đơn'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thêm mặt hàng'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tải lại danh mục'),findsOneWidget);
+    expect(find.text('Hàng chọn thử'),findsOneWidget);
+    api.groupActive=false;
+    await tester.tap(find.text('Hàng chọn thử'));
+    await tester.pumpAndSettle();
+    expect(find.text(const AuthFailure('product_unavailable').message),findsOneWidget);
+    api.groupActive=true;
+    await tester.tap(find.text('Hàng chọn thử'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of:find.byType(ListTile),matching:find.text('Hàng chọn thử')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('FIXTURE-P'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('admin confirms a new order from its detail', (tester)async{
     final api=IntakeFixture();

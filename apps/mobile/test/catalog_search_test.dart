@@ -47,7 +47,7 @@ void main(){
     final api=SearchFixture();
     var reads=0;
     api.respond=(path,body)async{
-      if(++reads==1)throw const AuthFailure('unavailable');
+      if(++reads==1)throw const AuthFailure('data_changed');
       return AuthReply({'products':[product('p','Siro','SIRO')],'nextCursor':null});
     };
     final search=CatalogSearch(api,api.call,token:'fixture.signed');
@@ -70,10 +70,10 @@ void main(){
       return AuthReply({'products':[product('p-${body['offset']}','Siro','SIRO')],
         'nextOffset':body['offset']==0?30:null});
     };
-    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
-    await search.page(query:'',offset:0,sellableOnly:true);
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    await search.page(query:'siro',offset:0,sellableOnly:true);
     expect(search.usingServerFallback,isTrue);
-    await search.page(query:'',offset:30,sellableOnly:true);
+    await search.page(query:'siro',offset:30,sellableOnly:true);
     expect(indexReads,1);expect(offsets,[0,30]);
   });
   test('old fallback excludes disabled groups and products and defers variant price',()async{
@@ -84,14 +84,41 @@ void main(){
       return AuthReply({'products':[
         product('p','Siro','SIRO',variants:[variant('V','Đào')]),
         product('off','Off','OFF',active:false),
-        product('group-off','Off group','OFF-G',group:'g2'),
+        product('group-off','Off group','OFF-G',group:'g2',groupActive:false),
+        product('outside-list','Other active group','OTHER',group:'g999'),
       ],'nextOffset':30});
     };
-    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
-    final reply=await search.page(query:'',offset:0,sellableOnly:true);
-    expect(reply.data['products'],hasLength(1));
-    expect((reply.data['products'] as List).single['legacyVariantPriceUnknown'],true);
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    final reply=await search.page(query:'siro',offset:0,sellableOnly:true);
+    expect(reply.data['products'],hasLength(2));
+    expect((reply.data['products'] as List).first['legacyVariantPriceUnknown'],true);
     expect(reply.data['nextOffset'],30);
+  });
+  test('blank admin picker does not need search-index',()async{
+    final api=SearchFixture();
+    api.respond=(path,body)async{
+      expect(path,'products/search');
+      expect(body!['sellableOnly'],true);
+      expect(body['query'],'');
+      return AuthReply({'products':[product('p','Siro','SIRO')],'nextOffset':null});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    expect((await search.page(query:'',offset:0,sellableOnly:true)).data['products'],hasLength(1));
+    expect(search.usingServerFallback,isFalse);
+  });
+  test('customer falls back to existing search on a failed index without admin flags',()async{
+    final api=SearchFixture();
+    final paths=<String>[];
+    api.respond=(path,body)async{
+      paths.add(path);
+      if(path=='search-index')throw const AuthFailure('catalog_search_limit',503);
+      expect(body!.containsKey('sellableOnly'),isFalse);
+      return AuthReply({'products':[product('p','Siro','SIRO')],'nextOffset':null});
+    };
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    expect((await search.page(query:'Siro',offset:0)).data['products'],hasLength(1));
+    expect(search.usingServerFallback,isTrue);
+    expect(paths,['search-index','products/search']);
   });
   test('authentication errors never trigger legacy fallback',()async{
     final api=SearchFixture();
@@ -100,8 +127,8 @@ void main(){
       reads++;expect(path,'search-index');
       throw const AuthFailure('unauthorized',401);
     };
-    final search=CatalogSearch(api,api.call,token:'fixture.signed',activeGroupIds:{'g1'});
-    await expectLater(search.page(query:'',offset:0,sellableOnly:true),throwsA(isA<AuthFailure>()));
+    final search=CatalogSearch(api,api.call,token:'fixture.signed');
+    await expectLater(search.page(query:'siro',offset:0,sellableOnly:true),throwsA(isA<AuthFailure>()));
     expect(reads,1);expect(search.usingServerFallback,isFalse);
   });
   test('folds Vietnamese uppercase and decomposed accents; token order is independent',(){

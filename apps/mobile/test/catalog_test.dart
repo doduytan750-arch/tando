@@ -84,6 +84,18 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, null);
   });
+  testWidgets('customer typed search still works when the index is unavailable', (tester) async {
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(admin:false,quick:true,
+      api:CatalogFixture(),token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure')))));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField),'Siro');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pumpAndSettle();
+    expect(find.text('Siro trái cây'),findsOneWidget);
+    expect(find.text('Thử tìm nhanh'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('quick order searches automatically and exposes matching real SKU and clear', (tester) async {
     final api=SearchCatalogFixture();
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(admin:false,quick:true,api:api,

@@ -116,14 +116,11 @@ AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
 /// Every page still passes its credential/mutation barrier. No persistent
 /// catalog or price authority is introduced on the client.
 class CatalogSearch {
-  CatalogSearch(this.api, this.call, {required this.token, this.activeGroupIds,
+  CatalogSearch(this.api, this.call, {required this.token,
       bool startWithServer = false}) : _serverFallback = startWithServer;
   final AuthApi api;
   final CatalogSearchCall call;
   final String token;
-  // Only the Admin order picker enables this fallback. Group IDs come from
-  // its authenticated active-group list, not from user-entered filters.
-  final Set<String>? activeGroupIds;
   Future<List<SearchProduct>>? _pending;
   int? _snapshotRevision;
   bool _serverFallback;
@@ -138,7 +135,8 @@ class CatalogSearch {
     if (manager.invalidated) throw const AuthFailure('session_changed');
   }
 
-  bool _canFallback(AuthFailure e) => !e.invalidSession &&
+  bool _canFallback(AuthFailure e) => !e.invalidSession && e.status != 401 && e.status != 403 &&
+    !const {'session_changed','session_check','data_changed','forbidden','wrong_role'}.contains(e.code) &&
     (const {'catalog_search_limit','invalid_response','unavailable','service_unavailable',
       'not_found','method_not_allowed'}.contains(e.code) ||
       e.status == 404 || e.status == 405 || e.status == 413 ||
@@ -149,8 +147,9 @@ class CatalogSearch {
     final body = <String,Object?>{'query':query,'groupId':groupId,'offset':offset};
     if (!sellableOnly) return call('products/search',method:'POST',body:body);
     // New servers filter sellable products/variants before pagination. On an
-    // older server, retain the original request contract, exclude disabled
-    // groups/products locally and defer variant prices/eligibility to detail.
+    // older server, retain the original request contract. Do not infer group
+    // eligibility from a capped optional list; defer unknown eligibility to
+    // product detail and the authoritative order validation.
     if (!_oldServer) {
       try {
         return await call('products/search',method:'POST',body:{...body,'sellableOnly':true});
@@ -161,7 +160,7 @@ class CatalogSearch {
     }
     final reply = await call('products/search',method:'POST',body:body);
     final products = _rows(reply.data['products']).where((p) =>
-      p['active']==true && activeGroupIds!.contains(p['groupId'])).map((p) =>
+      p['active']==true && p['groupActive']!=false).map((p) =>
         <String,dynamic>{...p, if(p['hasVariants']==true) 'legacyVariantPriceUnknown':true}).toList();
     return AuthReply({...reply.data,'products':products});
   }
@@ -208,7 +207,7 @@ class CatalogSearch {
 
   Future<AuthReply> page({required String query, String? groupId,
       required int offset, bool sellableOnly = false}) async {
-    if ((query.trim().isEmpty && !sellableOnly) || _serverFallback) {
+    if (query.trim().isEmpty || _serverFallback) {
       return _serverPage(query,groupId,offset,sellableOnly);
     }
     await _checkSession();
@@ -232,9 +231,8 @@ class CatalogSearch {
       }
       // Switch modes only at the start of a logical search. Never append
       // a server offset page to locally ranked results, or mask auth errors.
-      if (error is AuthFailure && sellableOnly && activeGroupIds != null &&
-          offset == 0 && _canFallback(error)) {
-        final reply = await _serverPage(query,groupId,offset,true);
+      if (error is AuthFailure && offset == 0 && _canFallback(error)) {
+        final reply = await _serverPage(query,groupId,offset,sellableOnly);
         _serverFallback = true;
         return reply;
       }

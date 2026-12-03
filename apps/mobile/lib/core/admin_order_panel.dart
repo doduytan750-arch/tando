@@ -548,9 +548,30 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
   bool busy=false,reading=false,queued=false;
   Timer? searchTimer;
   CatalogSearch? activeSearch;
+  bool groupsLoading=false,groupsFailed=false,serverMode=false;
   bool get blocked=>busy||queued||query.text.trim()!=applied;
   @override
-  void initState(){super.initState();load();}
+  void initState(){super.initState();unawaited(load());unawaited(loadGroups());}
+  // The group list is optional UI metadata, not a prerequisite for selling.
+  Future<void> loadGroups()async{
+    if(groupsLoading)return;
+    setState((){groupsLoading=true;groupsFailed=false;});
+    try{
+      final found=rows((await catalogCall('groups')).data['groups']).where((g)=>g['active']==true).toList();
+      for(final g in found){itemId(g);}
+      if(mounted)setState(()=>groups=found);
+    }catch(e){
+      if(mounted){
+        setState(()=>groupsFailed=true);
+        if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
+      }
+    }finally{
+      if(mounted)setState(()=>groupsLoading=false);
+    }
+  }
+  void resetResults(){
+    activeSearch=null;products=[];next=null;detail=null;
+  }
   @override
   void dispose(){searchTimer?.cancel();query.dispose();super.dispose();}
   void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
@@ -560,31 +581,32 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
     if(immediate){runSearch();}else{searchTimer=Timer(const Duration(milliseconds:200),runSearch);}
   }
   void runSearch(){if(mounted&&queued&&!busy)unawaited(load());}
-  void changeGroup(String? id){setState((){groupId=id;next=null;products=[];});schedule(immediate:true);}
+  void changeGroup(String? id){setState((){groupId=id;resetResults();});schedule(immediate:true);}
   Future<AuthReply> catalogCall(String path,{String method='GET',Map<String,Object?>? body})=>
     widget.client.call('catalog/$path',method:method,body:body);
   Future<void> load({bool more=false})async{
-    if(busy||(more&&(next==null||blocked)))return;
+    if(busy||(more&&(next==null||activeSearch==null||blocked)))return;
     if(!more){searchTimer?.cancel();queued=false;}
-    setState((){busy=true;reading=true;error=null;detail=null;});
+    setState((){
+      if(!more)resetResults();
+      busy=true;reading=true;error=null;detail=null;
+    });
     try{
       final term=more?applied:query.text.trim();
-      final availableGroups=more?groups:rows((await catalogCall('groups')).data['groups']).where((g)=>g['active']==true).toList();
-      final group=availableGroups.any((g)=>itemId(g)==groupId)?groupId:null;
+      final group=groupId;
       final search=more?activeSearch!:CatalogSearch(widget.client.api,catalogCall,
-        token:widget.client.token,activeGroupIds:availableGroups.map(itemId).toSet(),
-        startWithServer:activeSearch?.usingServerFallback??false);
+        token:widget.client.token,startWithServer:serverMode);
       final reply=await search.page(query:term,groupId:group,offset:more?next!:0,sellableOnly:true);
       final data=rows(reply.data['products']);
       if(mounted&&term==query.text.trim()){
         setState((){
-          groups=availableGroups;groupId=group;activeSearch=search;
+          activeSearch=search;serverMode=search.usingServerFallback;
           products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
         });
       }
     }catch(e){
       if(mounted&&e is AuthFailure&&e.code=='data_changed'){
-        activeSearch=null;products=[];next=null;
+        resetResults();
       }
       fail(e);
     }finally{
@@ -600,7 +622,7 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
     try{
       final result=row((await catalogCall('products/${itemId(p)}')).data['product']);
       if(itemId(result)!=itemId(p)||result['active']!=true||
-          !groups.any((g)=>itemId(g)==result['groupId'])||
+          result['groupActive']==false||
           (result['hasVariants']==true&&!rows(result['variants']).any((v)=>v['active']==true))){
         throw const AuthFailure('product_unavailable',409);
       }
@@ -629,15 +651,17 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
               onChanged:(_)=>schedule(),onSubmit:()=>schedule(immediate:true)),
             const SizedBox(height:6),
             CatalogCategoryChips(groups:groups,selected:groupId,onChanged:busy?null:changeGroup),
+            if(groupsFailed) TextButton(onPressed:groupsLoading?null:loadGroups,
+              child:const Text('Tải lại danh mục')),
           ],
           if(busy||queued)const LinearProgressIndicator(),
           if(error!=null)Text(error!),
           if(p==null&&error!=null)TextButton(onPressed:busy?null:()=>schedule(immediate:true),child:const Text('Thử lại')),
-          if(p==null&&activeSearch?.usingServerFallback==true)
+          if(p==null&&serverMode&&query.text.trim().isNotEmpty)
             Row(children:[
               const Expanded(child:Text('Tìm trên máy chủ: dùng đúng tên có dấu hoặc SKU.')),
               TextButton(onPressed:busy?null:(){
-                activeSearch=null;
+                setState((){serverMode=false;resetResults();});
                 schedule(immediate:true);
               },child:const Text('Thử tìm nhanh')),
             ]),
