@@ -82,7 +82,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
             if(mounted)setState(()=>draft=released);
           }catch(_){
             if(mounted){
-              setState(()=>error='Máy chủ đã từ chối chuyển giỏ: '+authMessage(e)+' Chưa mở khóa được nháp. Tải lại hoặc kiểm tra giỏ online.');
+              setState(()=>error='Máy chủ đã từ chối chuyển giỏ: ${authMessage(e)} Chưa mở khóa được nháp. Tải lại hoặc kiểm tra giỏ online.');
             }
             return;
           }
