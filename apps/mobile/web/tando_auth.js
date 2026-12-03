@@ -15,6 +15,17 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
+      // Purge BEFORE the network call so even an unreachable proxy cannot
+      // resurrect the local generation once the tombstone commits. Retry
+      // after a successful bound logout; never acknowledge failed cleanup.
+      const logout = path === "/api/v1/auth/logout" && method === "POST" && match;
+      const purge = async () => {
+        try {
+          const result = JSON.parse(await globalThis.tandoOfflineRequest("purge", handle, "", null));
+          return result.state === "ok";
+        } catch (_) { return false; }
+      };
+      const purged = logout ? await purge() : false;
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
       if (match) {
         headers["X-Tando-Account"] = match[1];
@@ -49,9 +60,13 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         try {
           if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
             await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
-          if (response.ok && path === "/api/v1/auth/logout" && match && data.ok === true)
-            await globalThis.tandoOfflineRequest?.("purge", handle, "", null);
         } catch (_) {}
+        if (response.ok && logout && data.ok === true && !purged && !await purge()) {
+          // Keep the bound pending logout intent. The cookie may already be
+          // absent; retrying the same generation is safe and cannot revoke a
+          // replacement sign-in. Do not report local cleanup as complete.
+          return failure(503, "offline_cleanup_pending");
+        }
         return JSON.stringify({status: response.status, body: data});
       } finally {
         await reader.cancel().catch(() => {});

@@ -206,7 +206,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final search = more ? _activeSearch! :
-        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode,indexFlight:_indexFlight,forceNetwork:forceNetwork);
+        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode,indexFlight:_indexFlight,forceNetwork:forceNetwork,allowOffline:!widget.admin);
       final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset,request:request),
         'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
       request.check();

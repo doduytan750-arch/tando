@@ -114,14 +114,13 @@ Future<OfflineRow> _bridge(String op,String scope,String key,[Object? value])asy
   try{return _row(jsonDecode(await offlineBridge(op,scope,key,value==null?null:jsonEncode(value))));}
   catch(_){return {'state':'disabled'};}
 }
-Future<void> purgeCustomerOffline(String scope)async{
-  if(browserAccountId(scope)!=null)await _bridge('purge',scope,'');
-}
+typedef OfflineOperation = Future<OfflineRow> Function(String op,String scope,String key,[Object? value]);
 
 /// One already online-validated login. Storage is never an auth authority.
 class CustomerOffline{
-  CustomerOffline(this.scope);
+  CustomerOffline(this.scope,{OfflineOperation? operation}):_operation=operation??_bridge;
   final String scope;
+  final OfflineOperation _operation;
   bool _closed=false,_memoryOnly=false;
   bool get memoryOnly=>_memoryOnly;
   final _ram=<String,OfflineSnapshot>{};
@@ -136,7 +135,7 @@ class CustomerOffline{
     // never replay draft operations or silently switch to another snapshot.
     if(_memoryOnly){
       // Still honor an accessible tombstone after another tab logs out.
-      final probe=await _bridge('read',scope,'draft');
+      final probe=await _operation('read',scope,'draft');
       _check();
       if(probe['state']=='blocked'){
         _ram.clear();_draft=DraftSnapshot.empty;
@@ -144,7 +143,7 @@ class CustomerOffline{
       }
       return {'state':'disabled'};
     }
-    final reply=await _bridge(op,scope,key,value);
+    final reply=await _operation(op,scope,key,value);
     _check();
     if(reply['state']=='blocked'){
       _ram.clear();_draft=DraftSnapshot.empty;
@@ -239,6 +238,27 @@ class CustomerOffline{
     _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
     return operation;
   }
+  /// Cleanup after an acknowledged online transfer must never pretend that
+  /// RAM-only deletion also removed a durable draft. False means explicitly
+  /// unconfirmed persistent cleanup; conflicts/errors remain exceptions.
+  Future<bool> clearTransferredDraft(DraftSnapshot expected){
+    final operation=_tail.then((_)async{
+      _check();
+      if(_memoryOnly){
+        if(_ramDraft().version!=expected.version)throw const AuthFailure('data_changed');
+        _draft=DraftSnapshot.empty;
+        return false;
+      }
+      final reply=await _call('draftClear','draft',{'version':expected.version});
+      if(reply['state']=='conflict')throw const AuthFailure('data_changed');
+      if(reply['state']!='ok')throw const AuthFailure('storage');
+      _draft=DraftSnapshot.empty;
+      return true;
+    });
+    _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
+    return operation;
+  }
+
   Future<DraftSnapshot> addDraft(List<OfflineRow> items)=>_queue('draftAdd',_draftItems(items));
   Future<DraftSnapshot> replaceDraft(DraftSnapshot expected,List<OfflineRow> items)=>
     _queue('draftReplace',{'version':expected.version,'items':_draftItems(items)});

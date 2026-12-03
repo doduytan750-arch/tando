@@ -221,6 +221,24 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await cookies()).length,1);
     const nextRestore=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
     assert.deepEqual(nextRestore,{status:200,body:{session:nextHandle}});
+    const nextDraft=(await offline("read",nextHandle,"draft")).value.data;
+    assert.equal((await offline("draftClear",nextHandle,"draft",{version:"obsolete"})).state,"conflict");
+    assert.equal((await offline("draftClear",nextHandle,"draft",{version:nextDraft.version})).state,"ok");
+    assert.equal((await offline("read",nextHandle,"draft")).value,null);
+    assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"ok");
+    // Simulate a failed durable purge, then recover. The cookie may be gone
+    // but the logout result must not claim successful cleanup.
+    await evaluate("globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purge'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
+    const failedCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
+    assert.deepEqual(failedCleanup,{status:503,body:{error:"offline_cleanup_pending"}});
+    assert.deepEqual(await cookies(),[]);
+    assert.equal(revocations,2);
+    await evaluate("globalThis.tandoOfflineRequest=originalOfflineRequest; true");
+    assert.equal((await offline("read",nextHandle,"draft")).value.data.items[0].quantity,2);
+    const retryCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
+    assert.deepEqual(retryCleanup,{status:200,body:{ok:true,outcome:"absent",revocationConfirmed:false}});
+    assert.equal((await offline("read",nextHandle,"draft")).state,"blocked");
+    assert.equal(revocations,2);
   }finally{
     cdp?.socket.close();
     if(chrome && chrome.exitCode===null && chrome.signalCode===null){

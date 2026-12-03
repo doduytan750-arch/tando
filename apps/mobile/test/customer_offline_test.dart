@@ -38,7 +38,31 @@ void main(){
     await expectLater(store.addDraft([<String,dynamic>{...line,'quantity':999}]),throwsA(isA<AuthFailure>()));
     await store.saveCatalog('catalog',offlineCatalog([product]));
     expect((await store.readCatalog('catalog'))!.rows.single['id'],'p1');
+    expect(await store.clearTransferredDraft(second),isFalse);
+    expect((await store.readDraft()).items,isEmpty);
     store.close();
     await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
+  });
+
+  test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
+    var failClear=true;
+    final calls=<String>[];
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      calls.add(op);
+      if(op=='read')return {'state':'ok','value':{
+        'savedAt':DateTime.now().millisecondsSinceEpoch,'data':{'version':'persisted','items':[line]}}};
+      if(op=='draftClear'){
+        expect(value,{'version':'persisted'});
+        return {'state':failClear?'error':'ok'};
+      }
+      throw StateError('Unexpected mutation');
+    });
+    final selected=await store.readDraft();
+    await expectLater(store.clearTransferredDraft(selected),throwsA(isA<AuthFailure>()));
+    expect(store.memoryOnly,isFalse);
+    expect(calls,['read','draftClear']);
+    failClear=false;
+    expect(await store.clearTransferredDraft(selected),isTrue);
+    expect(calls,['read','draftClear','draftClear']);
   });
 }

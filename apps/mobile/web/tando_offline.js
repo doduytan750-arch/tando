@@ -113,6 +113,12 @@
         }
         if(key!=="draft"){result=status("error");return;}
         const draft=old?.value??empty();
+        if(op==="draftClear"){
+          if(!record(payload)||payload.version!==draft.version){result=status("conflict");return;}
+          // Delete rather than allocate a new record (also avoids quota on clear).
+          if(old)await request(store.delete("draft"));
+          result=status("ok");return;
+        }
         let next;
         if(op==="draftAdd"&&items(payload)){
           next=draft.items.map(x=>({...x}));

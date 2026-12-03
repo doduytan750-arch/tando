@@ -169,20 +169,21 @@ class CatalogIndexFlight {
 /// catalog or price authority is introduced on the client.
 class CatalogSearch {
   CatalogSearch(this.api, this.call, {required this.token,
-      bool startWithServer = false, CatalogIndexFlight? indexFlight, this.forceNetwork=false})
+      bool startWithServer = false, CatalogIndexFlight? indexFlight, this.forceNetwork=false,
+      this.allowOffline=false})
       : _serverFallback = startWithServer,
         _indexFlight = indexFlight ?? CatalogIndexFlight();
   final AuthApi api;
   final CatalogSearchCall call;
   final String token;
   final CatalogIndexFlight _indexFlight;
-  final bool forceNetwork;
+  final bool forceNetwork, allowOffline;
   Future<CatalogIndexSnapshot>? _pending;
   int? _snapshotRevision;
   bool _serverFallback;
   bool _oldServer = false;
   bool get usingServerFallback => _serverFallback;
-  CustomerOffline? get _offline => _manager?.offline;
+  CustomerOffline? get _offline => allowOffline ? _manager?.offline : null;
   List<SearchProduct>? _localIndex;
   int? _indexDeadline;
   bool get _expired=>_indexDeadline!=null&&DateTime.now().millisecondsSinceEpoch>=_indexDeadline!;

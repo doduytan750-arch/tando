@@ -250,7 +250,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _mustClear = true;
     await store.beginLogout(handle);
     await store.clear();
-    await purgeCustomerOffline(handle);
+    // The browser bridge fences and verifies local offline cleanup under the
+    // cookie lock, and reports failure until the purge commits.
     // The HttpOnly cookie can only be cleared by the same-origin server.
     // Do not report logout success if the browser could not reach it.
     final reply = await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: handle);
