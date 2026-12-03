@@ -11,7 +11,7 @@ import { manualCustomerRoutes } from "./manual-customer-routes";
 import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, authenticatedAccount, publicAccount } from "./accounts";
-import { ApiError, NeonAuth, checkOrigin, clearClientSession, sessionToken, setClientSession } from "./neon-auth";
+import { ApiError, NeonAuth, checkOrigin, clearClientSession, native, sessionToken, setClientSession } from "./neon-auth";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 function email(body: Record<string, unknown>) {
@@ -97,7 +97,13 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
           if (!signed) throw new ApiError(503, "auth_unavailable");
           const identity = await neon.identity(signed);
           const user = await accountFor(db, identity);
-          setClientSession(req, res, identity.renewedToken ?? signed);
+          const credential = identity.renewedToken ?? signed;
+          if (!native(req) && user.role !== "CUSTOMER") {
+            try { await neon.action("/sign-out", {}, credential); }
+            catch { /* Never expose a rejected browser credential. */ }
+            throw new ApiError(403, "wrong_role");
+          }
+          setClientSession(req, res, credential);
           send(res, 200, {user: publicAccount(user)});
           return true;
         }

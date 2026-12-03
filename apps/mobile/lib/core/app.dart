@@ -36,7 +36,7 @@ class TandoApp extends StatefulWidget {
 
 class _TandoAppState extends State<TandoApp> {
   late final AuthApi _api = widget.authApi ?? TandoAuthApi();
-  late final SessionStore _store = widget.sessionStore ?? AndroidSessionStore();
+  late final SessionStore _store = widget.sessionStore ?? defaultSessionStore();
 
   @override
   void dispose() {
@@ -64,11 +64,9 @@ class _TandoAppState extends State<TandoApp> {
         cardTheme: const CardThemeData(elevation:0,margin:EdgeInsets.symmetric(vertical:4)),
         navigationBarTheme: const NavigationBarThemeData(height:68),
       ),
-      // 11A compiles the shared Customer shell, but live browser auth is
-      // deliberately unavailable until the HttpOnly-cookie contract in 11B.
-      // The injected API/store path allows isolated browser widget tests only.
-      home: kIsWeb && (admin || widget.authApi == null || widget.sessionStore == null)
-          ? _WebFoundationNotice(admin: admin)
+      // Browser auth is Customer-only. Admin remains native-only.
+      home: kIsWeb && admin
+          ? const _WebAdminNotice()
           : UpdateGate(
         enabled: widget.updatesEnabled,
         builder: (context, check) => AuthGate(
@@ -85,9 +83,8 @@ class _TandoAppState extends State<TandoApp> {
   }
 }
 
-class _WebFoundationNotice extends StatelessWidget {
-  const _WebFoundationNotice({required this.admin});
-  final bool admin;
+class _WebAdminNotice extends StatelessWidget {
+  const _WebAdminNotice();
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -95,17 +92,12 @@ class _WebFoundationNotice extends StatelessWidget {
       padding: const EdgeInsets.all(24),
       child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          TandoBrandLogo(admin: admin, size: 80),
+          const TandoBrandLogo(admin: true, size: 80),
           const SizedBox(height: 16),
-          Text(admin ? 'Tân Đô Sales' : 'Tân Đô Order',
+          Text('Tân Đô Sales',
             style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 12),
-          Text(admin
-            ? 'Quản trị chỉ hỗ trợ ứng dụng Android.'
-            : 'Bản Web chưa mở đăng nhập.',
-            textAlign: TextAlign.center),
-          if (!admin) const Text(
-            'Tính năng đặt hàng trên Web sẽ được mở sau khi hoàn tất xác thực bảo mật.',
+          const Text('Quản trị chỉ hỗ trợ ứng dụng Android.',
             textAlign: TextAlign.center),
         ]),
       ),

@@ -30,7 +30,7 @@ function getCookie(header: string | undefined, name: string): string | undefined
   if (matches.length > 1) throw new ApiError(400, "invalid_session");
   return matches[0]?.slice(name.length + 1);
 }
-function native(req: IncomingMessage) {
+export function native(req: IncomingMessage) {
   return req.headers.origin === undefined && req.headers["sec-fetch-site"] === undefined &&
     req.headers["x-tando-client"] === "android";
 }
@@ -45,6 +45,8 @@ export function sessionToken(req: IncomingMessage): string | undefined {
 }
 export function checkOrigin(req: IncomingMessage, origin: string) {
   const supplied = req.headers.origin;
+  if (req.headers["x-tando-client"] === "web" && supplied !== origin)
+    throw new ApiError(403, "origin_required");
   if ((supplied !== undefined && supplied !== origin) || req.headers["sec-fetch-site"] === "cross-site") {
     throw new ApiError(403, "origin_not_allowed");
   }

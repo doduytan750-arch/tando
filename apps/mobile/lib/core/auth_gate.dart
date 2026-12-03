@@ -234,12 +234,29 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _browserLogout(BrowserSessionStore store, String handle) async {
+    _mustClear = true;
+    await store.beginLogout(handle);
+    await store.clear();
+    // The HttpOnly cookie can only be cleared by the same-origin server.
+    // Do not report logout success if the browser could not reach it.
+    await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: handle);
+    await store.finishLogout();
+    _mustClear = false;
+  }
+
   Future<void> _revoke(String? token) async {
     if (token == null) return;
     try {
-      await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: token);
+      final store = widget.store;
+      if (store is BrowserSessionStore) {
+        await _browserLogout(store, token);
+      } else {
+        await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: token);
+      }
     } catch (_) {
-      // Local access must end even when upstream revocation is unavailable.
+      // Native local access ends even if provider revocation is unavailable.
+      // Browser logout stays locked and retryable until the proxy responds.
     }
   }
 
@@ -251,6 +268,16 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _token = null;
     _mustClear = true;
     await scope?.close(forSignOut: true);
+    final store = widget.store;
+    if (store is BrowserSessionStore) {
+      final handle = store.pendingLogout ?? stored ?? browserRestoreHandle;
+      await store.beginLogout(handle);
+      await store.clear();
+      // No late authenticated response may restore a cookie after sign-out.
+      await scope?.drainSignOutTokens();
+      await _browserLogout(store, handle);
+      return;
+    }
     try {
       // Clear local access before waiting for any outstanding network response.
       await widget.store.clear();
@@ -280,7 +307,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _message = null;
     });
     try {
-      if (_mustClear) await _wipe();
+      final store = widget.store;
+      if (_mustClear || (store is BrowserSessionStore && store.pendingLogout != null)) await _wipe();
       final token = await widget.store.read();
       if (token != null) {
         _token = token;

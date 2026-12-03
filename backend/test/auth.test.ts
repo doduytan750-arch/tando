@@ -28,7 +28,8 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     if (path.endsWith("/sign-in/email")) {
       const body = JSON.parse(String(init?.body));
       if (body.password !== "test-password") return Response.json({code: "INVALID_PASSWORD"}, {status: 401});
-      return Response.json({}, {headers: {"Set-Cookie": "__Secure-neon-auth.session_token=a.signed; Secure; HttpOnly"}});
+      return Response.json({}, {headers: {"Set-Cookie": "__Secure-neon-auth.session_token=" +
+        (body.email === "admin@lot03.example.invalid" ? "admin.signed" : "a.signed") + "; Secure; HttpOnly"}});
     }
     if (path.endsWith("/sign-out")) {
       const token = h.get("cookie");
@@ -37,6 +38,9 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
       if (token === "__Secure-neon-auth.session_token=rotated.signed") {
         rejectedRenewals.push(token);
         return Response.json({ok: true});
+      }
+      if (token === "__Secure-neon-auth.session_token=admin.signed") {
+        return Response.json({ok:true});
       }
       assert.equal(token, "__Secure-neon-auth.session_token=a.signed");
       revoked.push(token);
@@ -115,7 +119,26 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     const web = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: config.origin});
     assert.equal(web.status, 200);
     assert.equal(web.headers.get("x-tando-session"), null);
-    assert.match(web.headers.get("set-cookie") ?? "", /HttpOnly; SameSite=Strict/);
+    assert.match(web.headers.get("set-cookie") ?? "", /^__Host-tando-session=a\.signed; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    const webUser = (await web.json()).user;
+    const browserHeaders = {Origin:config.origin,"X-Tando-Client":"web",Cookie:"__Host-tando-session=a.signed","X-Tando-Account":webUser.id};
+    const webMe = await request("/me",undefined,"GET",undefined,browserHeaders);
+    assert.equal(webMe.status,200);
+    assert.deepEqual((await webMe.json()).user,webUser);
+    const wrongBrowser = await request("/me/profile",undefined,"GET",undefined,{...browserHeaders,"X-Tando-Account":"other"});
+    assert.equal(wrongBrowser.status,401);
+    assert.equal(wrongBrowser.headers.get("set-cookie"),null);
+    assert.equal((await request("/me",undefined,"GET",undefined,{...browserHeaders,Origin:"https://evil.invalid"})).status,403);
+    const browserAdmin = await request("/auth/login",undefined,"POST",{email:"admin@lot03.example.invalid",password:"test-password"},
+      {Origin:config.origin,"X-Tando-Client":"web"});
+    assert.equal(browserAdmin.status,403);
+    assert.equal(browserAdmin.headers.get("set-cookie"),null);
+    assert.equal(browserAdmin.headers.get("x-tando-session"),null);
+    assert.equal((await request("/admin/session",undefined,"GET",undefined,{Origin:config.origin,Cookie:"__Host-tando-session=admin.signed"})).status,403);
+    const nativeAdmin = await request("/auth/login",undefined,"POST",{email:"admin@lot03.example.invalid",password:"test-password"});
+    assert.equal(nativeAdmin.status,200);
+    assert.equal(nativeAdmin.headers.get("x-tando-session"),"admin.signed");
+    assert.equal((await nativeAdmin.json()).user.role,"ADMIN");
     assert.equal((await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: "https://evil.invalid"})).status, 403);
     assert.equal((await request("/admin/session", "a")).status, 403);
     assert.equal((await request("/admin/session", "admin")).status, 200);

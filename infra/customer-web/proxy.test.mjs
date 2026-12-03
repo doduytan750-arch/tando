@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {handleRequest,WEB_ORIGIN} from "./proxy.mjs";
+const env = {TANDO_API_ORIGIN:"https://api.example.invalid",TANDO_AUTH_ORIGIN:"https://auth.example.invalid"};
+const cookie = "__Host-tando-session";
+const flags = "; Path=/; Secure; HttpOnly; SameSite=Strict";
+const customer = {id:"customer1",role:"CUSTOMER",email:"a@example.invalid"};
+const header = (token) => ({"Set-Cookie":cookie+"="+token+flags});
+function request(path, opts={}) {
+  const method = opts.method ?? "GET";
+  const headers = {"X-Tando-Client":"web", ...(method === "GET" ? {} : {"Origin":WEB_ORIGIN,"Content-Type":"application/json"}),
+    ...(opts.headers ?? {})};
+  return new Request(WEB_ORIGIN + path,{method,headers,
+    ...(method === "GET" ? {} : {body:JSON.stringify(opts.body ?? {})})});
+}
+test("same-origin only; no admin, redirects, bearer, path escapes or cross-site mutations",async()=>{
+  let calls=0;const upstream=()=>{calls++;throw Error("must not dispatch")};
+  for (const r of [
+    request("/api/v1/auth/login",{method:"POST",headers:{Origin:"https://evil.invalid"}}),
+    request("/api/v1/auth/login",{method:"POST",headers:{"Sec-Fetch-Site":"same-site"}}),
+    request("/api/v1/me",{headers:{Authorization:"Bearer fixture.signed"}}),
+    request("/api/v1/me",{headers:{"X-Tando-Client":"android"}}),
+    request("/api/v1/admin/session"),request("/api/v1/me/devices/revoke"),
+    request("/api/v1/me?x=1"),request("/api/v1/catalog/%2fadmin"),
+    new Request("https://preview.pages.dev/api/v1/me",{headers:{"X-Tando-Client":"web"}}),
+    new Request(WEB_ORIGIN+"/api/v1/auth/login",{method:"POST",headers:{"X-Tando-Client":"web","Content-Type":"application/json"},body:"{}"})
+  ]) assert.ok((await handleRequest(r,env,upstream)).status>=400);
+  assert.equal(calls,0);
+  const redirect=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async(_,init)=>{
+    assert.equal(init.redirect,"error");return new Response(null,{status:302,headers:{Location:"https://evil.invalid"}});
+  });
+  assert.equal(redirect.status,502);
+});
+test("login, account binding, renewal, error and logout do not expose credentials",async()=>{
+  const calls=[];
+  const provider=async(url,init)=>{
+    calls.push({url,headers:init.headers,body:init.body});
+    assert.ok(url.startsWith(env.TANDO_API_ORIGIN+"/api/v1/"));
+    assert.equal(init.headers.get("origin"),env.TANDO_AUTH_ORIGIN);
+    assert.equal(init.headers.get("authorization"),null);
+    if(url.endsWith("/auth/login"))return Response.json({user:customer},{headers:header("first.signed")});
+    if(url.endsWith("/auth/logout"))throw Error("provider outage");
+    if(url.endsWith("/me"))return Response.json({user:customer},{headers:header("renewed.signed")});
+    if(url.endsWith("/me/profile"))return Response.json({error:"invalid_field"},{status:400,headers:header("again.signed")});
+    return Response.json({ok:true});
+  };
+  const logged=await handleRequest(request("/api/v1/auth/login",{method:"POST",body:{email:customer.email,password:"fixture"}}),env,provider);
+  assert.equal(logged.status,200);
+  assert.deepEqual(await logged.json(),{user:customer});
+  assert.equal(logged.headers.get("x-tando-session"),null);
+  assert.equal(logged.headers.get("set-cookie"),cookie+"=customer1:first.signed"+flags);
+  assert.match(logged.headers.get("cache-control"),/no-store/);
+  const first=cookie+"=customer1:first.signed";
+  const restored=await handleRequest(request("/api/v1/me",{headers:{Cookie:first}}),env,provider);
+  assert.equal(restored.status,200);
+  assert.equal(restored.headers.get("set-cookie"),cookie+"=customer1:renewed.signed"+flags);
+  assert.equal(calls.at(-1).headers.get("cookie"),cookie+"=first.signed");
+  assert.equal(calls.at(-1).headers.get("x-tando-account"),"customer1");
+  const before=calls.length;
+  for(const account of [undefined,"other"]){
+    const rejected=await handleRequest(request("/api/v1/me/profile",{headers:{Cookie:first,...(account?{"X-Tando-Account":account}:{})}}),env,provider);
+    assert.equal(rejected.status,401);
+  }
+  const stale=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,"X-Tando-Account":"other"}}),env,provider);
+  assert.equal(stale.status,200);assert.equal(stale.headers.get("set-cookie"),null);
+  assert.equal(calls.length,before);
+  const business=await handleRequest(request("/api/v1/me/profile",{method:"PATCH",headers:{Cookie:first,"X-Tando-Account":"customer1"}}),env,provider);
+  assert.equal(business.status,400);
+  assert.equal(business.headers.get("set-cookie"),cookie+"=customer1:again.signed"+flags);
+  const logout=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers:{Cookie:first,"X-Tando-Account":"customer1"}}),env,provider);
+  assert.deepEqual(await logout.json(),{ok:true,revocationConfirmed:false});
+  assert.equal(logout.headers.get("set-cookie"),cookie+"="+flags+"; Max-Age=0");
+});
+test("reject admin login and unexpected upstream credential channels; OTP routes remain public",async()=>{
+  const denied=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async()=>Response.json({user:{...customer,role:"ADMIN"}},{headers:header("admin.signed")}));
+  assert.equal(denied.status,403);assert.equal(denied.headers.get("set-cookie"),null);
+  const leak=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async()=>Response.json({user:customer},{headers:{"X-Tando-Session":"fixture.signed"}}));
+  assert.equal(leak.status,502);assert.equal(leak.headers.get("x-tando-session"),null);
+  for(const action of ["signup","verify-email","resend-verification","forgot-password","reset-password"]){
+    const result=await handleRequest(request("/api/v1/auth/"+action,{method:"POST"}),env,async(_,init)=>{
+      assert.equal(init.headers.get("cookie"),null);return Response.json({ok:true});
+    });
+    assert.equal(result.status,200);assert.equal(result.headers.get("set-cookie"),null);
+  }
+});

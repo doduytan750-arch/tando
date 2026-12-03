@@ -10,6 +10,7 @@ class AuthFailure implements Exception {
       (status == 403 && const {'wrong_role', 'account_unavailable', 'email_not_verified'}.contains(code)) ||
       (status == 409 && code == 'account_conflict');
   String get message => switch (code) {
+    'browser_unsupported' => 'Trình duyệt chưa hỗ trợ phiên bảo mật. Vui lòng cập nhật Safari hoặc Chrome.',
     'not_configured' => 'Chưa cấu hình máy chủ Tân Đô.',
     'email_not_verified' => 'Vui lòng xác thực email bằng mã OTP.',
     'unauthorized' || 'auth_rejected' => 'Thông tin không hợp lệ hoặc phiên đã hết hạn.',
@@ -91,4 +92,19 @@ abstract interface class SessionStore {
   Future<String?> read();
   Future<void> write(String token);
   Future<void> clear();
+}
+
+
+// These are local account handles, NOT session tokens. The browser transport
+// never accepts an Android bearer or returns a provider credential to Dart/JS.
+const browserRestoreHandle = 'web-restore';
+String? browserAccountId(String handle) {
+  final match = RegExp(r'^web\.([A-Za-z0-9_-]{1,100})$').firstMatch(handle);
+  return match?.group(0) == handle ? match?.group(1) : null;
+}
+
+abstract interface class BrowserSessionStore implements SessionStore {
+  String? get pendingLogout;
+  Future<void> beginLogout(String handle);
+  Future<void> finishLogout();
 }
