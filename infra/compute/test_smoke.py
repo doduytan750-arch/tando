@@ -16,8 +16,18 @@ BASE = {
 CATALOG = {
     path: (401, {"error": "unauthorized"}) for path in (
         "/api/v1/catalog/groups", "/api/v1/admin/catalog/groups",
-        "/api/v1/catalog/search-index", "/api/v1/admin/catalog/search-index",
         "/api/v1/me/invoice", "/api/v1/me/address-locations",
+    )
+}
+
+SEARCH_INDEX = {
+    path: (401, {"error": "unauthorized"}) for path in (
+        "/api/v1/catalog/search-index", "/api/v1/admin/catalog/search-index",
+    )
+}
+ORDERING = {
+    path: (401, {"error": "unauthorized"}) for path in (
+        "/api/v1/me/cart", "/api/v1/me/orders",
     )
 }
 
@@ -42,11 +52,11 @@ class Fixture:
         return Response(status, body)
 
 class SmokeTests(unittest.TestCase):
-    def check(self, routes, catalog):
+    def check(self, routes, catalog, **features):
         fixture = Fixture(routes)
         with patch.object(smoke.urllib.request, "build_opener", return_value=fixture), \
              patch.object(smoke.time, "sleep"):
-            smoke.verify(ORIGIN, catalog=catalog)
+            smoke.verify(ORIGIN, catalog=catalog, **features)
         return fixture.paths
 
     def test_original_smoke_remains_compatible(self):
@@ -55,10 +65,23 @@ class SmokeTests(unittest.TestCase):
     def test_catalog_runtime_passes_without_auth_or_schema_writes(self):
         self.assertEqual(self.check({**BASE, **CATALOG}, True), [*BASE, *CATALOG])
 
-    def test_catalog_gate_requires_both_search_index_routes(self):
-        for missing in ("/api/v1/catalog/search-index", "/api/v1/admin/catalog/search-index"):
-            with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, missing):
-                self.check({**BASE, **{p: v for p, v in CATALOG.items() if p != missing}}, True)
+    def test_ordering_recovery_preflight_accepts_runtime_without_search_index(self):
+        self.assertEqual(
+            self.check({**BASE, **CATALOG, **ORDERING}, True, ordering=True),
+            [*BASE, *CATALOG, *ORDERING],
+        )
+
+    def test_deployment_gate_requires_both_search_index_routes(self):
+        routes = {**BASE, **CATALOG, **SEARCH_INDEX}
+        self.assertEqual(self.check(routes, True, search_index=True),
+                         [*BASE, *CATALOG, *SEARCH_INDEX])
+        for path in SEARCH_INDEX:
+            for response in [(404, {"error": "not_found"}),
+                             (401, {"error": "other"}),
+                             (200, {"error": "unauthorized"}),
+                             (302, {"error": "unauthorized"})]:
+                with self.subTest(path=path, response=response), self.assertRaisesRegex(RuntimeError, path):
+                    self.check({**routes, path: response}, True, search_index=True)
 
     def test_catalog_gate_rejects_baseline_runtime(self):
         with self.assertRaisesRegex(RuntimeError, "/api/v1/catalog/groups"):

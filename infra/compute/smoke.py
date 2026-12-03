@@ -10,7 +10,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False, sales_polish=False, home=False):
+def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False, sales_polish=False, home=False, search_index=False):
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
@@ -27,10 +27,15 @@ def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, po
         checks.extend([
             ("/api/v1/catalog/groups", 401, {"error": "unauthorized"}),
             ("/api/v1/admin/catalog/groups", 401, {"error": "unauthorized"}),
-            ("/api/v1/catalog/search-index", 401, {"error": "unauthorized"}),
-            ("/api/v1/admin/catalog/search-index", 401, {"error": "unauthorized"}),
             ("/api/v1/me/invoice", 401, {"error": "unauthorized"}),
             ("/api/v1/me/address-locations", 401, {"error": "unauthorized"}),
+        ])
+    if search_index:
+        # Deployment requires the new mobile search routes. Database recovery
+        # uses the independent catalog/ordering gates, including after rollback.
+        checks.extend([
+            ("/api/v1/catalog/search-index", 401, {"error": "unauthorized"}),
+            ("/api/v1/admin/catalog/search-index", 401, {"error": "unauthorized"}),
         ])
     if ordering:
         checks.extend([
@@ -100,5 +105,6 @@ if __name__ == "__main__":
     parser.add_argument("--direct-sales", action="store_true")
     parser.add_argument("--sales-polish", action="store_true")
     parser.add_argument("--home", action="store_true")
+    parser.add_argument("--search-index", action="store_true")
     args = parser.parse_args()
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales, sales_polish=args.sales_polish, home=args.home)
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales, sales_polish=args.sales_polish, home=args.home, search_index=args.search_index)
