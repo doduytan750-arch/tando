@@ -10,6 +10,7 @@ class AuthFailure implements Exception {
       (status == 403 && const {'wrong_role', 'account_unavailable', 'email_not_verified'}.contains(code)) ||
       (status == 409 && code == 'account_conflict');
   String get message => switch (code) {
+    'browser_unsupported' => 'Trình duyệt chưa hỗ trợ phiên bảo mật. Vui lòng cập nhật Safari hoặc Chrome.',
     'not_configured' => 'Chưa cấu hình máy chủ Tân Đô.',
     'email_not_verified' => 'Vui lòng xác thực email bằng mã OTP.',
     'unauthorized' || 'auth_rejected' => 'Thông tin không hợp lệ hoặc phiên đã hết hạn.',
@@ -45,6 +46,7 @@ class AuthFailure implements Exception {
     'invoice_required' => 'Vui lòng bổ sung tên đơn vị và địa chỉ xuất hóa đơn.',
     'not_found' => 'Không tìm thấy dữ liệu hoặc sản phẩm đã ngừng bán.',
     'storage' => 'Không thể truy cập bộ nhớ bảo mật. Hãy thử lại.',
+    'browser_session_exists' => 'Trình duyệt đang có phiên đăng nhập. Tải lại trang và đăng xuất trước khi đăng nhập lại.',
     'session_check' => 'Chưa xác nhận được phiên. Vui lòng thử lại.',
     'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     'data_changed' => 'Dữ liệu vừa thay đổi. Vui lòng tải lại.',
@@ -91,4 +93,21 @@ abstract interface class SessionStore {
   Future<String?> read();
   Future<void> write(String token);
   Future<void> clear();
+}
+
+
+// These are local sign-in handles, NOT session tokens. A new login gets a
+// different noncredential generation, which is stable across cookie renewal.
+const browserRestoreHandle = 'web-restore';
+String? browserAccountId(String handle) {
+  final match = RegExp(
+    r'^web\.([A-Za-z0-9_-]{1,100})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  ).firstMatch(handle);
+  return match?.group(0) == handle ? match?.group(1) : null;
+}
+
+abstract interface class BrowserSessionStore implements SessionStore {
+  String? get pendingLogout;
+  Future<void> beginLogout(String handle);
+  Future<void> finishLogout();
 }

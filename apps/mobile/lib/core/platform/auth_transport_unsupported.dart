@@ -16,3 +16,5 @@ class TandoAuthApi implements AuthApi {
     throw const AuthFailure('not_configured');
   }
 }
+
+SessionStore createBrowserSessionStore() => throw UnsupportedError('Browser session unavailable');

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient, User } from "@prisma/client";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { ApiError, type Identity, type NeonAuth, stageSessionRenewal } from "./neon-auth";
+import { ApiError, type Identity, type NeonAuth, native, stageSessionRenewal } from "./neon-auth";
 
 export async function directSalesReady(db: Prisma.TransactionClient) {
   const rows=await db.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('customer_activations','customer_changes')`;
@@ -47,7 +47,13 @@ export async function authenticatedAccount(db: PrismaClient, neon: NeonAuth, tok
   const identity = await neon.identity(token);
   try {
     const user = await accountFor(db, identity);
+    // Cookie clients are Customer-only, including direct API requests.
+    if (!native(req)) requireRole(user, "CUSTOMER");
     if (role) requireRole(user, role);
+    // The Pages proxy binds the cookie to an account; always verify against
+    // live provider identity and the local account before business access.
+    if (req.headers["x-tando-client"] === "web" && req.headers["x-tando-account"] !== user.id)
+      throw new ApiError(401, "unauthorized");
     if (identity.renewedToken) stageSessionRenewal(req, res, identity.renewedToken);
     return user;
   } catch (error) {

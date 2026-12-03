@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {createServer} from "node:https";
+import {once} from "node:events";
+import {spawn,spawnSync} from "node:child_process";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {handleRequest} from "./proxy.mjs";
+
+const env={TANDO_API_ORIGIN:"https://api.example.invalid",TANDO_AUTH_ORIGIN:"https://auth.example.invalid"};
+const user={id:"customer1",email:"fixture@example.invalid",role:"CUSTOMER"};
+const name="__Host-tando-session";
+const flags="; Path=/; Secure; HttpOnly; SameSite=Strict";
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+async function until(probe) {
+  for(let i=0;i<100;i++) {
+    try {const value=await probe();if(value)return value;}catch{}
+    await sleep(100);
+  }
+  throw Error("Chrome startup/navigation did not complete");
+}
+async function connect(url) {
+  const socket=new WebSocket(url);
+  await new Promise((resolve,reject)=>{
+    socket.addEventListener("open",resolve,{once:true});
+    socket.addEventListener("error",reject,{once:true});
+  });
+  let next=0;
+  const pending=new Map();
+  socket.addEventListener("message",event=>{
+    const msg=JSON.parse(event.data);
+    if(!pending.has(msg.id))return;
+    const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+    if(msg.error)reject(Error(msg.error.message));else resolve(msg.result);
+  });
+  socket.addEventListener("close",()=>{
+    for(const {reject} of pending.values())reject(Error("Chrome closed"));
+    pending.clear();
+  });
+  return {socket,send(method,params={}){
+    const id=++next;
+    return new Promise((resolve,reject)=>{
+      pending.set(id,{resolve,reject});
+      socket.send(JSON.stringify({id,method,params}));
+    });
+  }};
+}
+
+test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and logout",{timeout:60000},async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"tando-chrome-"));
+  let server,chrome,cdp;
+  try {
+    const key=join(dir,"key.pem"),cert=join(dir,"cert.pem");
+    const openssl=spawnSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes",
+      "-keyout",key,"-out",cert,"-days","1","-subj","/CN=localhost",
+      "-addext","subjectAltName=DNS:localhost"],{stdio:"ignore"});
+    assert.equal(openssl.status,0,"local TLS certificate generation failed");
+    const bridge=await readFile(new URL("../../apps/mobile/web/tando_auth.js",import.meta.url));
+    let origin,renewals=0,revocations=0;
+    const seen=[];
+    const provider=async(url,init)=>{
+      const path=new URL(url).pathname;
+      const cookie=init.headers.get("cookie");
+      assert.equal(init.headers.get("authorization"),null);
+      assert.equal(init.headers.get("origin"),env.TANDO_AUTH_ORIGIN);
+      if(path.endsWith("/auth/login")) {
+        assert.equal(cookie,null);
+        return Response.json({user},{headers:{"Set-Cookie":name+"=first.signed"+flags}});
+      }
+      if(path.endsWith("/auth/logout")) {
+        assert.equal(cookie,name+"=renewed.signed");
+        revocations++;
+        return Response.json({ok:true});
+      }
+      if(path.endsWith("/me")) {
+        assert.equal(init.headers.get("x-tando-account"),user.id);
+        seen.push(cookie);
+        if(cookie===name+"=first.signed"){
+          renewals++;
+          await sleep(50);
+          return Response.json({user},{headers:{"Set-Cookie":name+"=renewed.signed"+flags}});
+        }
+        assert.equal(cookie,name+"=renewed.signed");
+        return Response.json({user});
+      }
+      return Response.json({error:"not_found"},{status:404});
+    };
+    server=createServer({key:await readFile(key),cert:await readFile(cert)},async(req,res)=>{
+      try{
+        if(req.url==="/"){
+          res.writeHead(200,{"Content-Type":"text/html"});
+          return res.end('<!doctype html><script src="/tando_auth.js"></script>fixture');
+        }
+        if(req.url==="/tando_auth.js"){
+          res.writeHead(200,{"Content-Type":"text/javascript"});
+          return res.end(bridge);
+        }
+        if(!req.url?.startsWith("/api/v1/")){res.writeHead(404);return res.end();}
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const headers=new Headers();
+        for(const [k,v] of Object.entries(req.headers))if(v!==undefined)headers.set(k,Array.isArray(v)?v.join(","):v);
+        const request=new Request(origin+req.url,{method:req.method,headers,
+          ...(req.method==="GET"?{}:{body:Buffer.concat(chunks)})});
+        const reply=await handleRequest(request,env,provider,origin);
+        res.writeHead(reply.status,Object.fromEntries(reply.headers));
+        res.end(Buffer.from(await reply.arrayBuffer()));
+      }catch{
+        res.writeHead(500,{"Content-Type":"application/json"});res.end('{"error":"fixture_failed"}');
+      }
+    });
+    server.listen(0,"127.0.0.1");await once(server,"listening");
+    origin="https://localhost:"+server.address().port;
+    const profile=join(dir,"profile");
+    chrome=spawn(process.env.CHROME_EXECUTABLE||"google-chrome",[
+      "--headless=new","--no-sandbox","--disable-dev-shm-usage","--disable-gpu",
+      "--ignore-certificate-errors","--disable-background-networking","--no-first-run",
+      "--remote-debugging-port=0","--remote-allow-origins=*","--user-data-dir="+profile,"about:blank"
+    ],{stdio:"ignore"});
+    let launchError;
+    chrome.on("error",error=>{launchError=error;});
+    const port=await until(async()=>{
+      if(launchError)throw launchError;
+      return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];
+    });
+    const target=await until(async()=>{
+      const list=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
+      return list.find(t=>t.type==="page");
+    });
+    cdp=await connect(target.webSocketDebuggerUrl);
+    const evaluate=async expression=>{
+      const reply=await cdp.send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});
+      assert.equal(reply.exceptionDetails,undefined,JSON.stringify(reply.exceptionDetails));
+      return reply.result.value;
+    };
+    await cdp.send("Page.navigate",{url:origin});
+    await until(()=>evaluate("typeof globalThis.tandoBrowserRequest === 'function'"));
+    assert.equal(await evaluate("isSecureContext && !!navigator.locks"),true);
+    const login=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST',JSON.stringify({email:'fixture@example.invalid',password:'fixture'}),null).then(JSON.parse)");
+    const handle=login.body.session;
+    const generation=handle.split(".")[2];
+    assert.deepEqual(login,{status:200,body:{user,session:handle}});
+    const snapshot=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(snapshot,{status:200,body:{session:handle}});
+    assert.equal(await evaluate("document.cookie.includes('__Host-tando-session')"),false);
+    const cookies=async()=> (await cdp.send("Network.getCookies",{urls:[origin]})).cookies.filter(c=>c.name===name);
+    let stored=await cookies();
+    assert.equal(stored.length,1);assert.equal(stored[0].httpOnly,true);
+    assert.equal(stored[0].secure,true);assert.equal(stored[0].sameSite,"Strict");
+    assert.equal(stored[0].domain,"localhost");assert.equal(stored[0].path,"/");
+    assert.equal(stored[0].value,"customer1:"+generation+":first.signed");
+    // Both requests start together. The second must see the first renewal,
+    // not an older cookie, because the real browser lock fences dispatch.
+    const results=await evaluate(`Promise.all([tandoBrowserRequest('/api/v1/me','GET',null,${JSON.stringify(handle)}),tandoBrowserRequest('/api/v1/me','GET',null,${JSON.stringify(handle)})]).then(values=>values.map(JSON.parse))`);
+    assert.deepEqual(results,[{status:200,body:{user,session:handle}},{status:200,body:{user,session:handle}}]);
+    assert.equal(renewals,1);assert.deepEqual(seen,[name+"=first.signed",name+"=renewed.signed"]);
+    stored=await cookies();assert.equal(stored[0].value,"customer1:"+generation+":renewed.signed");
+    const unbound=await evaluate("tandoBrowserRequest('/api/v1/auth/logout','POST','{}',null).then(JSON.parse)");
+    assert.equal(unbound.status,409);
+    assert.equal((await cookies()).length,1);
+    const blocked=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    assert.deepEqual(blocked,{status:409,body:{error:"browser_session_exists"}});
+    assert.equal((await cookies())[0].value,"customer1:"+generation+":renewed.signed");
+    assert.equal(revocations,0);
+    const logout=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
+    assert.deepEqual(logout,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
+    assert.equal(revocations,1);assert.deepEqual(await cookies(),[]);
+    const restored=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(restored,{status:200,body:{session:null}});
+    // A new login for the SAME account must survive an old tab's retry.
+    const next=await evaluate("tandoBrowserRequest('/api/v1/auth/login','POST','{}',null).then(JSON.parse)");
+    const nextHandle=next.body.session;
+    assert.notEqual(nextHandle,handle);
+    const stale=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(handle)}).then(JSON.parse)`);
+    assert.deepEqual(stale,{status:200,body:{ok:true,outcome:"superseded",revocationConfirmed:false}});
+    assert.equal(revocations,1);
+    assert.equal((await cookies()).length,1);
+    const nextRestore=await evaluate("tandoBrowserRequest('/api/v1/auth/session','GET',null,null).then(JSON.parse)");
+    assert.deepEqual(nextRestore,{status:200,body:{session:nextHandle}});
+  }finally{
+    cdp?.socket.close();
+    if(chrome && chrome.exitCode===null && chrome.signalCode===null){
+      const exited=once(chrome,"exit");chrome.kill("SIGKILL");await Promise.race([exited,sleep(2000)]).catch(()=>{});
+    }
+    if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

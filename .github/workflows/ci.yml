@@ -73,14 +73,22 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get --enforce-lockfile
-      - name: Customer browser foundation tests (isolated fixtures)
+      - name: Customer browser auth tests (isolated fixtures)
         run: flutter test --platform chrome test/web_foundation_test.dart
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Same-origin proxy contract and real Chrome cookie tests (local only)
+        working-directory: infra/customer-web
+        run: node --test *.test.mjs
       - name: Compile Customer Web only (no deployment or service worker)
         run: |
           flutter build web --release --pwa-strategy=none -t lib/main_customer.dart
           test -s build/web/index.html
           test -s build/web/flutter_bootstrap.js
           test -s build/web/main.dart.js
+          test -s build/web/tando_auth.js
+          test -s build/web/_routes.json
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45

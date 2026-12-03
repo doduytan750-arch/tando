@@ -35,6 +35,42 @@ class _FixtureStore implements SessionStore {
   Future<void> clear() async {}
 }
 
+const _handle = 'web.customer1.12345678-1234-4234-8234-123456789abc';
+
+class _RestoreClearApi implements AuthApi {
+  bool reachable = false;
+  final paths = <String>[];
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    paths.add(path);
+    if (path == '/api/v1/auth/session') {
+      if (!reachable) throw const AuthFailure('unavailable');
+      return const AuthReply({'session':_handle});
+    }
+    if (path == '/api/v1/auth/logout') {
+      expect(token, _handle);
+      return const AuthReply({'ok':true,'outcome':'expired'});
+    }
+    throw StateError('Unexpected request');
+  }
+}
+
+class _LogoutApi implements AuthApi {
+  bool failLogout = true;
+  final paths = <String>[];
+
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET',
+      Map<String, Object?>? body, String? token}) async {
+    paths.add(path);
+    expect(path, '/api/v1/auth/logout');
+    expect(token, _handle);
+    if (failLogout) throw const AuthFailure('unavailable');
+    return const AuthReply({'ok':true,'outcome':'expired'});
+  }
+}
+
 void main() {
   test('platform reports whether custom Android channels are available', () {
     expect(NativeChannel.available, !kIsWeb);
@@ -42,23 +78,34 @@ void main() {
 
   if (!kIsWeb) return;
 
-  test('browser transport and native channel fail closed', () async {
+  test('browser transport rejects native bearer and native channel fails closed', () async {
     final api = TandoAuthApi();
     expect(supportsNativeAuth(api), isFalse);
     await expectLater(api.call('/api/v1/me', token: 'fixture.signed'),
-      throwsA(isA<AuthFailure>().having((e) => e.code, 'code', 'not_configured')));
+      throwsA(isA<AuthFailure>().having((e) => e.code, 'code', 'unauthorized')));
     await expectLater(const NativeChannel('vn.tando/auth_session').invokeMethod<String>('read'),
       throwsA(isA<UnsupportedError>()));
     await expectLater(AndroidSessionStore().read(), throwsA(isA<UnsupportedError>()));
     api.close();
   });
 
-  testWidgets('Customer Web without browser auth does not expose a login form',
-      (tester) async {
-    await tester.pumpWidget(const TandoApp(channel: AppChannel.customer));
-    expect(find.text('Tân Đô Order'), findsOneWidget);
-    expect(find.text('Bản Web chưa mở đăng nhập.'), findsOneWidget);
-    expect(find.byType(TextFormField), findsNothing);
+  test('browser store only accepts local account handles, not bearer credentials', () async {
+    final store = defaultSessionStore() as BrowserSessionStore;
+    await store.finishLogout();
+    expect(await store.read(), browserRestoreHandle);
+    await expectLater(store.write('fixture.signed'), throwsA(isA<AuthFailure>()));
+    await expectLater(store.write('web.customer1'), throwsA(isA<AuthFailure>()));
+    await expectLater(store.write('$_handle\n'), throwsA(isA<AuthFailure>()));
+    expect(browserAccountId(_handle), 'customer1');
+    await store.write(_handle);
+    expect(await store.read(), _handle);
+    await store.beginLogout(_handle);
+    await store.clear();
+    expect(await store.read(), isNull);
+    final reloaded = defaultSessionStore() as BrowserSessionStore;
+    expect(reloaded.pendingLogout, _handle);
+    await reloaded.finishLogout();
+    expect(reloaded.pendingLogout, isNull);
   });
 
   testWidgets('Admin is not available on Web even with injected fixtures',
@@ -81,9 +128,58 @@ void main() {
       authApi: api, sessionStore: store, updatesEnabled: true));
     await tester.pumpAndSettle();
     expect(find.byType(TextFormField), findsWidgets);
-    expect(find.text('Bản Web chưa mở đăng nhập.'), findsNothing);
     expect(store.reads, 1);
     expect(api.calls, 0);
+  });
+
+  testWidgets('pending browser logout blocks session restoration until proxy responds', (tester) async {
+    final store = defaultSessionStore() as BrowserSessionStore;
+    await store.beginLogout(_handle);
+    final api = _LogoutApi();
+    try {
+      await tester.pumpWidget(TandoApp(channel:AppChannel.customer,authApi:api,sessionStore:store));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsNothing);
+      expect(find.text('Thử lại'), findsOneWidget);
+      expect(store.pendingLogout,_handle);
+      api.failLogout = false;
+      await tester.tap(find.text('Thử lại'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsWidgets);
+      expect(store.pendingLogout,isNull);
+      expect(api.paths,['/api/v1/auth/logout','/api/v1/auth/logout']);
+    } finally {
+      await store.finishLogout();
+    }
+  });
+
+  testWidgets('unknown restore cannot report logout or retry against an unknown cookie', (tester) async {
+    final store = defaultSessionStore() as BrowserSessionStore;
+    await store.finishLogout();
+    final api = _RestoreClearApi();
+    try {
+      await tester.pumpWidget(TandoApp(channel:AppChannel.customer,authApi:api,sessionStore:store));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsNothing);
+      await tester.tap(find.text('Xóa phiên trên thiết bị'));
+      await tester.pumpAndSettle();
+      expect(store.pendingLogout,browserRestoreHandle);
+      expect((defaultSessionStore() as BrowserSessionStore).pendingLogout,browserRestoreHandle);
+      expect(find.byType(TextFormField), findsNothing);
+      api.reachable = true;
+      await tester.tap(find.text('Thử lại'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsNothing);
+      expect(api.paths,['/api/v1/auth/session','/api/v1/auth/session']);
+      await tester.tap(find.text('Xóa phiên trên thiết bị'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsWidgets);
+      expect(store.pendingLogout,isNull);
+      expect(api.paths,['/api/v1/auth/session','/api/v1/auth/session',
+        '/api/v1/auth/session','/api/v1/auth/logout']);
+    } finally {
+      await store.finishLogout();
+    }
   });
 
   testWidgets('Web cannot enable the APK update gate', (tester) async {

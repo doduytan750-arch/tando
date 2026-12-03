@@ -3,15 +3,20 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, kIsWeb;
 import 'auth_contract.dart';
 import 'platform/auth_transport_unsupported.dart'
-    if (dart.library.io) 'platform/auth_transport_io.dart';
+    if (dart.library.io) 'platform/auth_transport_io.dart'
+    if (dart.library.js_interop) 'platform/auth_transport_web.dart';
 import 'platform/session_store_android.dart';
+import 'platform/browser_session_factory.dart';
 
 export 'auth_contract.dart';
 export 'platform/auth_transport_unsupported.dart'
-    if (dart.library.io) 'platform/auth_transport_io.dart';
+    if (dart.library.io) 'platform/auth_transport_io.dart'
+    if (dart.library.js_interop) 'platform/auth_transport_web.dart';
 export 'platform/session_store_android.dart';
 
 part 'session_read_cache.dart';
+
+SessionStore defaultSessionStore() => kIsWeb ? createBrowserStore() : AndroidSessionStore();
 
 // Keep the existing Android login generation during renewal, but never permit
 // a stale response to replace a different secure-store credential.

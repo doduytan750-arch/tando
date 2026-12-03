@@ -234,16 +234,49 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
+  // Read only the edge's noncredential sign-in identity. No Neon request is
+  // needed to select the exact cookie, even during an upstream outage.
+  Future<String?> _browserTarget() async {
+    final reply = await widget.api.call('/api/v1/auth/session');
+    final target = reply.data['session'];
+    if (target == null && reply.data.containsKey('session')) return null;
+    if (target is! String || browserAccountId(target) == null) {
+      throw const AuthFailure('invalid_response');
+    }
+    return target;
+  }
+
+  Future<void> _browserLogout(BrowserSessionStore store, String handle) async {
+    _mustClear = true;
+    await store.beginLogout(handle);
+    await store.clear();
+    // The HttpOnly cookie can only be cleared by the same-origin server.
+    // Do not report logout success if the browser could not reach it.
+    final reply = await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: handle);
+    if (reply.data['ok'] != true ||
+        !const {'expired', 'absent', 'superseded'}.contains(reply.data['outcome'])) {
+      throw const AuthFailure('session_check');
+    }
+    await store.finishLogout();
+    _mustClear = false;
+  }
+
   Future<void> _revoke(String? token) async {
     if (token == null) return;
     try {
-      await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: token);
+      final store = widget.store;
+      if (store is BrowserSessionStore) {
+        await _browserLogout(store, token);
+      } else {
+        await widget.api.call('/api/v1/auth/logout', method: 'POST', body: {}, token: token);
+      }
     } catch (_) {
-      // Local access must end even when upstream revocation is unavailable.
+      // Native local access ends even if provider revocation is unavailable.
+      // Browser logout stays locked and retryable until the proxy responds.
     }
   }
 
-  Future<void> _wipe() async {
+  Future<void> _wipe({bool explicitBrowserClear = false}) async {
     final scope = _scope;
     final stored = _token;
     _scope = null;
@@ -251,6 +284,33 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _token = null;
     _mustClear = true;
     await scope?.close(forSignOut: true);
+    final store = widget.store;
+    if (store is BrowserSessionStore) {
+      var handle = store.pendingLogout ?? stored ?? browserRestoreHandle;
+      if (handle == browserRestoreHandle) {
+        // No automatic retry may acquire a NEW logout target. Only an explicit
+        // device-clear action can select the currently presented cookie.
+        if (!explicitBrowserClear) throw const AuthFailure('session_check');
+        // Persist a blocked (NOT authorized-to-logout) marker so reloading
+        // this tab cannot silently restore after a failed explicit clear.
+        await store.beginLogout(browserRestoreHandle);
+        await store.clear();
+        final target = await _browserTarget();
+        if (target == null) {
+          await store.clear();
+          await store.finishLogout();
+          _mustClear = false;
+          return;
+        }
+        handle = target;
+      }
+      await store.beginLogout(handle);
+      await store.clear();
+      // No late authenticated response may restore a cookie after sign-out.
+      await scope?.drainSignOutTokens();
+      await _browserLogout(store, handle);
+      return;
+    }
     try {
       // Clear local access before waiting for any outstanding network response.
       await widget.store.clear();
@@ -280,10 +340,23 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _message = null;
     });
     try {
-      if (_mustClear) await _wipe();
-      final token = await widget.store.read();
+      final store = widget.store;
+      if (_mustClear || (store is BrowserSessionStore && store.pendingLogout != null)) await _wipe();
+      var token = await widget.store.read();
       if (token != null) {
         _token = token;
+        if (store is BrowserSessionStore && token == browserRestoreHandle) {
+          final target = await _browserTarget();
+          if (target == null) {
+            await store.clear();
+            _token = null;
+            _locked = false;
+            return;
+          }
+          _token = target;
+          await rotateSession(store, token, target);
+          token = target;
+        }
         try {
           final (account, renewed) = await _validate(token);
           if (renewed != token) await rotateSession(widget.store, token, renewed);
@@ -318,7 +391,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     });
     _removeResumeOverlay();
     try {
-      await _wipe();
+      await _wipe(explicitBrowserClear: message == null);
       _locked = false;
     } catch (error) {
       _message = authMessage(error);
@@ -369,6 +442,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
           try {
             await widget.store.write(candidate);
           } catch (_) {
+            // Revoke the known candidate, never discover a replacement cookie.
+            if (widget.store is BrowserSessionStore) _token = candidate;
             await _wipe();
             throw const AuthFailure('storage');
           }
