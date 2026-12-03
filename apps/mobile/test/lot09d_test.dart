@@ -23,9 +23,9 @@ HomeMap product() => {'id': 'p1', 'name': 'Mặt hàng thử', 'active': true, '
   'imageKey': null, 'hasVariants': false, 'variants': [], 'description': ''};
 
 class HomeFixture implements AuthApi {
-  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false, this.categories = false});
+  HomeFixture(this.elapsed, {this.campaign = true, this.cta = false, this.promo = false, this.personal = false, this.multi = false, this.categories = false, this.featured = false});
   final Duration Function() elapsed;
-  final bool campaign, cta, promo, personal, multi, categories;
+  final bool campaign, cta, promo, personal, multi, categories, featured;
   static const categoryFixtures = [
     {'id': 'g2', 'name': 'Sinh tố / Mứt', 'active': true},
     {'id': 'g1', 'name': 'Siro', 'active': true},
@@ -50,9 +50,10 @@ class HomeFixture implements AuthApi {
     return {'revision': 1, 'serverTime': instant(now), 'refreshAfterSeconds': 15,
       'nextChangeAt': showPromo ? instant(epoch.add(const Duration(seconds: 5))) :
         dismissedUntil != null && elapsed() < dismissedUntil! ? instant(epoch.add(dismissedUntil!)) : null,
-      'blocks': [if (showPromo) 'promotions', if (categories) 'featuredCategories', if (show) 'popup'],
+      'blocks': [if (showPromo) 'promotions', if (featured) 'featuredProducts',
+        if (categories) 'featuredCategories', if (show) 'popup'],
       'heroSlideSeconds': 2, 'banners': [], 'promotions': [if (showPromo) promotion()],
-      'featuredProducts': [], 'featuredCategories': categories ? categoryFixtures : [],
+      'featuredProducts': featured ? [product()] : [], 'featuredCategories': categories ? categoryFixtures : [],
       'popup': show ? popup(cta: cta) : null,
       if (multi) 'popupSlideSeconds': 2,
       if (multi) 'popups': [if (show) popup(cta: cta), if (show) {...popup(), 'id': 'second', 'title': 'Ưu đãi thứ hai'}]};
@@ -107,14 +108,15 @@ class HomeFixture implements AuthApi {
 }
 
 Future<void> mount(WidgetTester tester, HomeFixture api, {ValueNotifier<bool>? visible,
-    ValueChanged<String>? openOrder, bool narrow = false}) async {
+    ValueChanged<String>? openOrder, bool narrow = false, bool bold = false}) async {
   final panel = CustomerHomePanel(api: api, token: 'fixture.signed',
     monotonicNow: api.elapsed, sessionError: (_) => fail('session'),
     openOrders: () {}, openCart: () {},
     openOrder: openOrder ?? (_) {});
   await tester.pumpWidget(MaterialApp(
-    builder: narrow ? (context, child) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.8)), child: child!) : null,
+    builder: narrow || bold ? (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: TextScaler.linear(narrow ? 1.8 : 1.0), boldText: bold), child: child!) : null,
     home: Scaffold(body: visible == null ? panel : ValueListenableBuilder<bool>(
       valueListenable: visible, child: panel,
       builder: (_, value, child) => Offstage(offstage: !value, child: TickerMode(enabled: value, child: child!)),
@@ -211,8 +213,24 @@ void main() {
     await mount(tester, api);
     expect(find.text('Xem sản phẩm'), findsNothing);
     expect(find.text('Mua nhanh'), findsNothing);
-    expect(find.text('Liên hệ hỗ trợ'), findsOneWidget);
+    expect(find.text('Liên hệ hỗ trợ'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('featured products fit actual text without an oversized bottom gap', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390,720));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    for(final (narrow,bold) in [(false,false),(true,false),(true,true)]){
+      await mount(tester,HomeFixture(clock(tester),campaign:false,featured:true),narrow:narrow,bold:bold);
+      final strip=find.byKey(const ValueKey('featured-product-strip'));
+      final price=find.descendant(of:strip,matching:find.text('12.000đ / Chai'));
+      expect(price,findsOneWidget);
+      final bottom=tester.getBottomLeft(strip).dy-tester.getBottomLeft(price).dy;
+      expect(bottom,greaterThanOrEqualTo(0));
+      expect(bottom,lessThan(20));
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
 
   testWidgets('featured categories keep configured order and open the exact category', (tester) async {

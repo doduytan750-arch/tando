@@ -309,6 +309,83 @@ void main(){
     await s.close();
   });
 
+  test('cart badge observes confirmed cart and reorder replies, not checkout replay assumptions',()async{
+    final api=_Transport(),s=_session(api);
+    const path='/api/v1/me/cart';
+    AuthReply count(int n)=>AuthReply({'cart':{'lines':[
+      if(n>0){'quantity':n}
+    ]}});
+    api.respond=(path,method,body)async=>path.endsWith('/checkout')
+      ? const AuthReply({'order':{'id':'o'}}) : count(method=='GET'?3:path.endsWith('/reorder')?8:5);
+    expect(s.cartQuantity.value,isNull);
+    await s.call(path,token:s.handle);
+    expect(s.cartQuantity.value,3);
+    await s.call(path,method:'PUT',body:{},token:s.handle);
+    expect(s.cartQuantity.value,5);
+    expect(s.cartQuantityCurrent,isTrue);
+    await s.call('/api/v1/me/orders/o/reorder',method:'POST',body:{},token:s.handle);
+    expect(s.cartQuantity.value,8);
+    expect(s.cartQuantityCurrent,isTrue);
+    await s.call('/api/v1/me/cart/checkout',method:'POST',body:{},token:s.handle);
+    expect(s.cartQuantity.value,isNull);
+    expect(s.cartQuantityCurrent,isFalse);
+    await s.call(path,token:s.handle);
+    expect(s.cartQuantity.value,3);
+    expect(api.calls.where((v)=>v=='GET $path').length,2);
+    await s.close();
+    expect(s.cartQuantity.value,isNull);
+  });
+
+  test('overlapping cart writes leave the count for authoritative reconciliation',()async{
+    final api=_Transport(),s=_session(api);
+    const path='/api/v1/me/cart';
+    final a=Completer<AuthReply>(),b=Completer<AuthReply>();
+    AuthReply count(int n)=>AuthReply({'cart':{'lines':[{'quantity':n}]}});
+    var writes=0;
+    api.respond=(path,method,body)async=>method=='GET'?count(9):(++writes==1?a.future:b.future);
+    await s.call(path,token:s.handle);
+    final first=s.call(path,method:'PUT',body:{},token:s.handle);
+    await Future<void>.delayed(Duration.zero);
+    expect(s.cartQuantity.value,isNull);
+    expect(s.cartQuantityCurrent,isFalse);
+    final second=s.call(path,method:'PUT',body:{},token:s.handle);
+    await Future<void>.delayed(Duration.zero);
+    expect(writes,2);
+    b.complete(count(6));
+    await second;
+    a.complete(count(2));
+    await first;
+    expect(s.cartQuantityCurrent,isFalse);
+    expect(s.cartQuantity.value,isNull);
+    await s.call(path,token:s.handle);
+    expect(s.cartQuantityCurrent,isTrue);
+    expect(s.cartQuantity.value,9);
+    await s.close();
+  });
+
+  test('failed cart reconciliation hides uncertain quantity until confirmed again',()async{
+    final api=_Transport(),s=_session(api);
+    const path='/api/v1/me/cart';
+    var offline=false;
+    api.respond=(path,method,body)async{
+      if(offline||method=='PUT')throw const AuthFailure('unavailable',503);
+      return const AuthReply({'cart':{'lines':[{'quantity':3}]}});
+    };
+    await s.call(path,token:s.handle);
+    expect(s.cartQuantity.value,3);
+    await expectLater(s.call(path,method:'PUT',body:{},token:s.handle),throwsA(isA<AuthFailure>()));
+    expect(s.cartQuantity.value,isNull);
+    offline=true;
+    await expectLater(s.call(path,token:s.handle),throwsA(isA<AuthFailure>()));
+    expect(s.cartQuantity.value,isNull);
+    offline=false;
+    await s.call(path,token:s.handle);
+    expect(s.cartQuantity.value,3);
+    s.invalidateReads({ReadDomain.cart});
+    expect(s.cartQuantity.value,isNull);
+    await s.close();
+  });
+
   test('session barrier applies even on hits; no bearer in cached replies',()async{
     final api=_Transport(),s=_session(api);
     api.respond=(path,method,body)async=>const AuthReply({'profile':{'name':'Fixture'}},token:'renewed.signed');
