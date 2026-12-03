@@ -33,6 +33,25 @@ class CatalogFixture implements AuthApi {
   }
 }
 
+class GridCatalogFixture extends CatalogFixture {
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET', Map<String, Object?>? body, String? token}) async {
+    if (path == '/api/v1/catalog/products/search') {
+      final offset = body?['offset'];
+      return AuthReply({'products': offset == 0 ? [
+        {...CatalogFixture.product, 'sku': 'TD-FAM-AABBCCDDEEFF'},
+        {...CatalogFixture.product, 'id': 'p2', 'sku': 'FIXTURE-SECOND',
+          'name': 'Sản phẩm thử với tên rất dài trên màn hình điện thoại',
+          'hasVariants': false, 'minPriceVnd': 12000, 'maxPriceVnd': 12000},
+      ] : [
+        {...CatalogFixture.product, 'id': 'p3', 'sku': 'FIXTURE-THIRD',
+          'name': 'Sản phẩm trang hai'},
+      ], 'nextOffset': offset == 0 ? 2 : null});
+    }
+    return super.call(path, method: method, body: body, token: token);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -60,6 +79,57 @@ void main() {
     expect(catalogPackNote({'description': '1 thùng: 12 chai'}), '1 thùng: 12 chai');
     expect(internalCatalogSku('TD-FAM-AABBCCDDEEFF'), isTrue);
     expect(internalCatalogSku('FIXTURE-A'), isFalse);
+  });
+
+  testWidgets('customer browsing uses two large tappable cards and green prices on narrow phones', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF18764C));
+    await tester.pumpWidget(MaterialApp(theme: ThemeData(colorScheme: scheme),
+      builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(
+        textScaler: const TextScaler.linear(1.8)), child: child!),
+      home: Scaffold(body: CatalogPanel(admin: false, api: GridCatalogFixture(),
+        token: 'fixture.signed', sessionError: (_) => fail('unexpected auth failure')))));
+    await tester.pumpAndSettle();
+    final first = find.byKey(const ValueKey('catalog-card-p'));
+    final second = find.byKey(const ValueKey('catalog-card-p2'));
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+    expect(tester.getTopLeft(second).dx, greaterThan(tester.getTopLeft(first).dx));
+    final preview = find.byKey(const ValueKey('catalog-preview-p'));
+    expect(tester.getSize(preview).width, greaterThan(120));
+    expect(tester.getSize(preview).height, tester.getSize(preview).width);
+    final price = tester.widget<Text>(find.text('95.000đ – 110.000đ'));
+    expect(price.style?.color, scheme.primary);
+    expect(find.textContaining('TD-FAM-'), findsNothing);
+    expect(find.byTooltip('Thêm nhanh'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('SIRO-A'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('photo grid keeps next-page control and quick ordering retains compact list', (tester) async {
+    Widget panel(bool quick) => MaterialApp(home: Scaffold(body: CatalogPanel(
+      key: ValueKey(quick), admin: false, quick: quick, api: GridCatalogFixture(),
+      token: 'fixture.signed', sessionError: (_) => fail('unexpected auth failure'),
+      onAdd: (_) async {})));
+    await tester.pumpWidget(panel(false));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Xem thêm'), 200,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)));
+    await tester.tap(find.text('Xem thêm'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Sản phẩm trang hai'), 200,
+      scrollable: find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)));
+    expect(find.text('Sản phẩm trang hai'), findsOneWidget);
+    expect(find.text('Xem thêm'), findsNothing);
+    await tester.pumpWidget(panel(true));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('catalog-card-p')), findsNothing);
+    expect(find.byTooltip('Thêm nhanh'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('customer product detail popup shows description and each variant price', (tester) async {
