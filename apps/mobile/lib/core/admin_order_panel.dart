@@ -548,6 +548,8 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
   bool busy=false,reading=false,queued=false;
   Timer? searchTimer;
   CatalogSearch? activeSearch;
+  final indexFlight=CatalogIndexFlight();
+  CatalogReadRequest? readRequest;
   bool groupsLoading=false,groupsFailed=false,serverMode=false;
   bool get blocked=>busy||queued||query.text.trim()!=applied;
   @override
@@ -573,10 +575,13 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
     activeSearch=null;products=[];next=null;detail=null;
   }
   @override
-  void dispose(){searchTimer?.cancel();query.dispose();super.dispose();}
+  void dispose(){
+    searchTimer?.cancel();readRequest?.cancel();indexFlight.close();
+    query.dispose();super.dispose();
+  }
   void fail(Object e){if(!mounted)return;setState(()=>error=authMessage(e));if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);}
   void schedule({bool immediate=false}){
-    searchTimer?.cancel();
+    searchTimer?.cancel();readRequest?.cancel();
     setState(()=>queued=true);
     if(immediate){runSearch();}else{searchTimer=Timer(const Duration(milliseconds:200),runSearch);}
   }
@@ -587,6 +592,8 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
   Future<void> load({bool more=false})async{
     if(busy||(more&&(next==null||activeSearch==null||blocked)))return;
     if(!more){searchTimer?.cancel();queued=false;}
+    final request=CatalogReadRequest();
+    readRequest=request;
     setState((){
       if(!more)resetResults();
       busy=true;reading=true;error=null;detail=null;
@@ -595,8 +602,9 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
       final term=more?applied:query.text.trim();
       final group=groupId;
       final search=more?activeSearch!:CatalogSearch(widget.client.api,catalogCall,
-        token:widget.client.token,startWithServer:serverMode);
-      final reply=await search.page(query:term,groupId:group,offset:more?next!:0,sellableOnly:true);
+        token:widget.client.token,startWithServer:serverMode,indexFlight:indexFlight);
+      final reply=await search.page(query:term,groupId:group,offset:more?next!:0,sellableOnly:true,request:request);
+      request.check();
       final data=rows(reply.data['products']);
       if(mounted&&term==query.text.trim()){
         setState((){
@@ -604,12 +612,15 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
           products=more?[...products,...data]:data;applied=term;next=reply.data['nextOffset'] as int?;
         });
       }
+    }on CatalogSearchSuperseded{
+      // The latest query owns the result.
     }catch(e){
       if(mounted&&e is AuthFailure&&e.code=='data_changed'){
         resetResults();
       }
       fail(e);
     }finally{
+      readRequest=null;
       if(mounted){
         setState((){busy=false;reading=false;});
         if(queued&&!(searchTimer?.isActive??false))searchTimer=Timer(Duration.zero,runSearch);

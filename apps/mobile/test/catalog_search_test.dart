@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/catalog_search.dart';
 import 'package:tando/core/auth_api.dart';
@@ -23,6 +24,67 @@ List<String> results(List<Map<String,dynamic>> items,String query,{String? group
     .map((p)=>p['id'] as String).toList();
 
 void main(){
+  test('superseded typed search releases blank browse and shares the pending index',()async{
+    final api=SearchFixture();
+    final flight=CatalogIndexFlight();
+    final started=Completer<void>();
+    final gate=Completer<AuthReply>();
+    var indexReads=0, browseReads=0;
+    api.respond=(path,body)async{
+      if(path=='search-index'){
+        indexReads++;
+        if(!started.isCompleted)started.complete();
+        return gate.future;
+      }
+      expect(path,'products/search');
+      expect(body?['query'],'');
+      browseReads++;
+      return AuthReply({'products':[product('browse','Browse','B')],'nextOffset':null});
+    };
+    CatalogSearch search()=>CatalogSearch(api,api.call,token:'fixture.signed',indexFlight:flight);
+    final oldRequest=CatalogReadRequest();
+    final obsolete=search().page(query:'old',offset:0,request:oldRequest);
+    final rejected=expectLater(obsolete,throwsA(isA<CatalogSearchSuperseded>()));
+    await started.future;
+    oldRequest.cancel();
+    await rejected;
+    expect((await search().page(query:'',offset:0)).data['products'],hasLength(1));
+    expect(browseReads,1);
+    final latest=search().page(query:'new',offset:0);
+    await Future<void>.delayed(Duration.zero);
+    expect(indexReads,1);
+    gate.complete(AuthReply({'products':[product('new','New','NEW'),
+      product('old','Old','OLD')],'nextCursor':null}));
+    expect((await latest).data['products'].single['id'],'new');
+    expect(indexReads,1);
+    flight.close();
+  });
+  test('abandoned failed index does not trigger obsolete fallback and can be retried',()async{
+    final api=SearchFixture();
+    final flight=CatalogIndexFlight();
+    final started=Completer<void>();
+    final gate=Completer<AuthReply>();
+    var indexReads=0;
+    api.respond=(path,body)async{
+      expect(path,'search-index');
+      if(++indexReads==1){started.complete();return gate.future;}
+      return AuthReply({'products':[product('p','Siro','SIRO')],'nextCursor':null});
+    };
+    final request=CatalogReadRequest();
+    final obsolete=CatalogSearch(api,api.call,token:'fixture.signed',indexFlight:flight)
+      .page(query:'old',offset:0,request:request);
+    final rejected=expectLater(obsolete,throwsA(isA<CatalogSearchSuperseded>()));
+    await started.future;
+    request.cancel();
+    await rejected;
+    gate.completeError(const AuthFailure('unavailable',503));
+    await Future<void>.delayed(Duration.zero);
+    final reply=await CatalogSearch(api,api.call,token:'fixture.signed',indexFlight:flight)
+      .page(query:'siro',offset:0);
+    expect(reply.data['products'],hasLength(1));
+    expect(indexReads,2);
+    flight.close();
+  });
   test('logical search pins index for more pages and new search fetches a fresh index',()async{
     final api=SearchFixture();
     var reads=0;

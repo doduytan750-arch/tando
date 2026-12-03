@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,10 +56,13 @@ class GridCatalogFixture extends CatalogFixture {
 
 class SearchCatalogFixture extends CatalogFixture {
   int indexReads=0;
+  Completer<void>? indexGate;
   @override
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token}) async {
     if(path=='/api/v1/catalog/search-index'){
       indexReads++;
+      final gate=indexGate;
+      if(gate!=null)await gate.future;
       return AuthReply({'products':[
         {...CatalogFixture.product,'groupActive':true,
           'sellableMinPriceVnd':95000,'sellableMaxPriceVnd':110000,
@@ -116,6 +120,36 @@ void main() {
     await tester.tap(find.byTooltip('Xóa tìm kiếm'));
     await tester.pumpAndSettle();
     expect(find.textContaining('SIRO-B'),findsNothing);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('customer clears cold search immediately and reuses index for latest query', (tester) async {
+    final api=SearchCatalogFixture()..indexGate=Completer<void>();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(admin:false,quick:true,api:api,
+      token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure')))));
+    await tester.pumpAndSettle();
+    final input=find.byType(TextField);
+    await tester.enterText(input,'SIRO-A');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(api.indexReads,1);
+    await tester.tap(find.byTooltip('Xóa tìm kiếm'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator),findsNothing);
+    expect(find.text('Siro trái cây'),findsOneWidget);
+    expect(api.indexGate!.isCompleted,isFalse);
+    await tester.enterText(input,'SIRO-B');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(api.indexReads,1);
+    api.indexGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('110.000đ / Chai'),findsOneWidget);
+    expect(find.descendant(of:find.byType(ListTile),matching:find.textContaining('SIRO-B')),findsOneWidget);
+    expect(api.indexReads,1);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

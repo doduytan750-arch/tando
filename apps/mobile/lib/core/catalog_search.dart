@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
 
@@ -112,15 +113,68 @@ AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
   return AuthReply({'products':page, 'nextOffset':offset+page.length < matches.length ? offset+page.length : null});
 }
 
+/// Superseding a query stops its UI wait, not the shared index download.
+class CatalogSearchSuperseded implements Exception {
+  const CatalogSearchSuperseded();
+}
+
+class CatalogReadRequest {
+  final _cancelled = Completer<void>();
+  void cancel() { if (!_cancelled.isCompleted) _cancelled.complete(); }
+  void check() { if (_cancelled.isCompleted) throw const CatalogSearchSuperseded(); }
+
+  Future<T> waitFor<T>(Future<T> work) async {
+    final result = await Future.any<T>([
+      work,
+      _cancelled.future.then<T>((_) => throw const CatalogSearchSuperseded()),
+    ]);
+    check();
+    return result;
+  }
+}
+
+Future<T> _waitFor<T>(Future<T> work, CatalogReadRequest? request) =>
+  request == null ? work : request.waitFor(work);
+
+/// Coalesce the full cursor walk across overlapping logical searches in one
+/// mounted picker. Completed pages still use the session's bounded TTL cache;
+/// each logical search separately pins its snapshot for stable pagination.
+class CatalogIndexFlight {
+  Future<List<SearchProduct>>? _flight;
+  int? _revision;
+  bool _closed = false;
+
+  void close() { _closed = true; }
+  void _checkOpen() { if (_closed) throw const CatalogSearchSuperseded(); }
+
+  Future<List<SearchProduct>> load(int? revision,
+      Future<List<SearchProduct>> Function() fetch) {
+    _checkOpen();
+    final existing = _flight;
+    if (existing != null && _revision == revision) return existing;
+    final pending = fetch();
+    _revision = revision;
+    _flight = pending;
+    void clear() { if (identical(_flight, pending)) _flight = null; }
+    // Also observe errors when every waiting query has been superseded.
+    unawaited(pending.then<void>((_) => clear(),
+      onError: (Object error, StackTrace stack) => clear()));
+    return pending;
+  }
+}
+
 /// A bounded cursor index shared by the existing SessionManager RAM cache.
 /// Every page still passes its credential/mutation barrier. No persistent
 /// catalog or price authority is introduced on the client.
 class CatalogSearch {
   CatalogSearch(this.api, this.call, {required this.token,
-      bool startWithServer = false}) : _serverFallback = startWithServer;
+      bool startWithServer = false, CatalogIndexFlight? indexFlight})
+      : _serverFallback = startWithServer,
+        _indexFlight = indexFlight ?? CatalogIndexFlight();
   final AuthApi api;
   final CatalogSearchCall call;
   final String token;
+  final CatalogIndexFlight _indexFlight;
   Future<List<SearchProduct>>? _pending;
   int? _snapshotRevision;
   bool _serverFallback;
@@ -143,7 +197,8 @@ class CatalogSearch {
       (e.status >= 500 && e.status < 600));
 
   Future<AuthReply> _serverPage(String query, String? groupId, int offset,
-      bool sellableOnly) async {
+      bool sellableOnly, CatalogReadRequest? request) async {
+    request?.check();
     final body = <String,Object?>{'query':query,'groupId':groupId,'offset':offset};
     if (!sellableOnly) return call('products/search',method:'POST',body:body);
     // New servers filter sellable products/variants before pagination. On an
@@ -155,9 +210,11 @@ class CatalogSearch {
         return await call('products/search',method:'POST',body:{...body,'sellableOnly':true});
       } on AuthFailure catch (e) {
         if (e.status != 400 || e.code != 'unknown_field') rethrow;
+        request?.check();
         _oldServer = true;
       }
     }
+    request?.check();
     final reply = await call('products/search',method:'POST',body:body);
     final products = _rows(reply.data['products']).where((p) =>
       p['active']==true && p['groupActive']!=false).map((p) =>
@@ -171,7 +228,9 @@ class CatalogSearch {
     final entries = <SearchProduct>[], seen = <String>{};
     String? cursor;
     for (var page = 0; page < 80; page++) {
+      _indexFlight._checkOpen();
       final reply = await call('search-index', method:'POST', body:{'cursor':cursor});
+      _indexFlight._checkOpen();
       final products = _rows(reply.data['products']);
       if (products.length > 100) throw const AuthFailure('invalid_response');
       for (final product in products) {
@@ -206,11 +265,13 @@ class CatalogSearch {
   }
 
   Future<AuthReply> page({required String query, String? groupId,
-      required int offset, bool sellableOnly = false}) async {
+      required int offset, bool sellableOnly = false,
+      CatalogReadRequest? request}) async {
+    request?.check();
     if (query.trim().isEmpty || _serverFallback) {
-      return _serverPage(query,groupId,offset,sellableOnly);
+      return _waitFor(_serverPage(query,groupId,offset,sellableOnly,request),request);
     }
-    await _checkSession();
+    await _waitFor(_checkSession(),request);
     final manager = _manager;
     final revision = manager?.readRevision(ReadDomain.products);
     // Pin this logical search's index across all its result pages, even if
@@ -220,10 +281,12 @@ class CatalogSearch {
       throw const AuthFailure('data_changed');
     }
     _snapshotRevision = revision;
-    final pending = _pending ??= _load();
+    final pending = _pending ??= _indexFlight.load(revision,_load);
     late final List<SearchProduct> index;
     try {
-      index = await pending;
+      index = await _waitFor(pending,request);
+    } on CatalogSearchSuperseded {
+      rethrow;
     } catch (error) {
       if (identical(_pending,pending)) {
         _pending = null;
@@ -232,13 +295,16 @@ class CatalogSearch {
       // Switch modes only at the start of a logical search. Never append
       // a server offset page to locally ranked results, or mask auth errors.
       if (error is AuthFailure && offset == 0 && _canFallback(error)) {
-        final reply = await _serverPage(query,groupId,offset,sellableOnly);
+        request?.check();
+        final reply = await _waitFor(
+          _serverPage(query,groupId,offset,sellableOnly,request),request);
         _serverFallback = true;
         return reply;
       }
       rethrow;
     }
-    await _checkSession();
+    await _waitFor(_checkSession(),request);
+    request?.check();
     if (manager?.readRevision(ReadDomain.products) != revision) {
       throw const AuthFailure('data_changed');
     }

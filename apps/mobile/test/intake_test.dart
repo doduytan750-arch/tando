@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,6 +60,25 @@ class PickerFixture extends IntakeFixture {
     return super.call(path,method:method,body:body,token:token);
   }
 }
+class ColdPickerFixture extends PickerFixture {
+  final indexGate=Completer<void>();
+  int indexReads=0;
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path.endsWith('/catalog/search-index')){
+      indexReads++;
+      await indexGate.future;
+      return AuthReply({'products':[
+        for(final (id,name,sku) in [('new','Hàng mới','LATEST'),('old','Hàng cũ','OLD')])
+          {'id':id,'name':name,'sku':sku,'unit':'Chai','groupId':'g','groupName':'Siro',
+            'active':true,'groupActive':true,'hasVariants':false,
+            'priceVnd':12000,'sellableMinPriceVnd':12000,'sellableMaxPriceVnd':12000,
+            'searchVariants':[]},
+      ],'nextCursor':null});
+    }
+    return super.call(path,method:method,body:body,token:token);
+  }
+}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const ui = MethodChannel('vn.tando/ui');
@@ -96,6 +116,39 @@ void main() {
     await tester.tap(find.descendant(of:find.byType(ListTile),matching:find.text('Hàng chọn thử')));
     await tester.pumpAndSettle();
     expect(find.textContaining('FIXTURE-P'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('admin clears cold search without waiting and only shows latest query', (tester)async{
+    final api=ColdPickerFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminOrdersPanel(
+      client:AdminOrderClient(api,'fixture.signed'),sessionError:(_)=>fail('unexpected session error')))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tạo đơn'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thêm mặt hàng'));
+    await tester.pumpAndSettle();
+    final input=find.descendant(of:find.byType(AlertDialog),matching:find.byType(TextField));
+    await tester.enterText(input,'OLD');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(api.indexReads,1);
+    await tester.tap(find.byTooltip('Xóa tìm kiếm'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(find.descendant(of:find.byType(AlertDialog),matching:find.byType(LinearProgressIndicator)),findsNothing);
+    expect(find.text('Hàng chọn thử'),findsOneWidget);
+    expect(api.indexGate.isCompleted,isFalse);
+    await tester.enterText(input,'LATEST');
+    await tester.pump(const Duration(milliseconds:250));
+    await tester.pump();
+    expect(api.indexReads,1);
+    api.indexGate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Hàng mới'),findsOneWidget);
+    expect(find.text('Hàng cũ'),findsNothing);
+    expect(api.indexReads,1);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

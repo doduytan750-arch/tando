@@ -104,6 +104,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   bool _busy = false, _reading = false, _searchQueued = false;
   Timer? _searchTimer;
   CatalogSearch? _activeSearch;
+  final _indexFlight = CatalogIndexFlight();
+  CatalogReadRequest? _readRequest;
   bool _serverMode = false;
   bool get _blocked => _busy || _searchQueued || _query.text.trim() != _appliedQuery;
   String? _error;
@@ -121,10 +123,17 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     }
   }
   @override
-  void dispose() { _searchTimer?.cancel(); _query.dispose(); super.dispose(); }
+  void dispose() {
+    _searchTimer?.cancel();
+    _readRequest?.cancel();
+    _indexFlight.close();
+    _query.dispose();
+    super.dispose();
+  }
 
   void _queueSearch({bool immediate = false}) {
     _searchTimer?.cancel();
+    _readRequest?.cancel();
     setState(() => _searchQueued = true);
     if (!retainedVisible) return;
     if (immediate) {
@@ -157,16 +166,19 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if (_busy || (more && (_next == null || _activeSearch == null || _blocked))) return;
     if (!more && !retain) { _searchTimer?.cancel(); _searchQueued = false; }
     retainedReadStarted();
+    final request = CatalogReadRequest();
+    _readRequest = request;
     setState(() { _busy = true; _reading = true; _error = null; });
     try {
       final query = more || retain ? _appliedQuery : _query.text.trim();
-      final groups = more ? _groups : rows((await _call('groups')).data['groups']);
+      final groups = more ? _groups : rows((await request.waitFor(_call('groups'))).data['groups']);
       for (final g in groups) { itemId(g); }
       final group = groups.any((g) => itemId(g) == _group) ? _group : null;
       final search = more ? _activeSearch! :
-        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode);
-      final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset),
+        CatalogSearch(widget.api, _call, token:widget.token,startWithServer:_serverMode,indexFlight:_indexFlight);
+      final reply = await retainedPages((offset)=>search.page(groupId:group,query:query,offset:offset,request:request),
         'products', retain && group==_group ? _pages : 1,start:more?_next!:0);
+      request.check();
       final products = rows(reply.data['products']);
       for (final p in products) { itemId(p); }
       retainedReadCheck();
@@ -180,6 +192,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       final next = reply.data['nextOffset'];
       _next = next is int ? next : null;
       if (more) { _pages++; } else { if (!retain) _pages=1; retainedReadSucceeded(); }
+    } on CatalogSearchSuperseded {
+      // A newer query owns the result; the index flight may still be useful.
     } catch (error) {
       if (mounted && error is AuthFailure && error.code == 'data_changed') {
         _activeSearch = null;
@@ -190,6 +204,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       _fail(error);
     }
     finally {
+      _readRequest = null;
       if (mounted) {
         setState(() { _busy = false; _reading = false; });
         retainedFinished();
