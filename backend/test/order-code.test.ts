@@ -58,7 +58,10 @@ test("indexed width candidates preserve sparse numeric maxima and exclude legacy
     let query="";
     const tx={$queryRaw:async (parts:TemplateStringsArray)=>{
       assert.equal(parts.length,1);
-      query=parts[0];
+      const sql=parts[0];
+      assert.equal(typeof sql,"string");
+      assert.ok(sql !== undefined);
+      query=sql;
       return db.prepare(query).all();
     }} as unknown as Prisma.TransactionClient;
     assert.equal(await nextOrderCode(tx),"DH-000001");
