@@ -1,4 +1,4 @@
-import 'dart:ui';
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 /// A clipped, bounded blur; never blur the whole route or change touch targets.

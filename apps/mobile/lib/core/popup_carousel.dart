@@ -10,7 +10,7 @@ import 'home_content.dart';
 class CustomerPopupCarousel extends StatefulWidget {
   CustomerPopupCarousel({super.key, required this.campaigns,
     required this.seconds, required this.running, this.onClose, this.onAction})
-    : assert(campaigns.length > 0);
+    : assert(campaigns.isNotEmpty);
   final List<HomeMap> campaigns;
   final int seconds;
   final bool running;
