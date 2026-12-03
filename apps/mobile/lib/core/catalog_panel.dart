@@ -93,6 +93,9 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
   List<Map<String, dynamic>> _groups = [];
   List<Map<String, dynamic>> _products = [];
   late String? _group = widget.initialGroupId;
+  // The requested category may arrive before the asynchronously loaded groups.
+  // Keep the request for _load, but never give the dropdown an unknown value.
+  String get _visibleGroup => _groups.any((g) => itemId(g) == _group) ? _group! : '';
   int? _next;
   int _pages = 1;
   String _appliedQuery = '';
@@ -323,8 +326,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       const SizedBox(height: 12),
       Row(children:[
         Expanded(child:DropdownButtonFormField<String>(
-        key: ValueKey(_group),
-        initialValue: _group ?? '',
+        key: ValueKey(_visibleGroup),
+        initialValue: _visibleGroup,
         isExpanded: true,
         decoration: const InputDecoration(labelText: 'Danh mục', border: OutlineInputBorder()),
         items: [
@@ -338,7 +341,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           _load();
         },
       )),
-        if(widget.admin&&_group!=null)IconButton(tooltip:'Sửa danh mục',
+        if(widget.admin&&_visibleGroup.isNotEmpty)IconButton(tooltip:'Sửa danh mục',
           onPressed:_busy?null:()=>_editGroup(_groups.firstWhere((g)=>itemId(g)==_group)),
           icon:const Icon(Icons.edit_outlined)),
       ]),

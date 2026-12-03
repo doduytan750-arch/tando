@@ -235,6 +235,9 @@ void main() {
     await tap(tester, tiles.first);
     expect(find.byType(CatalogPanel), findsOneWidget);
     expect(api.searchedGroup, 'g2');
+    final dropdown = tester.widget<DropdownButtonFormField<String>>(
+      find.byType(DropdownButtonFormField<String>));
+    expect(dropdown.initialValue, 'g2');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
