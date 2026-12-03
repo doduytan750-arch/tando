@@ -35,6 +35,18 @@ class CatalogFixture implements AuthApi {
   }
 }
 
+class LongGroupCatalogFixture extends CatalogFixture {
+  LongGroupCatalogFixture(this.name);
+  final String name;
+  @override
+  Future<AuthReply> call(String path, {String method = 'GET', Map<String,Object?>? body, String? token}) async {
+    if (path == '/api/v1/catalog/groups') {
+      return AuthReply({'groups': [{...CatalogFixture.group, 'name': name}]});
+    }
+    return super.call(path, method: method, body: body, token: token);
+  }
+}
+
 class GridCatalogFixture extends CatalogFixture {
   @override
   Future<AuthReply> call(String path, {String method = 'GET', Map<String, Object?>? body, String? token}) async {
@@ -88,6 +100,41 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ui, null);
   });
+  testWidgets('catalog filters share a 70/30 row and truncate long names in all three modes', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const longName = 'Danh mục sản phẩm có tên rất dài để thử thu gọn';
+    for (final (admin, quick) in [(false,false), (false,true), (true,false)]) {
+      final api = admin
+        ? (AdminCatalogFixture()..groups.add({'id':'g','name':longName,'active':true}))
+        : LongGroupCatalogFixture(longName);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: CatalogPanel(
+        admin: admin, quick: quick, api: api, token: 'fixture.signed',
+        initialGroupId: 'g', sessionError: (_) => fail('unexpected auth failure')))));
+      await tester.pumpAndSettle();
+      final search = find.byType(CatalogSearchField);
+      final category = find.byType(DropdownButtonFormField<String>);
+      final a = tester.getRect(search), b = tester.getRect(category);
+      expect(a.width / (a.width + b.width), closeTo(.7, .001));
+      expect(a.top, b.top);
+      expect(a.height, b.height);
+      expect(b.left - a.right, 8);
+      expect(tester.widget<DropdownButtonFormField<String>>(category).initialValue, 'g');
+      final label = tester.widget<Text>(find.text(longName));
+      expect(label.maxLines, 1);
+      expect(label.overflow, TextOverflow.ellipsis);
+      if (admin) expect(find.byTooltip('Sửa danh mục'), findsOneWidget);
+      await tester.tap(category);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tất cả').last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButtonFormField<String>>(category).initialValue, '');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('customer typed search still works when the index is unavailable', (tester) async {
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:CatalogPanel(admin:false,quick:true,
       api:CatalogFixture(),token:'fixture.signed',sessionError:(_)=>fail('unexpected auth failure')))));
@@ -116,7 +163,7 @@ void main() {
     expect(find.descendant(of:find.byType(ListTile),matching:find.textContaining('SIRO-B')),findsOneWidget);
     expect(find.text('110.000đ / Chai'),findsOneWidget);
     expect(find.text('Siro đào'),findsNothing);
-    expect(find.byType(CatalogCategoryChips),findsOneWidget);
+    expect(find.byType(DropdownButtonFormField<String>),findsOneWidget);
     await tester.tap(find.byTooltip('Xóa tìm kiếm'));
     await tester.pumpAndSettle();
     expect(find.textContaining('SIRO-B'),findsNothing);
