@@ -5,6 +5,7 @@ import 'catalog_images.dart';
 import 'catalog_panel.dart';
 import 'contact_panel.dart';
 import 'home_content.dart';
+import 'featured_category_grid.dart';
 import 'popup_carousel.dart';
 import 'ordering_panel.dart';
 import 'ui_feedback.dart';
@@ -501,11 +502,8 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
         case 'featuredCategories':
           if (snapshot.categories.isNotEmpty) {
             widgets.add(_section('Danh mục nổi bật', [
-              Wrap(spacing: 8, runSpacing: 4, children: [
-                for (final category in snapshot.categories)
-                  ActionChip(avatar: const Icon(Icons.folder_outlined), label: Text(asText(category['name'])),
-                    onPressed: _actionBusy ? null : () => _category(itemId(category))),
-              ]),
+              FeaturedCategoryGrid(categories: snapshot.categories,
+                onSelected: _actionBusy ? null : (id) => _category(id)),
             ]));
           }
       }
