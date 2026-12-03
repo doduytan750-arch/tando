@@ -15,8 +15,9 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
-      // Never expire the bound cookie before the generation tombstone commits.
-      // A crash or lost per-tab pending intent cannot orphan a logout cleanup.
+      // Always attempt server logout, even if browser storage is unavailable.
+      // Fence old tabs before dispatch, try durable cleanup again after the
+      // cookie response, and never acknowledge cleanup that did not commit.
       const logout = path === "/api/v1/auth/logout" && method === "POST" && match;
       const purge = async (op,scope) => {
         try {
@@ -24,9 +25,10 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
           return result.state === "ok";
         } catch (_) { return false; }
       };
-      if (logout && !await purge("purge",handle)) {
-        return failure(503,"offline_cleanup_pending");
+      if(logout){
+        try{globalThis.tandoOfflineFence?.("logout",handle);}catch(_){}
       }
+      const purged=logout?await purge("purge",handle):false;
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
       if (match) {
         headers["X-Tando-Account"] = match[1];
@@ -62,12 +64,16 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
           if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
             await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
         } catch (_) {}
+        if(response.ok&&logout&&data.ok===true&&!purged&&!await purge("purge",handle)){
+          return failure(503,"offline_cleanup_pending");
+        }
         // Recover orphaned records if the cookie disappeared independently
         // (expiry, older browser build, cleared cookie, or lost tab marker).
         // This is safe only under the cookie lock after the edge confirms
         // absence. Normal login can still work if IDB is unavailable; explicit
         // device clear must check this result before acknowledging cleanup.
         if (response.ok && path === "/api/v1/auth/session" && data.session === null) {
+          try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
           data.offlineCleanupConfirmed = await purge("purgeAbsent",null);
         }
         return JSON.stringify({status: response.status, body: data});

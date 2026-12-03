@@ -70,8 +70,25 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
       final claimed=await store.claimDraft(selected);
       if(!mounted)return;
       setState(()=>draft=claimed);
-      await widget.apply(online,[for(final x in claimed.items){
-        'productId':x['productId'],'variantId':x['variantId'],'quantity':x['quantity']}]);
+      try{
+        await widget.apply(online,[for(final x in claimed.items){
+          'productId':x['productId'],'variantId':x['variantId'],'quantity':x['quantity']}]);
+      }on AuthFailure catch(e){
+        // The backend guarantees these transaction rejections did not commit.
+        // Unlock the exact claimed revision, preserving every draft item.
+        if(draftTransferRejected(e)){
+          try{
+            final released=await store.releaseDraft(claimed);
+            if(mounted)setState(()=>draft=released);
+          }catch(_){
+            if(mounted){
+              setState(()=>error='Máy chủ đã từ chối chuyển giỏ: '+authMessage(e)+' Chưa mở khóa được nháp. Tải lại hoặc kiểm tra giỏ online.');
+            }
+            return;
+          }
+        }
+        rethrow;
+      }
       if(!mounted)return;
       setState(()=>transferred=claimed);
       await finishCleanup();

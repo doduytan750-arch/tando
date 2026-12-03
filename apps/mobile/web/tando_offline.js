@@ -3,6 +3,34 @@
   const DB="tando-customer-offline", VERSION=1, SCHEMA=1;
   const scopePattern=/^web\.[A-Za-z0-9_-]{1,100}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const idPattern=/^[A-Za-z0-9_-]{1,100}$/;
+  // Cross-tab fence contains only the random, noncredential login generation,
+  // never a token, account ID or catalog/draft content. Auth updates it under
+  // the cookie lock; IDB remains the authority for durable records.
+  const fenceKey="tando.offline.generation.v1";
+  const generation=scope=>scope.slice(-36);
+  function readFence(){
+    try{return localStorage.getItem(fenceKey);}catch{return null;}
+  }
+  function writeFence(value){
+    try{localStorage.setItem(fenceKey,value);}catch{}
+  }
+  function fenced(scope){
+    const marker=readFence(), gen=generation(scope);
+    return marker==="blocked:*"||marker==="blocked:"+gen||
+      (marker?.startsWith("active:")&&marker!=="active:"+gen);
+  }
+  globalThis.tandoOfflineFence=(op,scope)=>{
+    if(op==="absent"&&scope===null){writeFence("blocked:*");return;}
+    if(typeof scope!=="string"||!scopePattern.test(scope))return;
+    const gen=generation(scope), marker=readFence();
+    if(op==="activate"){
+      // A pending logout of this exact generation cannot be reactivated by /me.
+      if(marker!=="blocked:"+gen)writeFence("active:"+gen);
+    }else if(op==="logout"&&(!marker||marker==="active:"+gen||marker==="blocked:"+gen)){
+      // Never fence a replacement generation during a stale logout retry.
+      writeFence("blocked:"+gen);
+    }
+  };
   const DAY=86400000;
   const limits={catalog:4*1024*1024,groups:128*1024,draft:64*1024};
   const ttl={catalog:DAY,groups:DAY,draft:7*DAY};
@@ -140,6 +168,17 @@
           await request(store.put(entry(scope,"draft",value)));
           result=status("ok",value);return;
         }
+        if(op==="draftRelease"){
+          if(!old||draft.claimed!==true||!record(payload)||payload.version!==draft.version){
+            result=status("conflict");return;
+          }
+          // Only a definitive server rejection permits releasing a claim.
+          // Preserve every item and rotate the revision so stale tabs cannot
+          // claim or clear the newly editable draft.
+          const value={version:crypto.randomUUID(),items:draft.items,claimed:false};
+          await request(store.put(entry(scope,"draft",value)));
+          result=status("ok",value);return;
+        }
         if(draft.claimed===true){result=status("claimed");return;}
         let next;
         if(op==="draftAdd"&&items(payload)){
@@ -164,7 +203,29 @@
     });
   }
   globalThis.tandoOfflineRequest=async(op,scope,key,payload)=>{
-    try{return JSON.stringify(await operate(op,scope,key,payload==null?null:JSON.parse(payload)));}
-    catch{return JSON.stringify(status("error"));}
+    try{
+      const bound=typeof scope==="string"&&scopePattern.test(scope);
+      const special=["activate","purge","purgeAbsent"].includes(op);
+      if(bound&&op==="activate"&&readFence()==="blocked:"+generation(scope)){
+        return JSON.stringify(status("blocked"));
+      }
+      if(op==="purge")globalThis.tandoOfflineFence("logout",scope);
+      if(op==="purgeAbsent")globalThis.tandoOfflineFence("absent",scope);
+      if(bound&&!special&&fenced(scope))return JSON.stringify(status("blocked"));
+      const result=await operate(op,scope,key,payload==null?null:JSON.parse(payload));
+      if(bound&&op==="activate"){
+        globalThis.tandoOfflineFence(result.state==="blocked"?"logout":"activate",scope);
+      }
+      if(bound&&!special){
+        if(fenced(scope))return JSON.stringify(status("blocked"));
+        // Never expose temporary draft contents when neither IDB nor the
+        // shared generation marker can confirm the current local scope.
+        if(key==="draft"&&["disabled","error"].includes(result.state)&&
+            readFence()!=="active:"+generation(scope)){
+          return JSON.stringify(status("fence_unavailable"));
+        }
+      }
+      return JSON.stringify(result);
+    }catch{return JSON.stringify(status("error"));}
   };
 })();

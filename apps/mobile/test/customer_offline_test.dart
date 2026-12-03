@@ -109,6 +109,41 @@ void main(){
     await expectLater(store.claimDraft(claimedDraft),throwsA(isA<AuthFailure>()));
   });
 
+  test('release only a definitively rejected transfer, preserving items',()async{
+    expect(draftTransferRejected(const AuthFailure('cart_changed',400)),isTrue);
+    expect(draftTransferRejected(const AuthFailure('product_unavailable',400)),isTrue);
+    expect(draftTransferRejected(const AuthFailure('cart_changed',503)),isFalse);
+    expect(draftTransferRejected(const AuthFailure('unavailable',503)),isFalse);
+    expect(draftTransferRejected(const AuthFailure('invalid_response')),isFalse);
+    final items=[Map<String,dynamic>.of(line)];
+    final calls=<String>[];
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      calls.add(op);
+      expect(op,'draftRelease');
+      if((value as Map)['version']!='claimed')return {'state':'conflict'};
+      return {'state':'ok','value':{'version':'editable','items':items,'claimed':false}};
+    });
+    await expectLater(store.releaseDraft(DraftSnapshot('stale',items,claimed:true)),throwsA(isA<AuthFailure>()));
+    final released=await store.releaseDraft(DraftSnapshot('claimed',items,claimed:true));
+    expect(released.claimed,isFalse);
+    expect(released.version,'editable');
+    expect(released.items,items);
+    await expectLater(store.releaseDraft(released),throwsA(isA<AuthFailure>()));
+    expect(calls,['draftRelease','draftRelease']);
+  });
+
+  test('temporary drafts fail closed when the cross-tab fence cannot be read',()async{
+    var fenceReadable=true;
+    final store=CustomerOffline(handle,operation:(op,scope,key,[value])async{
+      return {'state':fenceReadable?'disabled':'fence_unavailable'};
+    });
+    final saved=await store.addDraft([Map<String,dynamic>.of(line)]);
+    expect(saved.items,[line]);
+    fenceReadable=false;
+    await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
+    await expectLater(store.addDraft([Map<String,dynamic>.of(line)]),throwsA(isA<AuthFailure>()));
+  });
+
   test('post-transfer cleanup cannot fall back to RAM on durable failure',()async{
     var failClear=true;
     final calls=<String>[];

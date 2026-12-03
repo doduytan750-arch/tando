@@ -117,6 +117,11 @@ Future<OfflineRow> _bridge(String op,String scope,String key,[Object? value])asy
 }
 typedef OfflineOperation = Future<OfflineRow> Function(String op,String scope,String key,[Object? value]);
 
+/// These exact HTTP 400 errors are returned by the cart transaction before
+/// commit. Network errors, malformed replies and unknown outcomes never qualify.
+bool draftTransferRejected(Object error)=>error is AuthFailure&&error.status==400&&
+    const {'cart_changed','product_unavailable'}.contains(error.code);
+
 /// One already online-validated login. Storage is never an auth authority.
 class CustomerOffline{
   CustomerOffline(this.scope,{OfflineOperation? operation}):_operation=operation??_bridge;
@@ -136,13 +141,15 @@ class CustomerOffline{
     // never replay draft operations or silently switch to another snapshot.
     if(_memoryOnly){
       // Still honor an accessible tombstone after another tab logs out.
-      final probe=await _operation('read',scope,'draft');
+      final probe=await _operation('read',scope,key);
       _check();
       if(probe['state']=='blocked'){
         _ram.clear();_draft=DraftSnapshot.empty;
         throw const AuthFailure('session_changed');
       }
-      if(requireDurable)throw const AuthFailure('storage');
+      if(requireDurable||probe['state']=='fence_unavailable'){
+        throw const AuthFailure('storage');
+      }
       return {'state':'disabled'};
     }
     final reply=await _operation(op,scope,key,value);
@@ -151,6 +158,7 @@ class CustomerOffline{
       _ram.clear();_draft=DraftSnapshot.empty;
       throw const AuthFailure('session_changed');
     }
+    if(reply['state']=='fence_unavailable')throw const AuthFailure('storage');
     if(reply['state']=='disabled'){
       if(requireDurable)throw const AuthFailure('storage');
       _memoryOnly=true;
@@ -269,6 +277,23 @@ class CustomerOffline{
       _draft=claimed;
       _draftAt=DateTime.now().millisecondsSinceEpoch;
       return claimed;
+    });
+    _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
+    return operation;
+  }
+
+  /// Release only an exact durable claimed revision after a proven non-commit.
+  Future<DraftSnapshot> releaseDraft(DraftSnapshot expected){
+    final operation=_tail.then((_)async{
+      if(!expected.claimed)throw const AuthFailure('data_changed');
+      final reply=await _call('draftRelease','draft',{'version':expected.version},true);
+      if(reply['state']=='conflict')throw const AuthFailure('data_changed');
+      if(reply['state']!='ok')throw const AuthFailure('storage');
+      final released=_decodeDraft(reply['value']);
+      if(released.claimed)throw const AuthFailure('storage');
+      _draft=released;
+      _draftAt=DateTime.now().millisecondsSinceEpoch;
+      return released;
     });
     _tail=operation.then<void>((_) {},onError:(Object _,StackTrace _) {});
     return operation;

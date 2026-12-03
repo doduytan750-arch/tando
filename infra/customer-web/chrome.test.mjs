@@ -246,17 +246,28 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     await until(()=>evaluate("typeof globalThis.tandoOfflineRequest === 'function'"));
     assert.equal((await offline("read",nextHandle,"draft")).value.data.claimed,true);
     assert.equal((await offline("draftClaim",nextHandle,"draft",{version:claimed.version})).state,"conflict");
-    // Simulate a failed durable purge. No network logout may occur until
-    // the tombstone commits, so loss of the pending tab marker is safe.
+    // A known server rejection can release only the exact claim.
+    assert.equal((await offline("draftRelease",nextHandle,"draft",{version:"obsolete"})).state,"conflict");
+    const released=await offline("draftRelease",nextHandle,"draft",{version:claimed.version});
+    assert.equal(released.state,"ok");
+    assert.equal(released.value.claimed,false);
+    assert.deepEqual(released.value.items,claimed.items);
+    assert.notEqual(released.value.version,claimed.version);
+    assert.equal((await offline("draftClaim",nextHandle,"draft",{version:claimed.version})).state,"conflict");
+    // Failed durable purge must not prevent the server from expiring the cookie.
+    // The independent generation fence blocks new local accesses while the
+    // pending cleanup is reported and remains retryable.
     await evaluate("globalThis.originalOfflineRequest=tandoOfflineRequest; globalThis.tandoOfflineRequest=(...args)=>args[0]==='purge'?Promise.resolve(JSON.stringify({state:'error'})):originalOfflineRequest(...args); true");
     const failedCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
     assert.deepEqual(failedCleanup,{status:503,body:{error:"offline_cleanup_pending"}});
-    assert.equal((await cookies()).length,1);
-    assert.equal(revocations,1);
+    assert.deepEqual(await cookies(),[]);
+    assert.equal(revocations,2);
+    assert.equal(await evaluate("localStorage.getItem('tando.offline.generation.v1')"),"blocked:"+nextHandle.slice(-36));
+    assert.equal((await offline("read",nextHandle,"draft")).state,"blocked");
+    assert.equal((await offline("draftAdd",nextHandle,"draft",[line])).state,"blocked");
     await evaluate("globalThis.tandoOfflineRequest=originalOfflineRequest; true");
-    assert.equal((await offline("read",nextHandle,"draft")).value.data.items[0].quantity,2);
     const retryCleanup=await evaluate(`tandoBrowserRequest('/api/v1/auth/logout','POST','{}',${JSON.stringify(nextHandle)}).then(JSON.parse)`);
-    assert.deepEqual(retryCleanup,{status:200,body:{ok:true,outcome:"expired",revocationConfirmed:true}});
+    assert.deepEqual(retryCleanup,{status:200,body:{ok:true,outcome:"absent",revocationConfirmed:false}});
     assert.equal((await offline("read",nextHandle,"draft")).state,"blocked");
     assert.equal(revocations,2);
     assert.deepEqual(revoked,[name+"=renewed.signed",name+"=first.signed"]);
