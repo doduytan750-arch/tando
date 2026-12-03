@@ -191,13 +191,18 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       }
     });
     try {
-      final offer = await _client.check();
+      // Bound the entire platform reply, including time in the native queue.
+      // The timeout does not cancel native work; any late reply is ignored.
+      final offer = await _client.check().timeout(const Duration(seconds: 40));
       if (!mounted) return;
       setState(() {
         _offer = offer;
         _ready = offer?.ready ?? false;
         _progress = null;
-        _message = offer == null && manual ? 'Chưa có bản cập nhật mới.' : null;
+        if (manual && !_manualChecking && offer != null && !offer.required) {
+          _dismissed = offer.key;
+        }
+        _message = offer == null && _manualChecking ? 'Chưa có bản cập nhật mới.' : null;
       });
     } catch (_) {
       if (!mounted) return;
@@ -206,7 +211,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         _offer = null;
         _ready = false;
         _progress = null;
-        _message = manual ? 'Không kiểm tra được bản cập nhật. Hãy thử lại.' : null;
+        _message = _manualChecking ? 'Không kiểm tra được bản cập nhật. Hãy thử lại.' : null;
       });
     } finally {
       if (mounted) setState(() { _checking = false; _manualChecking = false; });
@@ -321,7 +326,9 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
                 ),
                 if (!full)
                   TextButton(
-                    onPressed: _busy ? null : () => setState(() => _dismissed = offer.key),
+                    // Hiding an optional offer does not cancel a native
+                    // download/install or make the offer mandatory.
+                    onPressed: () => setState(() => _dismissed = offer.key),
                     child: const Text('Để sau'),
                   ),
               ],
@@ -342,6 +349,14 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         if (_checking) ...[
           const LinearProgressIndicator(),
           const Text('Đang kiểm tra…'),
+          TextButton(
+            onPressed: () => setState(() {
+              _manualChecking = false;
+              _dismissed = _offer?.key;
+              _message = null;
+            }),
+            child: const Text('Đóng'),
+          ),
         ] else ...[
           Text(_message ?? ''),
           const SizedBox(height: 8),
@@ -360,9 +375,13 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     final offer = _offer;
     final required = _required && offer != null;
     Widget? panel;
-    if (offer != null && (required || _dismissed != offer.key)) {
-      panel = _panel(offer, full: required);
-    } else if (_manualChecking || (offer == null && _message != null)) {
+    if (required) {
+      panel = _panel(offer, full: true);
+    } else if (_manualChecking) {
+      panel = _checkPanel();
+    } else if (offer != null && _dismissed != offer.key) {
+      panel = _panel(offer, full: false);
+    } else if (offer == null && _message != null) {
       panel = _checkPanel();
     }
     final visible = panel != null;

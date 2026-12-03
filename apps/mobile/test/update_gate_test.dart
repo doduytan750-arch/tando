@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:tando/core/update_gate.dart';
 class FakeClient implements UpdateClient {
   UpdateOffer? offer;
   bool offline = false;
+  Completer<UpdateOffer?>? pending;
   int checks = 0;
   int downloads = 0;
   int installs = 0;
@@ -15,6 +17,8 @@ class FakeClient implements UpdateClient {
   Future<UpdateOffer?> check() async {
     checks++;
     if (offline) throw PlatformException(code: 'offline');
+    final request = pending;
+    if (request != null) return request.future;
     return offer;
   }
 
@@ -99,6 +103,11 @@ void main() {
     await tester.tap(find.text('Kiểm tra lại'));
     await tester.pumpAndSettle();
     expect(find.text('Cần cập nhật để tiếp tục'), findsNothing);
+    expect(find.textContaining('Không kiểm tra được'), findsOneWidget);
+    await tester.tap(find.text('Business'), warnIfMissed: false);
+    expect(taps, 0);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Business'));
     expect(taps, 1);
   });
@@ -126,6 +135,58 @@ void main() {
     await tester.tap(find.text('Đóng'));
     await tester.pumpAndSettle();
     expect(tester.takeException(),isNull);
+  });
+
+  for (final required in [false, true]) {
+    testWidgets('pending check may be dismissed but validated mandatory offer still blocks: $required', (tester) async {
+      final client = FakeClient();
+      var taps = 0;
+      await tester.pumpWidget(harness(client, business: () => taps++));
+      await tester.pumpAndSettle();
+      final pending = Completer<UpdateOffer?>();
+      client.pending = pending;
+      await tester.tap(find.byTooltip('Check'));
+      await tester.pump();
+      expect(find.text('Đang kiểm tra…'), findsOneWidget);
+      await tester.tap(find.text('Đóng'));
+      await tester.pumpAndSettle();
+      expect(find.text('Đang kiểm tra…'), findsNothing);
+      await tester.tap(find.text('Business'));
+      expect(taps, 1);
+      pending.complete(offer(required: required));
+      await tester.pumpAndSettle();
+      expect(find.text('Có bản cập nhật mới'), findsNothing);
+      expect(find.text('Cần cập nhật để tiếp tục'), required ? findsOneWidget : findsNothing);
+      await tester.tap(find.text('Business'), warnIfMissed: false);
+      expect(taps, required ? 1 : 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('missing native reply times out and late reply cannot reopen the gate', (tester) async {
+    final client = FakeClient();
+    await tester.pumpWidget(harness(client));
+    await tester.pumpAndSettle();
+    final pending = Completer<UpdateOffer?>();
+    client.pending = pending;
+    await tester.tap(find.byTooltip('Check'));
+    await tester.pump();
+    expect(find.text('Đang kiểm tra…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 41));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Không kiểm tra được'), findsOneWidget);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
+    pending.complete(offer(required: true));
+    client.pending = null;
+    await tester.pumpAndSettle();
+    expect(find.text('Cần cập nhật để tiếp tục'), findsNothing);
+    await tester.tap(find.byTooltip('Check'));
+    await tester.pumpAndSettle();
+    expect(client.checks, 3);
+    expect(find.text('Chưa có bản cập nhật mới.'), findsOneWidget);
+    await tester.tap(find.text('Đóng'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('download and installer each need explicit tap', (tester) async {
