@@ -1,6 +1,5 @@
 // Browser-only, no native permissions, storage of order data, or background GPS.
 (() => {
-  const generationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const scopePattern = /^web\.[A-Za-z0-9_-]{1,100}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const bindingKey = "tando.push.generation.v1";
   const fenceKey = "tando.offline.generation.v1";
@@ -12,7 +11,9 @@
     return Promise.race([promise, new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})])
       .finally(()=>clearTimeout(timer));
   };
-  const clearBadge = async () => {try{await navigator.clearAppBadge?.();}catch{}};
+  // Badge operations must never retain the cookie lock indefinitely.
+  const clearBadge = async () => {try{await bounded(navigator.clearAppBadge?.(),1000);}catch{}};
+  let renewedHandle=null, nextRenewal=0, renewing=false;
   let prepared = null, enabling = false, listener = null;
   globalThis.tandoWebPushListen=callback=>{listener=callback;};
   globalThis.tandoWebPushUnlisten=callback=>{if(listener===callback)listener=null;};
@@ -27,11 +28,21 @@
     (name === "location" ? !!navigator.geolocation : name === "share");
   globalThis.tandoWebLocation = () => new Promise(resolve => {
     if (!isSecureContext || !navigator.geolocation) {resolve("null");return;}
-    navigator.geolocation.getCurrentPosition(({coords}) => {
-      const {latitude,longitude} = coords;
-      resolve(Number.isFinite(latitude)&&Math.abs(latitude)<=90&&Number.isFinite(longitude)&&Math.abs(longitude)<=180
-        ? JSON.stringify({latitude,longitude}) : "null");
-    }, () => resolve("null"), {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+    // The Geolocation API timeout does not include waiting for permission.
+    let done=false;
+    const finish=value=>{
+      if(done)return;
+      done=true;clearTimeout(deadline);resolve(value);
+    };
+    const deadline=setTimeout(()=>finish("null"),20000);
+    try{
+      navigator.geolocation.getCurrentPosition(({coords}) => {
+        if(done)return;
+        const {latitude,longitude} = coords;
+        finish(Number.isFinite(latitude)&&Math.abs(latitude)<=90&&Number.isFinite(longitude)&&Math.abs(longitude)<=180
+          ? JSON.stringify({latitude,longitude}) : "null");
+      }, () => finish("null"), {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+    }catch{finish("null");}
   });
 
   // Render the authorized receipt text only, synchronously so Safari's
@@ -155,10 +166,13 @@
       const ready=await navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
         if(!lock||!active(handle))return false;
         const old=await bounded(reg.pushManager.getSubscription());
-        if(old && read(bindingKey)!==generation(handle)){
+        const bound=read(bindingKey),gen=generation(handle);
+        if(old && bound!==gen){
           if(!await bounded(old.unsubscribe()))return false;
         }
-        return active(handle);
+        if(!active(handle))return false;
+        if(bound&&bound!==gen&&read(bindingKey)===bound)localStorage.removeItem(bindingKey);
+        return active(handle)&&(!read(bindingKey)||read(bindingKey)===gen);
       });
       if(!ready)return "not_ready";
       prepared={handle,reg,key};return "ready";
@@ -179,9 +193,32 @@
       if(!active(handle)||(read(bindingKey)&&read(bindingKey)!==gen))return "session_changed";
       const result=JSON.parse(await globalThis.tandoBrowserRequest(
         "/api/v1/me/web-push/register","POST",JSON.stringify({endpoint:sub.endpoint}),handle));
-      return result.status===200&&result.body?.ok===true?"enabled":"failed";
+      if(result.status===200&&result.body?.ok===true){
+        renewedHandle=handle;nextRenewal=Date.now()+12*60*60*1000;
+        return "enabled";
+      }
+      return "failed";
     }catch(error){return Notification.permission==="denied"?"denied":"failed";}
     finally{enabling=false;}
+  };
+
+  // Renew an already opted-in, live subscription from a verified foreground
+  // inbox refresh only. Never call subscribe or prompt during renewal.
+  globalThis.tandoWebPushRenew = async handle => {
+    if(renewing||enabling||!prepared||prepared.handle!==handle||!active(handle)||
+        read(bindingKey)!==generation(handle)||Notification.permission!=="granted")return "not_ready";
+    if(renewedHandle===handle&&Date.now()<nextRenewal)return "ok";
+    renewing=true;
+    renewedHandle=handle;nextRenewal=Date.now()+60000;
+    try{
+      const sub=await bounded(prepared.reg.pushManager.getSubscription());
+      if(!sub||!active(handle)||read(bindingKey)!==generation(handle))return "not_ready";
+      const result=JSON.parse(await globalThis.tandoBrowserRequest(
+        "/api/v1/me/web-push/register","POST",JSON.stringify({endpoint:sub.endpoint}),handle));
+      if(result.status!==200||result.body?.ok!==true)return "failed";
+      nextRenewal=Date.now()+12*60*60*1000;return "ok";
+    }catch{return "failed";}
+    finally{renewing=false;}
   };
 
   globalThis.tandoWebBadge = async (handle,count) => {
@@ -190,7 +227,7 @@
       return await navigator.locks.request("tando-cookie-session-v1",{signal:AbortSignal.timeout(5000)},async lock=>{
         if(!lock||!active(handle))return "not_ready";
         if(count===0)await clearBadge();
-        else if(navigator.setAppBadge)await navigator.setAppBadge(Math.min(count,999));
+        else if(navigator.setAppBadge)await bounded(navigator.setAppBadge(Math.min(count,999)),1000);
         return "ok";
       });
     }catch{return "unsupported";}
