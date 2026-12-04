@@ -88,18 +88,41 @@
 
   // This hook is called only under the existing cookie/session Web Lock.
   // A stale logout must not unsubscribe a replacement login.
+  globalThis.tandoWebPushRegisterAllowed=handle=>active(handle)&&read(bindingKey)===generation(handle);
   globalThis.tandoWebPushCleanup = async (mode,handle) => {
-    const gen=generation(handle), bound=read(bindingKey);
-    if(mode!=="absent" && (!gen || bound!==gen))return;
-    if(prepared&&(mode==="absent"||prepared.handle===handle))prepared=null;
-    await clearBadge();
+    const gen=generation(handle), bound=read(bindingKey), fence=read(fenceKey);
+    const current=!!gen&&(fence==="active:"+gen||fence==="blocked:"+gen);
+    if(mode==="logout"&&!current&&bound!==gen)return;
+    if(mode==="replace"&&!active(handle))return;
+    if(prepared&&(mode==="absent"||mode==="replace"||prepared.handle===handle))prepared=null;
+    if(current||mode!=="logout")await clearBadge();
+    // The exact generation may still have a registered device even if a prior
+    // local cleanup succeeded. Revoke while the matched cookie is still usable.
+    // This uses the already held cookie lock; never nest tandoBrowserRequest.
+    if(mode==="logout"&&current&&bound===gen){
+      const match=scopePattern.exec(handle);
+      if(match)try{
+        const id=handle.slice(4,-37);
+        const response=await fetch("/api/v1/me/web-push/revoke",{method:"POST",credentials:"same-origin",
+          redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000),
+          headers:{"X-Tando-Client":"web","X-Tando-Account":id,"X-Tando-Login-Id":gen,"Content-Type":"application/json"},body:"{}"});
+        await response.body?.cancel();
+      }catch{}
+    }
+    if(mode==="logout"&&bound!==gen)return;
+    if(mode==="replace"&&bound===gen)return;
     if(!navigator.serviceWorker)return;
     try{
       const reg=await bounded(navigator.serviceWorker.getRegistration("/"));
       const sub=reg&&await bounded(reg.pushManager?.getSubscription());
       if(sub&&!await bounded(sub.unsubscribe()))return;
-      if(mode==="absent"||read(bindingKey)===gen)localStorage.removeItem(bindingKey);
-    }catch{} // Backend revocation and generic payload provide separate protection.
+      if(read(bindingKey)===bound)localStorage.removeItem(bindingKey);
+    }catch{} // Endpoint removal is best effort; push contains no account data.
+  };
+  globalThis.tandoWebPushSession = async handle => {
+    if(active(handle)&&read(bindingKey)!==generation(handle)){
+      await globalThis.tandoWebPushCleanup("replace",handle);
+    }
   };
 
   // Fetch configuration and registration before the permission gesture. The
