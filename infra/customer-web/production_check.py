@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Validate the reviewed package, production Pages target and read-only smoke."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES
+
+ORIGIN = "https://tando-web-4kk.pages.dev"
+ACCOUNT = "5ee87140bed4c1c37a2f66dfee6436eb"
+PROJECT = "tando-web"
+ROOT = Path(__file__).resolve().parents[2]
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def request(url, headers=None, data=None, limit=MAX_FILE):
+    req = urllib.request.Request(url, headers=headers or {}, data=data)
+    opener = urllib.request.build_opener(NoRedirect())
+    try:
+        response = opener.open(req, timeout=30)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        body = response.read(limit + 1)
+        require(len(body) <= limit, "response exceeds limit")
+        return response.status, response.headers, body
+
+def verify_package(directory):
+    directory = Path(directory).resolve()
+    worker = (directory / "tando-sw.js").read_text(encoding="utf-8")
+    match = re.search(r'const VERSION = "([a-f0-9]{64})";', worker)
+    require(match is not None, "missing worker version")
+    version = match[1]
+    prefix = "/_tando/" + version + "/"
+    receipt = re.search(r"^const ASSETS = new Map\((.*)\);$", worker, re.M)
+    require(receipt is not None, "missing worker asset receipt")
+    entries = json.loads(receipt[1])
+    require(isinstance(entries, list) and 1 <= len(entries) <= MAX_FILES, "invalid receipt size")
+    paths = set()
+    total = 0
+    for path, entry in entries:
+        require(path not in paths and (path == "/" or (
+            path.startswith(prefix) and re.fullmatch(r"[A-Za-z0-9_./-]+", path)
+            and all(part not in ("", ".", "..") for part in path[1:].split("/")))), "invalid asset path")
+        paths.add(path)
+        local = directory / ("index.html" if path == "/" else path[1:])
+        require(local.is_file() and not local.is_symlink(), "missing static asset")
+        require(1 <= local.stat().st_size == entry["size"] <= MAX_FILE, "invalid asset size")
+        require(hashlib.sha256(local.read_bytes()).hexdigest() == entry["sha256"], "asset hash mismatch")
+        total += entry["size"]
+    require(total <= MAX_TOTAL, "package too large")
+    expected = {"/", *(prefix + name for name in REQUIRED - {"index.html"}),
+                prefix + "canvaskit/canvaskit.wasm", prefix + "icons/apple-touch.png"}
+    require(expected <= paths, "required offline/auth/PWA assets missing")
+    actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
+    require(actual == {("index.html" if p == "/" else p[1:]) for p in paths}
+            | {"tando-sw.js", "_routes.json", "_headers"}, "unexpected packaged files")
+    html = (directory / "index.html").read_text(encoding="utf-8")
+    require('<meta name="tando-asset-base" content="' + prefix + '">' in html
+            and all('src="' + prefix + name + '"' in html for name in (
+                "tando_auth.js", "tando_offline.js", "tando_capabilities.js")), "missing versioned browser bridges")
+    require(json.loads((directory / "_routes.json").read_text()) ==
+            {"version": 1, "include": ["/api/v1", "/api/v1/*"], "exclude": []}, "incorrect Functions routing")
+    require((ROOT / "docs/lot11f-production.md").is_file()
+            and (ROOT / "infra/customer-web/functions/api/v1/[[path]].js").is_file(), "missing rollback runbook or proxy")
+    return prefix
+
+def verify_project(expected_api):
+    require(re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", expected_api or ""),
+            "missing approved API origin")
+    token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    require(bool(token), "missing Pages deployment token")
+    status, _, body = request("https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT + "/pages/projects/" + PROJECT,
+                              {"Authorization": "Bearer " + token}, limit=2*1024*1024)
+    require(status == 200, "Pages project read failed")
+    envelope = json.loads(body)
+    require(envelope.get("success") is True, "Pages project read failed")
+    project = envelope["result"]
+    require(project.get("name") == PROJECT and project.get("subdomain") == ORIGIN.removeprefix("https://")
+            and project.get("production_branch") == "main" and project.get("source") is None, "wrong Pages project or branch")
+    env = project.get("deployment_configs", {}).get("production", {}).get("env_vars") or {}
+    require(env.get("TANDO_API_ORIGIN", {}).get("type") == "plain_text"
+            and env["TANDO_API_ORIGIN"].get("value") == expected_api, "incorrect Pages API binding")
+    auth = env.get("TANDO_AUTH_ORIGIN", {})
+    require(auth.get("type") == "plain_text" and re.fullmatch(r"https://[A-Za-z0-9.-]+", auth.get("value") or ""),
+            "missing Pages auth origin")
+    require(env.get("TANDO_WEB_PUSH_EDGE_KEY", {}).get("type") == "secret_text", "missing encrypted Pages push binding")
+    # Empty login is rejected before provider/network mutation; proves the
+    # configured upstream's exact Origin contract without test credentials.
+    status, headers, body = request(expected_api + "/api/v1/auth/login", {
+        "X-Tando-Client": "web", "Origin": auth["value"], "Content-Type": "application/json"
+    }, b"{}", limit=65536)
+    require(status == 400 and "application/json" in headers.get("Content-Type", ""), "upstream auth origin rejected")
+    require(isinstance(json.loads(body).get("error"), str), "unexpected upstream auth response")
+    print("Production Pages target and upstream auth contract verified")
+
+def smoke(directory):
+    prefix = verify_package(directory)
+    directory = Path(directory)
+    # The canonical production host (never deployment/preview alias) must
+    # serve the exact new asset bytes and the appropriate cache/MIME policy.
+    for path, mime, cache in [
+        ("/", "text/html", "no-cache"),
+        ("/tando-sw.js", "javascript", "no-cache"),
+        (prefix+"manifest.webmanifest", "application/manifest+json", "immutable"),
+        (prefix+"tando_auth.js", "javascript", "immutable"),
+        (prefix+"tando_offline.js", "javascript", "immutable"),
+        (prefix+"tando_capabilities.js", "javascript", "immutable"),
+        (prefix+"canvaskit/canvaskit.wasm", "application/wasm", "immutable"),
+    ]:
+        local = directory / ("index.html" if path == "/" else path[1:])
+        status, headers, body = request(ORIGIN + path)
+        require(status == 200 and body == local.read_bytes(), "production bytes differ: " + path)
+        require(mime in headers.get("Content-Type", "").lower(), "wrong production MIME: " + path)
+        require(cache in headers.get("Cache-Control", "").lower(), "wrong cache policy: " + path)
+    marker = {"X-Tando-Client": "web"}
+    status, headers, body = request(ORIGIN + "/api/v1/auth/session", marker, limit=65536)
+    require(status == 200 and json.loads(body) == {"session": None}, "Pages session proxy missing")
+    cookie = headers.get("Set-Cookie", "")
+    require(all(x in cookie for x in ("__Host-tando-session=", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=0"))
+            and "no-store" in headers.get("Cache-Control", ""), "incorrect session cookie or caching")
+    status, _, _ = request(ORIGIN + "/api/v1/me", marker, limit=65536)
+    require(status == 401, "unauthenticated customer access not rejected")
+    status, _, _ = request(ORIGIN + "/api/v1/auth/session", {**marker, "Origin":"https://invalid.example"}, limit=65536)
+    require(status == 403, "cross-origin request not rejected")
+    status, headers, body = request(ORIGIN + "/api/v1/auth/login", {
+        **marker, "Origin":ORIGIN, "Content-Type":"application/json"
+    }, b"{}", limit=65536)
+    require(status == 400 and "no-store" in headers.get("Cache-Control", "")
+            and isinstance(json.loads(body).get("error"), str), "production auth proxy/upstream failed")
+    print("Production smoke passed:", prefix)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("package", "project", "smoke"))
+    parser.add_argument("--directory", type=Path, default=ROOT / "apps/mobile/build/pwa")
+    args = parser.parse_args()
+    try:
+        if args.mode == "package":
+            print("Reviewed package verified:", verify_package(args.directory))
+        elif args.mode == "project":
+            verify_project(os.environ.get("TANDO_API_ORIGIN"))
+        else:
+            # Allow CDN propagation; no redeploy or preview fallback.
+            for attempt in range(6):
+                try:
+                    smoke(args.directory)
+                    break
+                except (RuntimeError, OSError, ValueError):
+                    if attempt == 5:
+                        raise
+                    time.sleep(10)
+    except Exception as exc:
+        print("Pages check failed:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
+        sys.exit(1)
