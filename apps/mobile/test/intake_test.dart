@@ -221,7 +221,7 @@ void main() {
     await tester.tap(find.text('Khách thử'));
     await tester.pumpAndSettle();
     expect(find.text('Mặt hàng mẫu'),findsOneWidget);
-    final confirm=find.widgetWithText(FilledButton,'Đã xác nhận');
+    final confirm=find.widgetWithText(FilledButton,'Xác nhận đơn');
     await tester.ensureVisible(confirm);
     await tester.tap(confirm);
     await tester.pumpAndSettle();
@@ -233,7 +233,7 @@ void main() {
     await tester.tap(submit);
     await tester.pumpAndSettle();
     expect(api.order['status'],'CONFIRMED');
-    expect(find.widgetWithText(FilledButton,'Đang giao'),findsOneWidget);
+    expect(find.widgetWithText(FilledButton,'Bắt đầu giao'),findsOneWidget);
   });
   testWidgets('bell marks only selected notice read and opens its order', (tester)async{
     final api=IntakeFixture();

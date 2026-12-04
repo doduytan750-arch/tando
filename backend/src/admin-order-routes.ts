@@ -9,6 +9,15 @@ import { notifyOrderChange } from "./notification-routes";
 import { zaloNumbers } from "./customer-contacts";
 import { withOrderCode } from "./order-code";
 
+// List/search must remain usable even if an old imported snapshot is corrupt.
+// Detail/edit still use the strict parser: never silently replace historical data.
+function listIdentity(checkout:{snapshotJson:string}|null){
+  try{
+    const value=snapshot({checkout})?.customerIdentity;
+    return value&&typeof value.name==="string"&&(value.storeName===null||typeof value.storeName==="string")?value:null;
+  }catch{return null;}
+}
+
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 type Tx=Prisma.TransactionClient;
 type Full=Prisma.OrderGetPayload<{include:typeof orderInclude}>;
@@ -159,7 +168,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
   if(!await directSalesReady(db))throw new ApiError(503,"direct_sales_not_ready");
   return withOrderCode(code => db.$transaction(async tx=>{
     const existing=await replay(tx);if(existing)return existing;
-    const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true}});
+    const customer=await tx.customer.findFirst({where:{id:customerId,OR:[{userId:null},{user:{role:"CUSTOMER"}}]},select:{id:true,userId:true,name:true,storeName:true}});
     if(!customer)throw new ApiError(404,"not_found");
     const delivery=addressId?await tx.customerAddress.findFirst({where:{id:addressId,customerId},include:{location:true}}):null;
     if(addressId&&!delivery)return bad("address_required");
@@ -171,7 +180,7 @@ async function createDirectOrder(db:PrismaClient,actorId:string,b:Record<string,
     const bill=wantsInvoice?await tx.customerInvoice.findUnique({where:{customerId}}):null;
     if(wantsInvoice&&(!bill?.legalName||!bill.billingAddress))return bad("invoice_required");
     const invoice=bill?{legalName:bill.legalName,taxCode:bill.taxCode,billingAddress:bill.billingAddress,invoiceEmail:bill.invoiceEmail}:null;
-    const details:Snapshot={source:"ADMIN",addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
+    const details:Snapshot={source:"ADMIN",customerIdentity:{name:customer.name,storeName:customer.storeName},addressLabel:delivery?.label??"Bán trực tiếp",latitude:delivery?.location?.latitude??null,
       longitude:delivery?.location?.longitude??null,invoice,lines};
     const order=await tx.order.create({data:{id:operationId,customerId,code,idempotencyKey:operationId,
       totalVnd:amount,recipient:delivery?.recipient??recipient,phone:delivery?.phone??phone,
@@ -201,7 +210,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
     if(create){
       const created=await createDirectOrder(db,actor.id,await json(req));
       wakePush();
-      send(res,200,{order:orderDetail(created)});
+      send(res,200,{order:orderDetail(created,true)});
     }else if(search||list){
       let offset=0,query="",status:OrderStatus|null=null;
       if(search){
@@ -212,20 +221,42 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
           status=b.status as OrderStatus;
         }
       }
-      const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(query?{OR:[
-        {code:{contains:query}},{recipient:{contains:query}},{phone:{contains:query}},
-        {customer:{name:{contains:query}}},{customer:{storeName:{contains:query}}}]}:{})};
-      const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:offset,take:21,
-        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,customer:{select:{name:true,storeName:true}}}}),
-        db.order.count({where:{status:"NEW"}})]);
-      const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
-      send(res,200,{newCount,orders:page.map(({customerId,...o})=>({...o,totalVnd:Number(o.totalVnd),customer:{...o.customer,zalo:phones.get(customerId)??null}})),nextOffset:orders.length>20?offset+20:null});
+      // Read matching IDs and hydrate the rows inside the same transaction for
+      // text search; a status transition between reads cannot shorten a page
+      // and leave its continuation based on stale IDs.
+      const loadPage=async(tx:Tx)=>{
+        const matches=query?await tx.$queryRaw<{id:string}[]>`
+        SELECT o."id" FROM "orders" o
+        JOIN "customers" c ON c."id"=o."customerId"
+        LEFT JOIN "order_checkouts" s ON s."orderId"=o."id"
+        WHERE (${status} IS NULL OR o."status"=${status}) AND (
+          instr(lower(o."code"),lower(${query}))>0 OR
+          instr(lower(o."recipient"),lower(${query}))>0 OR
+          instr(lower(o."phone"),lower(${query}))>0 OR
+          instr(lower(c."name"),lower(${query}))>0 OR
+          instr(lower(coalesce(c."storeName",'')),lower(${query}))>0 OR
+          instr(lower(coalesce(CASE WHEN json_valid(s."snapshotJson") THEN json_extract(s."snapshotJson",'$.customerIdentity.name') ELSE NULL END,'')),lower(${query}))>0 OR
+          instr(lower(coalesce(CASE WHEN json_valid(s."snapshotJson") THEN json_extract(s."snapshotJson",'$.customerIdentity.storeName') ELSE NULL END,'')),lower(${query}))>0
+        )
+        ORDER BY o."createdAt" DESC,o."id" DESC LIMIT 21 OFFSET ${offset}
+        `:null;
+        const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(matches?{id:{in:matches.map(o=>o.id)}}:{})};
+        return tx.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:matches?0:offset,take:21,
+          select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,
+            checkout:{select:{snapshotJson:true}},customer:{select:{name:true,storeName:true}}}});
+      };
+      const orders=query?await db.$transaction(loadPage):await loadPage(db);
+      const page=orders.slice(0,20);
+      const [newCount,phones]=await Promise.all([db.order.count({where:{status:"NEW"}}),zaloNumbers(db,page.map(o=>o.customerId))]);
+      send(res,200,{newCount,orders:page.map(({customerId,checkout,...o})=>({...o,totalVnd:Number(o.totalVnd),
+        customerIdentity:listIdentity(checkout),customer:{...o.customer,zalo:phones.get(customerId)??null}})),
+        nextOffset:orders.length>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){
         const o=await mutate(db,orderId,actor.id,action==="edit"?"EDIT":"STATUS",await json(req));
         wakePush();
-        send(res,200,{order:orderDetail(o)});
+        send(res,200,{order:orderDetail(o,true)});
       }else if(action==="audit"){
         const b=await json(req);keys(b,["offset"]);const offset=int(b.offset,0,1000000);
         if(!await db.order.findUnique({where:{id:orderId},select:{id:true}}))throw new ApiError(404,"not_found");
@@ -236,7 +267,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
       }else{
         const order=await db.order.findUnique({where:{id:orderId},include:{...orderInclude,customer:{select:{name:true,storeName:true,code:true}}}});
         if(!order)throw new ApiError(404,"not_found");
-        send(res,200,{order:{...orderDetail(order),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
+        send(res,200,{order:{...orderDetail(order,true),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
       }
     }
     return true;

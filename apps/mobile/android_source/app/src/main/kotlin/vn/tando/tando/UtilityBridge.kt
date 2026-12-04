@@ -20,9 +20,22 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
     private var toast: Toast? = null
     private var sharing = false
     private var bound = true
+    private val exportCleanup = object : Runnable {
+        override fun run() {
+            if (!bound) return
+            try {
+                executor.execute {
+                    try { OrderExport.pruneExpired(activity.cacheDir) }
+                    catch (_: Exception) { /* Best-effort private-cache cleanup. */ }
+                }
+            } catch (_: Exception) { /* Executor may be shutting down. */ }
+            if (bound) main.postDelayed(this, 60L * 60 * 1000)
+        }
+    }
 
     @Suppress("DEPRECATION")
     fun bind() {
+        main.post(exportCleanup)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "toast" -> {
@@ -175,6 +188,7 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
 
     fun unbind() {
         bound = false
+        main.removeCallbacks(exportCleanup)
         channel.setMethodCallHandler(null)
         finish(null, "file_cancelled")
         toast?.cancel()

@@ -443,63 +443,98 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     )),
   );
 
-  Widget _horizontalCards(List<HomeMap> items, {required bool product}) =>
+  Widget _promotionCards(List<HomeMap> items) =>
     LayoutBuilder(builder: (context, constraints) {
-      final width = (constraints.maxWidth * .82).clamp(120.0, product ? 184.0 : 248.0).toDouble();
+      final width = (constraints.maxWidth * .82).clamp(120.0, 248.0).toDouble();
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      return SizedBox(height: width * 9 / 16 + 94 * scale,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal, itemCount: items.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return SizedBox(width: width, child: Card(
+              margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias,
+              child: InkWell(onTap: _actionBusy ? null : () => _promotion(item),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  CustomerHomeArtwork(imageKey: item['imageKey']),
+                  Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 2), child: Text(
+                    asText(item['title']), maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall)),
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text(
+                    asText(item['description']), maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall)),
+                ])),
+            ));
+          },
+        ));
+    });
+
+  Widget _featuredProducts(List<HomeMap> items) =>
+    LayoutBuilder(builder: (context, constraints) {
+      const gap = 8.0, inset = 8.0, imageRatio = 4 / 3;
+      // Two complete cards on ordinary phone widths; more on wide screens.
+      final width = ((constraints.maxWidth - gap) / 2).clamp(120.0, 184.0).toDouble();
+      final theme = Theme.of(context);
+      final nameStyle = (theme.textTheme.titleSmall ?? const TextStyle(fontSize: 14))
+        .copyWith(fontWeight: FontWeight.w600, height: 1.25);
+      final priceStyle = catalogPriceStyle(context).copyWith(height: 1.25);
+      final unitStyle = (theme.textTheme.bodySmall ?? const TextStyle(fontSize: 12))
+        .copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.25);
       final scaler = MediaQuery.textScalerOf(context);
-      final scale = scaler.scale(14) / 14;
-      final titleStyle = Theme.of(context).textTheme.titleSmall;
-      final priceStyle = catalogPriceStyle(context, base: Theme.of(context).textTheme.bodySmall);
-      // Keep the horizontal list lazy; measure just the bounded text, not
-      // off-screen image widgets. Size to the tallest actual product content.
-      double textHeight(String value, TextStyle? style) {
+      final bold = MediaQuery.boldTextOf(context);
+      // Measure bounded strings for the shared slots, not off-screen image
+      // widgets. A long name must not move its price below neighboring prices.
+      double textHeight(String value, TextStyle style, int lines) {
         final painter = TextPainter(text: TextSpan(text: value,
-          style: DefaultTextStyle.of(context).style.merge(style)
-            .merge(MediaQuery.boldTextOf(context) ? const TextStyle(fontWeight: FontWeight.bold) : null)),
-          maxLines: 2, ellipsis: '…', textDirection: Directionality.of(context),
+          style: (theme.textTheme.bodyMedium ?? const TextStyle()).merge(style)
+            .merge(bold ? const TextStyle(fontWeight: FontWeight.bold) : null)),
+          maxLines: lines, ellipsis: '…', textDirection: Directionality.of(context),
           textScaler: scaler, locale: Localizations.maybeLocaleOf(context))
-          ..layout(maxWidth: width - 16);
+          ..layout(maxWidth: width - 2 * inset);
         final height = painter.height.ceilToDouble();
         painter.dispose();
         return height;
       }
-      String price(HomeMap item) => '${priceRange(item)} / ${asText(item['unit'])}';
-      var detailHeight = 0.0;
-      if (product) {
-        for (final item in items) {
-          final height = textHeight(asText(item['name']), titleStyle) +
-            textHeight(price(item), priceStyle);
-          if (height > detailHeight) detailHeight = height;
-        }
+      double nameHeight = 0, priceHeight = 0, unitHeight = 0;
+      for (final item in items) {
+        final name = textHeight(asText(item['name']), nameStyle, 2);
+        final price = textHeight(priceRange(item), priceStyle, 2);
+        final unit = textHeight(asText(item['unit']), unitStyle, 1);
+        if (name > nameHeight) nameHeight = name;
+        if (price > priceHeight) priceHeight = price;
+        if (unit > unitHeight) unitHeight = unit;
       }
-      return SizedBox(key: product ? const ValueKey('featured-product-strip') : null,
-        height: width * 9 / 16 + (product ? detailHeight + 16 : 94 * scale),
+      Widget slot(String value, TextStyle style, int lines, double height) =>
+        SizedBox(height: height, child: Align(alignment: AlignmentDirectional.topStart,
+          child: Text(value, style: style, maxLines: lines, overflow: TextOverflow.ellipsis)));
+      return SizedBox(key: const ValueKey('featured-product-strip'),
+        height: width / imageRatio + 2 * inset + nameHeight + priceHeight + unitHeight + 5,
         child: ListView.separated(
-        scrollDirection: Axis.horizontal, itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final item = items[index];
-          final title = asText(item[product ? 'name' : 'title']);
-          return SizedBox(width: width, child: Card(
-            margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias,
-            child: InkWell(onTap: _actionBusy ? null : () {
-              if (product) {
-                _product(itemId(item));
-              } else {
-                _promotion(item);
-              }
-            }, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              CustomerHomeArtwork(imageKey: item['imageKey']),
-              Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 2), child: Text(title,
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: titleStyle)),
-              Padding(padding: EdgeInsets.fromLTRB(8, 0, 8, product ? 6 : 0), child: Text(
-                product ? price(item) : asText(item['description']),
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: product
-                  ? priceStyle : Theme.of(context).textTheme.bodySmall)),
-            ])),
-          ));
-        },
-      ));
+          scrollDirection: Axis.horizontal, itemCount: items.length,
+          separatorBuilder: (_, _) => const SizedBox(width: gap),
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return SizedBox(width: width, child: Card(
+              key: ValueKey('featured-product-${itemId(item)}'),
+              margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias, elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: theme.colorScheme.outlineVariant)),
+              child: InkWell(onTap: _actionBusy ? null : () => _product(itemId(item)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  CustomerHomeArtwork(imageKey: item['imageKey'], aspectRatio: imageRatio),
+                  Padding(padding: const EdgeInsets.all(inset),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      slot(asText(item['name']), nameStyle, 2, nameHeight),
+                      const SizedBox(height: 3),
+                      slot(priceRange(item), priceStyle, 2, priceHeight),
+                      const SizedBox(height: 2),
+                      slot(asText(item['unit']), unitStyle, 1, unitHeight),
+                    ])),
+                ])),
+            ));
+          },
+        ));
     });
 
   List<Widget> _marketing() {
@@ -518,11 +553,16 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
         case 'promotions':
           final promotions = _active(snapshot.promotions);
           if (promotions.isNotEmpty) {
-            widgets.add(_section('Khuyến mãi', [_horizontalCards(promotions, product: false)]));
+            widgets.add(_section('Khuyến mãi', [_promotionCards(promotions)]));
           }
         case 'featuredProducts':
           if (snapshot.products.isNotEmpty) {
-            widgets.add(_section('Sản phẩm nổi bật', [_horizontalCards(snapshot.products, product: true)]));
+            widgets.add(Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('Sản phẩm nổi bật', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                _featuredProducts(snapshot.products),
+              ])));
           }
         case 'featuredCategories':
           if (snapshot.categories.isNotEmpty) {
@@ -599,13 +639,14 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
 }
 
 class CustomerHomeArtwork extends StatelessWidget {
-  const CustomerHomeArtwork({super.key, required this.imageKey});
+  const CustomerHomeArtwork({super.key, required this.imageKey, this.aspectRatio = 16 / 9});
   final Object? imageKey;
+  final double aspectRatio;
   @override
   Widget build(BuildContext context) {
     Widget placeholder() => ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest,
       child: const Center(child: Icon(Icons.image_not_supported_outlined, size: 32)));
-    return AspectRatio(aspectRatio: 16 / 9, child: ClipRRect(borderRadius: BorderRadius.circular(12),
+    return AspectRatio(aspectRatio: aspectRatio, child: ClipRRect(borderRadius: BorderRadius.circular(12),
       child: CatalogImages.valid(imageKey) ? Image.network('${CatalogImages.origin}/v1/images/$imageKey',
         fit: BoxFit.contain, errorBuilder: (_, _, _) => placeholder()) : placeholder()));
   }
