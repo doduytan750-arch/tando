@@ -135,8 +135,9 @@ class _ShareDialogState extends State<_ShareDialog>{
     try{
       final result=await browserShare(text,image);
       if(!mounted)return;
-      if(result=='download')tandoToast(context,'Đã yêu cầu tải ảnh PNG.');
-      else if(result!='shared'&&result!='cancelled'){
+      if(result=='download'){
+        tandoToast(context,'Đã yêu cầu tải ảnh PNG.');
+      }else if(result!='shared'&&result!='cancelled'){
         tandoToast(context,image?'Không xuất được ảnh. Hãy sao chép text.':
           'Trình duyệt không chia sẻ được. Hãy chọn Sao chép.',error:true);
       }
