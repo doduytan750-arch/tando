@@ -93,10 +93,15 @@ class UtilityBridge(private val activity: Activity, private val channel: MethodC
                         result.error("export_unavailable", null, null)
                         return@setMethodCallHandler
                     }
+                    val styles = try { OrderExport.parseStyles(call.argument<Any>("styles"), text.length) }
+                    catch (_: Exception) {
+                        result.error("export_unavailable", null, null)
+                        return@setMethodCallHandler
+                    }
                     sharing = true
                     try {
                         executor.execute {
-                            val file = try { OrderExport.create(activity.cacheDir, text, format!!) }
+                            val file = try { OrderExport.create(activity.cacheDir, text, format!!, styles) }
                             catch (_: Exception) { null }
                             catch (_: OutOfMemoryError) { null }
                             main.post {

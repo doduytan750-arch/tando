@@ -45,6 +45,26 @@ class OrderExportContractTest {
         } finally { cache.deleteRecursively() }
     }
 
+    @Test fun receiptStylesAreBoundedAndDoNotInterpretCustomerText() {
+        val raw = listOf(
+            mapOf("start" to 0, "end" to 4, "role" to "title"),
+            mapOf("start" to 8, "end" to 15, "role" to "total")
+        )
+        assertEquals(listOf(OrderExport.ReceiptStyle(0, 4, "title"),
+            OrderExport.ReceiptStyle(8, 15, "total")), OrderExport.parseStyles(raw, 15))
+        assertTrue(OrderExport.parseStyles(null, 15).isEmpty())
+        for (bad in listOf(
+            listOf(mapOf("start" to -1, "end" to 4, "role" to "title")),
+            listOf(mapOf("start" to 0, "end" to 16, "role" to "title")),
+            listOf(mapOf("start" to 4, "end" to 4, "role" to "title")),
+            listOf(mapOf("start" to 0, "end" to 4, "role" to "unknown")),
+            raw + mapOf("start" to 12, "end" to 15, "role" to "total"),
+            listOf("not a range")
+        )) {
+            assertTrue(runCatching { OrderExport.parseStyles(bad, 15) }.isFailure)
+        }
+    }
+
     @Test fun formatIsBoundToApplicationIdentity() {
         assertTrue(OrderExport.allowedFormat("vn.tando.sales", "png"))
         assertTrue(OrderExport.allowedFormat("vn.tando.sales", "pdf"))
