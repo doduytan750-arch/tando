@@ -5,27 +5,43 @@ import org.junit.Test
 import java.nio.file.Files
 
 class OrderExportContractTest {
-    @Test fun cleanupRetainsRecentExportsAndLeavesOtherCachesAlone() {
+    @Test fun cleanupUsesElapsedAgeNotWallClockAndRetainsFilesAfterReboot() {
         val cache = Files.createTempDirectory("tando-export-test").toFile()
         try {
-            val now = 2000000000000L
             val ttl = 24L * 60 * 60 * 1000
+            val now = ttl * 3
             val root = java.io.File(cache, "tando_exports").apply { check(mkdir()) }
-            val expired = java.io.File(root, "expired").apply { check(mkdir()) }
-            val recent = java.io.File(root, "recent").apply { check(mkdir()) }
-            val other = java.io.File(cache, "other-cache").apply { check(mkdir()) }
-            for (folder in listOf(expired, recent, other)) {
+            fun export(name: String, stamp: Long?): java.io.File {
+                val folder = java.io.File(root, name).apply { check(mkdir()) }
                 java.io.File(folder, "fixture.png").writeText("synthetic")
+                if (stamp != null) java.io.File(folder, ".elapsed").writeText(stamp.toString())
+                return folder
             }
-            check(expired.setLastModified(now - ttl - 10000))
-            check(recent.setLastModified(now - ttl + 10000))
-            check(other.setLastModified(now - ttl - 10000))
+            val expired = export("expired", now - ttl)
+            val recent = export("recent", now - 1000)
+            val rebooted = export("rebooted", now + ttl)
+            val legacy = export("legacy", null)
+            val corrupt = export("corrupt", null)
+            java.io.File(corrupt, ".elapsed").writeText("invalid")
+            val other = java.io.File(cache, "other-cache").apply { check(mkdir()) }
+            // Arbitrarily old wall timestamps must not cause premature removal.
+            for (folder in listOf(recent, rebooted, legacy, corrupt, other)) {
+                check(folder.setLastModified(1000L))
+            }
             OrderExport.pruneExpired(cache, now)
             assertFalse(expired.exists())
-            assertTrue(java.io.File(recent, "fixture.png").isFile)
-            assertTrue(java.io.File(other, "fixture.png").isFile)
-            OrderExport.pruneExpired(cache, now + 20000)
-            assertFalse(recent.exists())
+            for (folder in listOf(recent, rebooted, legacy, corrupt, other)) {
+                assertTrue(folder.isDirectory)
+            }
+            // A process restart does not lose the persisted grace marker.
+            OrderExport.pruneExpired(cache, now + ttl - 1001)
+            assertTrue(recent.exists())
+            assertTrue(rebooted.exists())
+            OrderExport.pruneExpired(cache, now + ttl)
+            for (folder in listOf(recent, rebooted, legacy, corrupt)) {
+                assertFalse(folder.exists())
+            }
+            assertTrue(other.isDirectory)
         } finally { cache.deleteRecursively() }
     }
 

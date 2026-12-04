@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -43,14 +44,29 @@ object OrderExport {
             .build()
     }
 
-    // Keep a full 24-hour recipient-read window; a chooser return does not
-    // reliably distinguish cancellation from a recipient still reading.
-    // Called on app startup, periodically while active, and before export.
+    // Persist elapsed realtime (milliseconds since boot, including sleep),
+    // not the adjustable wall clock. If the current uptime is smaller, or
+    // a legacy/corrupt marker cannot establish age, start a new grace window.
+    // Even across an undetected reboot, now - saved >= TTL proves that the
+    // current boot alone has lasted at least TTL. Never infer receipt from
+    // chooser dismissal. App/OS eviction may still remove cache independently.
+    private fun recordAge(dir: File, elapsed: Long) {
+        try { File(dir, ".elapsed").writeText(elapsed.toString()) }
+        catch (_: Exception) { /* No marker means a new conservative window on prune. */ }
+    }
+
     @Synchronized
-    fun pruneExpired(cache: File, now: Long = System.currentTimeMillis()) {
+    fun pruneExpired(cache: File, now: Long = SystemClock.elapsedRealtime()) {
         val root = File(cache, "tando_exports")
-        val cutoff = now - TTL
-        root.listFiles()?.filter { it.isDirectory && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+        for (dir in root.listFiles()?.filter { it.isDirectory }.orEmpty()) {
+            val saved = try { File(dir, ".elapsed").readText().toLongOrNull() }
+                catch (_: Exception) { null }
+            if (saved == null || saved < 0L || saved > now) {
+                recordAge(dir, now)
+            } else if (now - saved >= TTL) {
+                dir.deleteRecursively()
+            }
+        }
     }
 
     @Synchronized
@@ -69,7 +85,7 @@ object OrderExport {
             if (format == "png") png(file, text) else pdf(file, text)
             require(file.length() in 1..MAX_FILE)
             // Retention starts after rendering, not before it.
-            require(dir.setLastModified(System.currentTimeMillis()))
+            recordAge(dir, SystemClock.elapsedRealtime())
             return file
         } catch (e: Throwable) {
             dir.deleteRecursively()
