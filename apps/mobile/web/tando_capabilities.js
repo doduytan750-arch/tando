@@ -13,7 +13,13 @@
       .finally(()=>clearTimeout(timer));
   };
   const clearBadge = async () => {try{await navigator.clearAppBadge?.();}catch{}};
-  let prepared = null, enabling = false;
+  let prepared = null, enabling = false, listener = null;
+  globalThis.tandoWebPushListen=callback=>{listener=callback;};
+  globalThis.tandoWebPushUnlisten=callback=>{if(listener===callback)listener=null;};
+  navigator.serviceWorker?.addEventListener("message",event=>{
+    if(event.source?.scriptURL===new URL("/tando-sw.js",location.origin).href &&
+      event.data==="tando-notification-changed")listener?.();
+  });
   const webPush = () => isSecureContext && !!navigator.serviceWorker && !!navigator.locks &&
     typeof PushManager !== "undefined" && typeof Notification !== "undefined";
 
@@ -123,6 +129,10 @@
       if(read(bindingKey)!==bound)return;
       if(sub&&!await bounded(sub.unsubscribe()))return;
       if(read(bindingKey)===bound)localStorage.removeItem(bindingKey);
+      if(reg?.getNotifications){
+        for(const notice of await bounded(reg.getNotifications({tag:"tando-update"})))notice.close();
+      }
+      if(current||mode!=="logout")await clearBadge();
     }catch{} // Endpoint removal is best effort; push contains no account data.
   };
   globalThis.tandoWebPushSession = async handle => {
