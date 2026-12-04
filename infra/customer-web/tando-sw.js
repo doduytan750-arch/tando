@@ -99,3 +99,25 @@ self.addEventListener("fetch", event => {
     }
   })());
 });
+
+// Every push is visible and deliberately generic. No account/order payload is
+// consumed, no cached API result, and no silent background network access.
+self.addEventListener("push", event => {
+  event.waitUntil(self.registration.showNotification("Tân Đô Order",{
+    body:"Mở Tân Đô để kiểm tra thông báo.",
+    tag:"tando-update",
+    icon:"/_tando/"+VERSION+"/icons/icon-192.png"
+  }));
+});
+self.addEventListener("notificationclick",event=>{
+  event.notification.close();
+  event.waitUntil((async()=>{
+    const clients=await self.clients.matchAll({type:"window",includeUncontrolled:true});
+    const existing=clients.find(client=>{
+      const url=new URL(client.url);
+      return url.origin===self.location.origin&&url.pathname==="/";
+    });
+    if(existing)await existing.focus();
+    else await self.clients.openWindow(new URL("/",self.location.origin).href);
+  })());
+});
