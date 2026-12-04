@@ -12,6 +12,7 @@ const attemptsLimit=8;
 export type PushMessage={token:string;notificationId:string;recipientId:string;channel:string};
 export type PushResult="accepted"|"unregistered"|"retry";
 export type PushSender=(message:PushMessage)=>Promise<PushResult>;
+export type PushLane="all"|"native"|"web";
 
 // The service credential stays in Prisma's encrypted input, never in CI or APK.
 // Fixed Google hosts/project/scope; only a short-lived OAuth token is cached.
@@ -68,7 +69,7 @@ export function createFcmSender(raw:string|undefined,request:typeof fetch=fetch)
 
 // The inbox is durable before any push; delivery rows are a separate persistent
 // outbox. Newly registered devices do not receive historical notification spam.
-export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=true){
+export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=true,lane:PushLane="all"){
   const cutoff=new Date(now.getTime()-7*day).toISOString();
   const browserCutoff=new Date(now.getTime()-webPushLeaseMs).toISOString();
   // Select eligible pairs using normalized timestamps, but write dates via Prisma.
@@ -78,8 +79,8 @@ export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=
     JOIN "users" u ON u."id"=n."userId" AND u."active"=1
     JOIN "device_tokens" d ON d."userId"=n."userId" AND d."channel"=u."role"
     WHERE n."kind" IN ('ORDER_NEW','ORDER_EDIT','ORDER_STATUS') AND n."readAt" IS NULL
-      AND ((d."active"=1 AND d."token" NOT LIKE 'webpush/%') OR
-        (${webPushEnabled?1:0}=1 AND d."active"=0 AND d."channel"='CUSTOMER'
+      AND ((${lane!=="web"?1:0}=1 AND d."active"=1 AND d."token" NOT LIKE 'webpush/%') OR
+        (${webPushEnabled&&lane!=="native"?1:0}=1 AND d."active"=0 AND d."channel"='CUSTOMER'
           AND d."id" LIKE 'webpush/%' AND d."token" LIKE 'webpush/endpoint/%' AND
           (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)>=julianday(${browserCutoff})))
       AND (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)>=julianday(${cutoff})
@@ -109,13 +110,17 @@ export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=
 function uniqueConflict(error:unknown) {
   return !!(error && typeof error==="object" && "code" in error && error.code==="P2002");
 }
-export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date(),webPushEnabled=true){
-  const candidates=await enqueuePush(db,now,webPushEnabled);
+export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date(),webPushEnabled=true,lane:PushLane="all"){
+  const candidates=await enqueuePush(db,now,webPushEnabled,lane);
   const stats={candidates,examined:0,claimed:0,accepted:0,retry:0,discarded:0};
-  // Pause browser rows before claiming a lease/consuming an attempt when
-  // configuration is disabled. Native FCM deliveries remain independent.
+  // Each lane owns a separate enqueue and due-row budget. A disabled web
+  // lane must not claim a lease, even when explicitly invoked.
+  if(lane==="web"&&!webPushEnabled)return stats;
+  const deviceFilter:Prisma.DeviceTokenWhereInput|undefined=lane==="web"
+    ?{token:{startsWith:webTokenPrefix}}
+    :lane==="native"||!webPushEnabled?{NOT:{token:{startsWith:webTokenPrefix}}}:undefined;
   const due:Prisma.PushDeliveryWhereInput={state:"PENDING",nextAttemptAt:{lte:now},OR:[{leaseUntil:null},{leaseUntil:{lt:now}}],
-    ...(!webPushEnabled?{device:{is:{NOT:{token:{startsWith:webTokenPrefix}}}}}:{})};
+    ...(deviceFilter?{device:{is:deviceFilter}}:{})};
   const rows=await db.pushDelivery.findMany({where:due,orderBy:[{nextAttemptAt:"asc"},{notificationId:"asc"},{deviceId:"asc"}],take:20,
     select:{notificationId:true,deviceId:true}});
   stats.examined=rows.length;
@@ -138,7 +143,7 @@ export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new
       ?webPushEnabled&&!d.active&&d.channel==="CUSTOMER"&&d.id.startsWith(webTokenPrefix)&&
         !!decodeWebToken(d.token)&&now.getTime()-d.updatedAt.getTime()<=webPushLeaseMs
       :d.active;
-    if(current.attempts<=attemptsLimit && n.readAt===null && n.user.active && eligible &&
+    if((lane==="all"||browser===(lane==="web")) && current.attempts<=attemptsLimit && n.readAt===null && n.user.active && eligible &&
         d.userId===n.userId && d.channel===n.user.role && d.updatedAt<=n.createdAt &&
         now.getTime()-n.createdAt.getTime()<=7*day){
       try{result=await sender({token:d.token,notificationId:n.id,recipientId:n.userId,channel:d.channel});}
@@ -216,17 +221,17 @@ export function startPushLoop(run:()=>Promise<boolean>,schedule:Schedule=schedul
     stop(){stopped=true;cancel?.();cancel=undefined;}
   };
 }
-export function startPushWorker(db:PrismaClient,sender:PushSender,webPushEnabled=true){
+export function startPushWorker(db:PrismaClient,sender:PushSender,webPushEnabled=true,lane:PushLane="all"){
   // Aggregates only, no account/order/token/body or raw SQL/error details.
   let since=Date.now(),polls=0,errors=0,candidates=0,claimed=0,accepted=0,retry=0,discarded=0;
   function logIfDue(){
     if(Date.now()-since<15*60*1000)return;
-    console.info("Push worker metrics",JSON.stringify({polls,errors,candidates,claimed,accepted,retry,discarded}));
+    console.info("Push worker metrics",JSON.stringify({lane,polls,errors,candidates,claimed,accepted,retry,discarded}));
     since=Date.now();polls=errors=candidates=claimed=accepted=retry=discarded=0;
   }
   return startPushLoop(async()=>{
     polls++;
-    const stats=await deliverPushBatch(db,sender,new Date(),webPushEnabled);
+    const stats=await deliverPushBatch(db,sender,new Date(),webPushEnabled,lane);
     candidates+=stats.candidates;claimed+=stats.claimed;accepted+=stats.accepted;
     retry+=stats.retry;discarded+=stats.discarded;
     logIfDue();

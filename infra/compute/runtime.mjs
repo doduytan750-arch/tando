@@ -25,6 +25,8 @@ try {
       NEON_AUTH_BASE_URL: input.neonAuthUrl,
       TANDO_AUTH_ORIGIN: input.authOrigin,
       TANDO_FCM_SERVICE_ACCOUNT: input.fcmServiceAccount.expose(),
+      TANDO_WEB_PUSH_VAPID_JWK: input.webPushVapid.expose(),
+      TANDO_WEB_PUSH_EDGE_KEY: input.webPushEdge.expose(),
     }),
   );
 } catch {
