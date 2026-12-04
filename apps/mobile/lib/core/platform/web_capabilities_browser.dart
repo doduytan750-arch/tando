@@ -50,3 +50,9 @@ void Function() browserListenPush(void Function() changed) {
   try{_listen(callback);}catch(_){}
   return () {try{_unlisten(callback);}catch(_){}};
 }
+
+@JS('tandoWebPushRenew')
+external JSPromise<JSString> _renewPush(String handle);
+Future<void> browserRenewPush(String handle) async {
+  try{await _renewPush(handle).toDart;}catch(_){}
+}
