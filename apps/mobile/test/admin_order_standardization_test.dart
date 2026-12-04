@@ -26,11 +26,18 @@ void main(){
     expect(orderMapUri(fallback)?.queryParameters['query'],'Đường thử, Bạc Liêu');
     expect(orderMapUri({'address':'Nhận trực tiếp'}),isNull);
     expect(orderMapUri({'latitude':double.nan,'longitude':105,'address':' '}),isNull);
-    final text=orderShareText(order);
+    final text=orderShareText(order,includeCustomerIdentity:true);
     expect(text,contains('Cửa hàng: Quán cũ'));
     expect(text,contains('Chủ cửa hàng: Chủ cũ'));
     expect(text,contains(orderMapUri(order).toString()));
     expect(text,isNot(contains('Quán mới')));
+    final customerText=orderShareText(order);
+    for(final value in ['Quán cũ','Chủ cũ','Quán mới','Chủ mới']){
+      expect(customerText,isNot(contains(value)));
+      expect(orderShareText(order,includeGps:false),isNot(contains(value)));
+    }
+    expect(customerText,contains('Người nhận: Người nhận'));
+    expect(customerText,contains(orderMapUri(order).toString()));
     final addressOnly=orderShareText(order,includeGps:false);
     expect(addressOnly,contains('Google Maps (tìm theo địa chỉ):'));
     expect(addressOnly,contains(orderMapUri(order,includeGps:false).toString()));
@@ -50,11 +57,15 @@ void main(){
       String preview()=>tester.widget<SelectableText>(find.byType(SelectableText)).data!;
       expect(tester.widget<CheckboxListTile>(gps).value,isTrue);
       expect(preview(),contains(orderMapUri(order).toString()));
+      expect(preview(),admin?contains('Cửa hàng: Quán cũ'):isNot(contains('Quán cũ')));
+      expect(preview(),admin?contains('Chủ cửa hàng: Chủ cũ'):isNot(contains('Chủ cũ')));
       await tester.tap(gps);await tester.pumpAndSettle();
       expect(tester.widget<CheckboxListTile>(gps).value,isFalse);
       expect(preview(),contains(orderMapUri(order,includeGps:false).toString()));
       expect(preview(),isNot(contains('9.29')));
       expect(preview(),isNot(contains('105.72')));
+      expect(preview(),admin?contains('Cửa hàng: Quán cũ'):isNot(contains('Quán cũ')));
+      expect(preview(),admin?contains('Chủ cửa hàng: Chủ cũ'):isNot(contains('Chủ cũ')));
       await tester.tap(gps);await tester.pumpAndSettle();
       expect(preview(),contains(orderMapUri(order).toString()));
       await tester.tap(find.text('Đóng'));await tester.pumpAndSettle();

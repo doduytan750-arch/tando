@@ -221,9 +221,11 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
           status=b.status as OrderStatus;
         }
       }
-      // Search both the live profile and the historical order identity. Bind
-      // user input as values (never interpolate SQL). Page IDs in SQL first.
-      const matches=query?await db.$queryRaw<{id:string}[]>`
+      // Read matching IDs and hydrate the rows inside the same transaction for
+      // text search; a status transition between reads cannot shorten a page
+      // and leave its continuation based on stale IDs.
+      const loadPage=async(tx:Tx)=>{
+        const matches=query?await tx.$queryRaw<{id:string}[]>`
         SELECT o."id" FROM "orders" o
         JOIN "customers" c ON c."id"=o."customerId"
         LEFT JOIN "order_checkouts" s ON s."orderId"=o."id"
@@ -237,16 +239,18 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
           instr(lower(coalesce(CASE WHEN json_valid(s."snapshotJson") THEN json_extract(s."snapshotJson",'$.customerIdentity.storeName') ELSE NULL END,'')),lower(${query}))>0
         )
         ORDER BY o."createdAt" DESC,o."id" DESC LIMIT 21 OFFSET ${offset}
-      `:null;
-      const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(matches?{id:{in:matches.map(o=>o.id)}}:{})};
-      const [orders,newCount]=await Promise.all([db.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:matches?0:offset,take:21,
-        select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,
-          checkout:{select:{snapshotJson:true}},customer:{select:{name:true,storeName:true}}}}),
-        db.order.count({where:{status:"NEW"}})]);
-      const page=orders.slice(0,20),phones=await zaloNumbers(db,page.map(o=>o.customerId));
+        `:null;
+        const where:Prisma.OrderWhereInput={...(status?{status}:{}),...(matches?{id:{in:matches.map(o=>o.id)}}:{})};
+        return tx.order.findMany({where,orderBy:[{createdAt:"desc"},{id:"desc"}],skip:matches?0:offset,take:21,
+          select:{id:true,code:true,status:true,totalVnd:true,createdAt:true,recipient:true,phone:true,customerId:true,
+            checkout:{select:{snapshotJson:true}},customer:{select:{name:true,storeName:true}}}});
+      };
+      const orders=query?await db.$transaction(loadPage):await loadPage(db);
+      const page=orders.slice(0,20);
+      const [newCount,phones]=await Promise.all([db.order.count({where:{status:"NEW"}}),zaloNumbers(db,page.map(o=>o.customerId))]);
       send(res,200,{newCount,orders:page.map(({customerId,checkout,...o})=>({...o,totalVnd:Number(o.totalVnd),
         customerIdentity:listIdentity(checkout),customer:{...o.customer,zalo:phones.get(customerId)??null}})),
-        nextOffset:(matches?.length??orders.length)>20?offset+20:null});
+        nextOffset:orders.length>20?offset+20:null});
     }else if(detail){
       const orderId=detail[1]!,action=detail[2];
       if(action==="edit"||action==="status"){

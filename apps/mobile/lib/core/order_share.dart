@@ -9,9 +9,11 @@ import 'platform/native_channel.dart';
 
 /// Export only business-facing snapshot fields. No audit, activation email,
 /// internal IDs, access tokens, or customer history.
-String orderShareText(Map<String,dynamic> order,{bool includeGps=true}){
+String orderShareText(Map<String,dynamic> order,{bool includeGps=true,bool includeCustomerIdentity=false}){
   final items=rows(order['items']);
-  final store=orderStoreName(order),owner=orderOwnerName(order);
+  // Identity is needed for Admin operations, not Customer delivery exports.
+  final store=includeCustomerIdentity?orderStoreName(order):'';
+  final owner=includeCustomerIdentity?orderOwnerName(order):'';
   final maps=orderMapUri(order,includeGps:includeGps);
   final buf=StringBuffer()
     ..writeln('TÂN ĐÔ — ĐƠN HÀNG')
@@ -62,7 +64,7 @@ class _ShareDialogState extends State<_ShareDialog>{
   // Keep the requested GPS-first directions, but make the exported location
   // an explicit, visible choice before any copy or file action.
   bool includeGps=true;
-  String get text=>orderShareText(widget.order,includeGps:includeGps);
+  String get text=>orderShareText(widget.order,includeGps:includeGps,includeCustomerIdentity:widget.admin);
   Future<void> copy()async{
     try{
       await Clipboard.setData(ClipboardData(text:text));

@@ -120,6 +120,41 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal(allCancelled.data.orders.find((entry:{id:string})=>entry.id===legacy.id)?.customerIdentity,null);
     const healthySearch=await call("admin/orders/search","admin",{query:"LOT07A Original Shop",offset:0,status:null});
     assert.equal(healthySearch.status,200);assert.equal(healthySearch.data.orders[0]?.id,o.id);
+    // Page a historical-only shop match with interleaved statuses and a
+    // deterministic sort. Fixtures are local and removed before other tests.
+    const fixtures=Array.from({length:24},(_,i)=>({
+      id:"lot12a-page-"+i,customerId:id,code:"LOT12A-PAGE-"+i,idempotencyKey:"lot12a-page-"+i,
+      status:i%11===0&&i<22?"CANCELLED" as const:"NEW" as const,
+      totalVnd:0n,recipient:"Page fixture",phone:"",addressSnapshot:"Nhận trực tiếp",
+      createdAt:new Date(Date.UTC(2026,11,1,0,0,i))
+    }));
+    const fixtureIds=fixtures.map(f=>f.id);
+    try{
+      await db.$transaction(async tx=>{
+        await tx.order.createMany({data:fixtures});
+        await tx.orderCheckout.createMany({data:fixtures.map(f=>({orderId:f.id,requestHash:"page-"+f.id,
+          snapshotJson:JSON.stringify({customerIdentity:{name:"Page owner",storeName:"LOT12A historical page shop"}})}))});
+      });
+      const filtered=fixtures.filter(f=>f.status==="NEW").reverse().map(f=>f.id);
+      const query="LOT12A historical page shop";
+      const first=await call("admin/orders/search","admin",{query,offset:0,status:"NEW"});
+      assert.equal(first.status,200);
+      assert.deepEqual(first.data.orders.map((entry:{id:string})=>entry.id),filtered.slice(0,20));
+      assert.equal(first.data.nextOffset,20);
+      const last=await call("admin/orders/search","admin",{query,offset:first.data.nextOffset,status:"NEW"});
+      assert.equal(last.status,200);
+      assert.deepEqual(last.data.orders.map((entry:{id:string})=>entry.id),filtered.slice(20));
+      assert.equal(last.data.nextOffset,null);
+      const cancelled=await call("admin/orders/search","admin",{query,offset:0,status:"CANCELLED"});
+      assert.equal(cancelled.status,200);
+      assert.deepEqual(cancelled.data.orders.map((entry:{id:string})=>entry.id),fixtures.filter(f=>f.status==="CANCELLED").reverse().map(f=>f.id));
+      assert.equal(cancelled.data.nextOffset,null);
+    }finally{
+      await db.$transaction(async tx=>{
+        await tx.orderCheckout.deleteMany({where:{orderId:{in:fixtureIds}}});
+        await tx.order.deleteMany({where:{id:{in:fixtureIds}}});
+      });
+    }
     const second=await call("admin/customers/create","admin",{...create,operationId:randomUUID()});
     assert.equal(second.status,200);
     assert.equal((await call("admin/customers/"+second.data.customer.id+"/activation","admin",{operationId:randomUUID(),email:"invited@lot07a.example.invalid"})).status,409);
