@@ -40,3 +40,13 @@ Future<String> browserEnablePush(String handle) async {
 Future<void> browserBadge(String handle,int count) async {
   try{await _badge(handle,count).toDart;}catch(_){}
 }
+
+@JS('tandoWebPushListen')
+external void _listen(JSFunction callback);
+@JS('tandoWebPushUnlisten')
+external void _unlisten(JSFunction callback);
+void Function() browserListenPush(void Function() changed) {
+  final callback=changed.toJS;
+  try{_listen(callback);}catch(_){}
+  return () {try{_unlisten(callback);}catch(_){}};
+}
