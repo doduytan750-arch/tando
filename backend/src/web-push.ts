@@ -6,7 +6,12 @@ import {ApiError,NeonAuth,checkOrigin,sessionToken} from "./neon-auth";
 import {field,json,keys} from "./request-fields";
 import type {PushSender} from "./push-worker";
 
-export const webTokenPrefix="webpush.";
+// Slash namespaces are deliberately outside the legacy native token/UUID
+// validators. Browser rows are always inactive to the legacy FCM worker.
+export const webTokenPrefix="webpush/";
+export const webEndpointPrefix=webTokenPrefix+"endpoint/";
+export const webDeviceId=(generation:string)=>webTokenPrefix+generation;
+export const revokedWebToken=(generation:string)=>webTokenPrefix+"revoked/"+generation;
 export const webPushLeaseMs=7*24*60*60*1000;
 const renewMs=12*60*60*1000;
 export function validPushEdgeKey(value:unknown):value is string {
@@ -34,11 +39,11 @@ export function pushEndpoint(value:string):URL|null {
 }
 export function webToken(endpoint:string):string {
   if(!pushEndpoint(endpoint))throw new ApiError(400,"invalid_field");
-  return webTokenPrefix+Buffer.from(endpoint).toString("base64url");
+  return webEndpointPrefix+Buffer.from(endpoint).toString("base64url");
 }
 export function decodeWebToken(token:string):URL|null {
-  if(!token.startsWith(webTokenPrefix)||token.length>4096)return null;
-  const encoded=token.slice(webTokenPrefix.length);
+  if(!token.startsWith(webEndpointPrefix)||token.length>4096)return null;
+  const encoded=token.slice(webEndpointPrefix.length);
   if(!/^[A-Za-z0-9_-]+$/.test(encoded))return null;
   const value=Buffer.from(encoded,"base64url").toString("utf8");
   if(Buffer.from(value).toString("base64url")!==encoded)return null;
@@ -57,7 +62,7 @@ export function createWebPushSender(raw:string|undefined,request:typeof fetch=fe
     if(!pub.x||!pub.y||pub.crv!=="P-256")throw Error();
     publicKey=Buffer.concat([Buffer.from([4]),Buffer.from(pub.x,"base64url"),Buffer.from(pub.y,"base64url")]).toString("base64url");
     if(publicKey.length!==87)throw Error();
-  }catch{throw Error("Invalid Web Push VAPID configuration");}
+  }catch{return null;} // Optional browser configuration must not take down API/FCM.
   const auth=new Map<string,{value:string;expires:number}>();
   const sender:PushSender=async message=>{
     const u=decodeWebToken(message.token);
@@ -83,6 +88,48 @@ export function createWebPushSender(raw:string|undefined,request:typeof fetch=fe
   return {publicKey,sender};
 }
 
+function deviceConflict(error:unknown){
+  return !!(error&&typeof error==="object"&&"code" in error&&error.code==="P2002");
+}
+// Revocation installs a durable, generation-specific tombstone even if an
+// earlier registration is still in flight and has not inserted its row.
+export async function revokeWebPushDevice(db:PrismaClient,userId:string,gen:string){
+  const id=webDeviceId(gen),token=revokedWebToken(gen);
+  const where={id,userId,channel:"CUSTOMER" as const,active:false,token:{startsWith:webTokenPrefix}};
+  const data={token,active:false};
+  if((await db.deviceToken.updateMany({where,data})).count===1)return;
+  try{
+    await db.deviceToken.create({data:{id,userId,channel:"CUSTOMER",...data}});
+  }catch(error){
+    if(!deviceConflict(error))throw error;
+    // A registration may have won the insert race. Revoke that row too;
+    // never overwrite a row belonging to a different account.
+    if((await db.deviceToken.updateMany({where,data})).count!==1)
+      throw new ApiError(409,"device_conflict");
+  }
+}
+export async function registerWebPushDevice(db:PrismaClient,userId:string,gen:string,endpoint:string){
+  const id=webDeviceId(gen),token=webToken(endpoint);
+  const matches=await db.deviceToken.findMany({where:{OR:[{id},{token}]}});
+  const old=matches.find(d=>d.id===id),other=matches.find(d=>d.token===token);
+  if(other&&other.id!==id||old&&(old.userId!==userId||old.channel!=="CUSTOMER"||
+      old.active||!old.token.startsWith(webTokenPrefix)))
+    throw new ApiError(409,"device_conflict");
+  if(old?.token===revokedWebToken(gen))throw new ApiError(409,"session_changed");
+  if(old?.token===token&&old.updatedAt.getTime()>=Date.now()-renewMs)return;
+  const data={userId,channel:"CUSTOMER" as const,token,active:false};
+  if(old){
+    // Compare the observed token at the actual write. A concurrent revoke
+    // changes it to a tombstone, so even a stale authenticated request loses.
+    const changed=await db.deviceToken.updateMany({where:{id,userId,channel:"CUSTOMER",
+      active:false,token:old.token,updatedAt:old.updatedAt},data});
+    if(changed.count!==1)throw new ApiError(409,"session_changed");
+  }else{
+    try{await db.deviceToken.create({data:{id,...data}});}
+    catch(error){if(deviceConflict(error))throw new ApiError(409,"device_conflict");throw error;}
+  }
+}
+
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
 export function webPushRoutes(db:PrismaClient,neon:NeonAuth,config:WebPushConfig|null,edgeKey?:string){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
@@ -103,24 +150,13 @@ export function webPushRoutes(db:PrismaClient,neon:NeonAuth,config:WebPushConfig
     const body=await json(req);
     if(action==="revoke"){
       keys(body,[]);
-      await db.deviceToken.updateMany({where:{id:gen,userId:user.id,channel:"CUSTOMER",token:{startsWith:webTokenPrefix}},data:{active:false}});
+      await revokeWebPushDevice(db,user.id,gen);
       send(res,200,{ok:true});return true;
     }
     keys(body,["endpoint"]);
     if(!config)throw new ApiError(503,"not_configured");
     const endpoint=field(body,"endpoint",2048,16,false);
-    const encoded=webToken(endpoint);
-    await db.$transaction(async tx=>{
-      const matches=await tx.deviceToken.findMany({where:{OR:[{id:gen},{token:encoded}]}});
-      const old=matches.find(d=>d.id===gen),other=matches.find(d=>d.token===encoded);
-      if(other&&other.id!==gen||old&&(old.userId!==user.id||old.channel!=="CUSTOMER"||!old.token.startsWith(webTokenPrefix)))
-        throw new ApiError(400,"device_conflict");
-      // A lost cookie + failed unsubscribe/revoke must not keep sending
-      // indefinitely. Renew only through a current authenticated browser.
-      if(old?.active&&old.token===encoded&&old.updatedAt.getTime()>=Date.now()-renewMs)return;
-      const data={userId:user.id,channel:"CUSTOMER" as const,token:encoded,active:true};
-      await tx.deviceToken.upsert({where:{id:gen},create:{id:gen,...data},update:data});
-    });
+    await registerWebPushDevice(db,user.id,gen,endpoint);
     send(res,200,{ok:true});return true;
   };
 }
