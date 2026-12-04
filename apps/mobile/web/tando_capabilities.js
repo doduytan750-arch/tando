@@ -88,7 +88,12 @@
 
   // This hook is called only under the existing cookie/session Web Lock.
   // A stale logout must not unsubscribe a replacement login.
-  globalThis.tandoWebPushRegisterAllowed=handle=>active(handle)&&read(bindingKey)===generation(handle);
+  // Called under the cookie lock immediately before a generation-bound request.
+  globalThis.tandoWebPushRegisterAllowed=handle=>{
+    const gen=generation(handle),bound=read(bindingKey);
+    if(!gen||!active(handle)||(bound&&bound!==gen))return false;
+    try{localStorage.setItem(bindingKey,gen);return read(bindingKey)===gen;}catch{return false;}
+  };
   globalThis.tandoWebPushCleanup = async (mode,handle) => {
     const gen=generation(handle), bound=read(bindingKey), fence=read(fenceKey);
     const current=!!gen&&(fence==="active:"+gen||fence==="blocked:"+gen);
@@ -109,12 +114,13 @@
         await response.body?.cancel();
       }catch{}
     }
-    if(mode==="logout"&&bound!==gen)return;
+    if(mode==="logout"&&bound!==gen&&!current)return;
     if(mode==="replace"&&bound===gen)return;
     if(!navigator.serviceWorker)return;
     try{
       const reg=await bounded(navigator.serviceWorker.getRegistration("/"));
       const sub=reg&&await bounded(reg.pushManager?.getSubscription());
+      if(read(bindingKey)!==bound)return;
       if(sub&&!await bounded(sub.unsubscribe()))return;
       if(read(bindingKey)===bound)localStorage.removeItem(bindingKey);
     }catch{} // Endpoint removal is best effort; push contains no account data.
@@ -157,12 +163,10 @@
     enabling=true;
     try{
       const gen=generation(handle);
-      // subscribe() itself prompts in the direct tap handler; no network,
-      // worker-ready or permission await before it. Remember only generation.
-      localStorage.setItem(bindingKey,gen);
-      if(read(bindingKey)!==gen)return "failed";
+      // Subscribe immediately in the tap handler. Only the cookie-locked,
+      // current generation may subsequently bind the endpoint to the server.
       const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-      if(!active(handle)||read(bindingKey)!==gen)return "session_changed";
+      if(!active(handle)||(read(bindingKey)&&read(bindingKey)!==gen))return "session_changed";
       const result=JSON.parse(await globalThis.tandoBrowserRequest(
         "/api/v1/me/web-push/register","POST",JSON.stringify({endpoint:sub.endpoint}),handle));
       return result.status===200&&result.body?.ok===true?"enabled":"failed";
@@ -173,7 +177,7 @@
   globalThis.tandoWebBadge = async (handle,count) => {
     if(!navigator.locks||!Number.isSafeInteger(count)||count<0)return "unsupported";
     try{
-      return await navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
+      return await navigator.locks.request("tando-cookie-session-v1",{signal:AbortSignal.timeout(5000)},async lock=>{
         if(!lock||!active(handle))return "not_ready";
         if(count===0)await clearBadge();
         else if(navigator.setAppBadge)await navigator.setAppBadge(Math.min(count,999));
