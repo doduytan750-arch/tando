@@ -122,16 +122,46 @@ test("Web Push generation comes from matched cookie; stale tabs cannot bind or r
   const upstream=async(url,init)=>{
     calls++;
     assert.equal(init.headers.get("x-tando-login-id"),gen);
+    assert.equal(init.headers.get("x-tando-push-edge"),"a".repeat(64));
     assert.equal(init.headers.get("x-tando-account"),"customer1");
     assert.equal(init.headers.get("cookie"),cookie+"=fixture.signed");
     assert.ok(url.startsWith(env.TANDO_API_ORIGIN+"/api/v1/me/web-push/"));
     return Response.json({ok:true});
   };
+  const pushEnv={...env,TANDO_WEB_PUSH_EDGE_KEY:"a".repeat(64)};
   assert.equal((await handleRequest(request("/api/v1/me/web-push/register",
-    {method:"POST",body:{endpoint},headers}),env,upstream)).status,200);
+    {method:"POST",body:{endpoint},headers}),env,upstream)).status,503);
+  assert.equal((await handleRequest(request("/api/v1/me/web-push/register",
+    {method:"POST",body:{endpoint},headers:{...headers,"X-Tando-Push-Edge":"b".repeat(64)}}),pushEnv,upstream)).status,200);
   for(const action of ["register","revoke"]){
     assert.equal((await handleRequest(request("/api/v1/me/web-push/"+action,
-      {method:"POST",headers:{...headers,"X-Tando-Login-Id":other}}),env,upstream)).status,401);
+      {method:"POST",headers:{...headers,"X-Tando-Login-Id":other}}),pushEnv,upstream)).status,401);
   }
   assert.equal(calls,1);
+});
+
+test("matched logout revokes push even without local binding; failed revoke never blocks logout",async()=>{
+  const gen="12345678-1234-4234-8234-123456789abc";
+  const headers={"Cookie":cookie+"=customer1:"+gen+":fixture.signed",
+    "X-Tando-Account":"customer1","X-Tando-Login-Id":gen};
+  const pushEnv={...env,TANDO_WEB_PUSH_EDGE_KEY:"a".repeat(64)};
+  for(const failRevoke of [false,true]){
+    const seen=[];
+    const r=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers}),pushEnv,async(url,init)=>{
+      seen.push(url);
+      if(url.endsWith("/web-push/revoke")){
+        assert.equal(init.headers.get("x-tando-login-id"),gen);
+        assert.equal(init.headers.get("x-tando-push-edge"),pushEnv.TANDO_WEB_PUSH_EDGE_KEY);
+        if(failRevoke)throw Error("offline");
+        return Response.json({ok:true},{headers:{"Set-Cookie":cookie+"=renewed.signed; Path=/; Secure; HttpOnly; SameSite=Strict"}});
+      }
+      assert.ok(url.endsWith("/auth/logout"));
+      assert.equal(init.headers.get("x-tando-push-edge"),null);
+      assert.equal(init.headers.get("cookie"),cookie+"="+(failRevoke?"fixture.signed":"renewed.signed"));
+      return Response.json({ok:true});
+    });
+    assert.equal(r.status,200);
+    assert.equal(seen.length,2);
+    assert.match(r.headers.get("set-cookie"),/Max-Age=0/);
+  }
 });
