@@ -48,7 +48,9 @@ test("prepare never prompts; explicit tap subscribes immediately; logout clears 
   assert.ok(calls.includes("badge:7"));
   storage.set(fence,"blocked:"+gen);
   await ctx.tandoWebPushCleanup("logout",handle);
-  assert.ok(calls.includes("/api/v1/me/web-push/revoke"));
+  // The matched-cookie Pages handler now revokes server-side, independently
+  // of local storage. Browser cleanup only removes the local subscription.
+  assert.ok(!calls.includes("/api/v1/me/web-push/revoke"));
   assert.ok(calls.includes("unsubscribe"));
   assert.ok(!storage.has(binding));
   assert.equal(await ctx.tandoWebBadge(handle,99),"not_ready");
@@ -75,4 +77,37 @@ test("browser location and unsupported sharing fallback are explicit",async()=>{
   assert.equal(await ctx.tandoWebShare("receipt",false),"unsupported");
   ctx.navigator.share=async()=>{throw Object.assign(Error("cancel"),{name:"AbortError"});};
   assert.equal(await ctx.tandoWebShare("receipt",false),"cancelled");
+});
+
+test("stale local binding is cleared under the cookie lock before enabling",async()=>{
+  const {ctx,storage}=fixture();
+  storage.set(binding,replacement);
+  assert.equal(await ctx.tandoWebPushPrepare(handle,key),"ready");
+  assert.equal(storage.has(binding),false);
+  assert.equal(await ctx.tandoWebPushEnable(handle),"enabled");
+});
+test("permission wait has an outer deadline and late GPS callbacks are ignored",async()=>{
+  const {ctx}=fixture();
+  let late,deadline;
+  ctx.navigator.geolocation.getCurrentPosition=ok=>{late=ok;};
+  ctx.setTimeout=fn=>{deadline=fn;return 1;};
+  ctx.clearTimeout=()=>{};
+  const request=ctx.tandoWebLocation();
+  deadline();
+  assert.equal(await request,"null");
+  late({coords:{latitude:17,longitude:106}});
+  assert.equal(await request,"null");
+});
+test("existing subscription renews only with granted permission and current generation",async()=>{
+  const {ctx,storage,calls}=fixture();
+  await ctx.tandoWebPushPrepare(handle,key);
+  await ctx.tandoWebPushEnable(handle);
+  ctx.Notification.permission="granted";
+  // Simulate the next foreground renewal after twelve hours.
+  ctx.Date={now:()=>Date.now()+13*60*60*1000};
+  assert.equal(await ctx.tandoWebPushRenew(handle),"ok");
+  assert.equal(calls.filter(x=>x==="register").length,2);
+  assert.equal(calls.filter(x=>x==="subscribe").length,1);
+  storage.set(fence,"blocked:"+gen);
+  assert.equal(await ctx.tandoWebPushRenew(handle),"not_ready");
 });
