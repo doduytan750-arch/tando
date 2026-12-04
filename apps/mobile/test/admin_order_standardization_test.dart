@@ -77,9 +77,11 @@ void main(){
       expect(tester.widget<CheckboxListTile>(gps).value,isFalse);
       expect(tester.widget<Text>(map).data,'Google Maps • Theo địa chỉ');
       final expected=orderShareText(fixture,includeGps:false,includeCustomerIdentity:admin);
+      await tester.ensureVisible(find.text('Sao chép'));await tester.pumpAndSettle();
       await tester.tap(find.text('Sao chép'));await tester.pumpAndSettle();
       expect(clipboard.where((x)=>x.method=='Clipboard.setData').last.arguments['text'],expected);
       for(final label in ['Ảnh PNG',if(admin)'File PDF']){
+        await tester.ensureVisible(find.text(label));await tester.pumpAndSettle();
         await tester.tap(find.text(label));await tester.pumpAndSettle();
         final arguments=calls.where((c)=>c.method=='shareOrder').last.arguments as Map;
         expect(arguments['text'],expected);
@@ -92,8 +94,10 @@ void main(){
         expect(expected,isNot(contains('105.72')));
       }
       expect(find.text('File PDF'),admin?findsOneWidget:findsNothing);
+      await tester.ensureVisible(gps);await tester.pumpAndSettle();
       await tester.tap(gps);await tester.pumpAndSettle();
       expect(tester.widget<Text>(map).data,'Google Maps • Vị trí GPS');
+      await tester.ensureVisible(find.text('Đóng'));await tester.pumpAndSettle();
       await tester.tap(find.text('Đóng'));await tester.pumpAndSettle();
       expect(tester.takeException(),isNull);
     });
