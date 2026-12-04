@@ -1,5 +1,6 @@
 import { createPrivateKey, sign, randomUUID } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import {webTokenPrefix,webPushLeaseMs} from "./web-push";
 
 const project="tando-9835a";
 const oauth="https://oauth2.googleapis.com/token";
@@ -67,8 +68,9 @@ export function createFcmSender(raw:string|undefined,request:typeof fetch=fetch)
 
 // The inbox is durable before any push; delivery rows are a separate persistent
 // outbox. Newly registered devices do not receive historical notification spam.
-export async function enqueuePush(db:PrismaClient,now=new Date()){
+export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=true){
   const cutoff=new Date(now.getTime()-7*day).toISOString();
+  const browserCutoff=new Date(now.getTime()-webPushLeaseMs).toISOString();
   // Select eligible pairs using normalized timestamps, but write dates via Prisma.
   // Raw ISO text can compare differently from the adapter's DateTime representation.
   const pairs=await db.$queryRaw<{notificationId:string;deviceId:string}[]>`SELECT n."id" AS "notificationId",d."id" AS "deviceId"
@@ -76,6 +78,8 @@ export async function enqueuePush(db:PrismaClient,now=new Date()){
     JOIN "users" u ON u."id"=n."userId" AND u."active"=1
     JOIN "device_tokens" d ON d."userId"=n."userId" AND d."active"=1 AND d."channel"=u."role"
     WHERE n."kind" IN ('ORDER_NEW','ORDER_EDIT','ORDER_STATUS') AND n."readAt" IS NULL
+      AND (d."token" NOT LIKE 'webpush.%' OR (${webPushEnabled?1:0}=1 AND
+        (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)>=julianday(${browserCutoff})))
       AND (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)>=julianday(${cutoff})
       AND (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)
         <= (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)
@@ -103,10 +107,13 @@ export async function enqueuePush(db:PrismaClient,now=new Date()){
 function uniqueConflict(error:unknown) {
   return !!(error && typeof error==="object" && "code" in error && error.code==="P2002");
 }
-export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date()){
-  const candidates=await enqueuePush(db,now);
+export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new Date(),webPushEnabled=true){
+  const candidates=await enqueuePush(db,now,webPushEnabled);
   const stats={candidates,examined:0,claimed:0,accepted:0,retry:0,discarded:0};
-  const due={state:"PENDING",nextAttemptAt:{lte:now},OR:[{leaseUntil:null},{leaseUntil:{lt:now}}]};
+  // Pause browser rows before claiming a lease/consuming an attempt when
+  // configuration is disabled. Native FCM deliveries remain independent.
+  const due:Prisma.PushDeliveryWhereInput={state:"PENDING",nextAttemptAt:{lte:now},OR:[{leaseUntil:null},{leaseUntil:{lt:now}}],
+    ...(!webPushEnabled?{device:{is:{NOT:{token:{startsWith:webTokenPrefix}}}}}:{})};
   const rows=await db.pushDelivery.findMany({where:due,orderBy:[{nextAttemptAt:"asc"},{notificationId:"asc"},{deviceId:"asc"}],take:20,
     select:{notificationId:true,deviceId:true}});
   stats.examined=rows.length;
@@ -126,6 +133,7 @@ export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new
     let result:PushResult|"discard"="discard";
     if(current.attempts<=attemptsLimit && n.readAt===null && n.user.active && d.active &&
         d.userId===n.userId && d.channel===n.user.role && d.updatedAt<=n.createdAt &&
+        (!d.token.startsWith(webTokenPrefix)||(webPushEnabled&&now.getTime()-d.updatedAt.getTime()<=webPushLeaseMs)) &&
         now.getTime()-n.createdAt.getTime()<=7*day){
       try{result=await sender({token:d.token,notificationId:n.id,recipientId:n.userId,channel:d.channel});}
       catch{result="retry";}
@@ -202,7 +210,7 @@ export function startPushLoop(run:()=>Promise<boolean>,schedule:Schedule=schedul
     stop(){stopped=true;cancel?.();cancel=undefined;}
   };
 }
-export function startPushWorker(db:PrismaClient,sender:PushSender){
+export function startPushWorker(db:PrismaClient,sender:PushSender,webPushEnabled=true){
   // Aggregates only, no account/order/token/body or raw SQL/error details.
   let since=Date.now(),polls=0,errors=0,candidates=0,claimed=0,accepted=0,retry=0,discarded=0;
   function logIfDue(){
@@ -212,7 +220,7 @@ export function startPushWorker(db:PrismaClient,sender:PushSender){
   }
   return startPushLoop(async()=>{
     polls++;
-    const stats=await deliverPushBatch(db,sender);
+    const stats=await deliverPushBatch(db,sender,new Date(),webPushEnabled);
     candidates+=stats.candidates;claimed+=stats.claimed;accepted+=stats.accepted;
     retry+=stats.retry;discarded+=stats.discarded;
     logIfDue();
