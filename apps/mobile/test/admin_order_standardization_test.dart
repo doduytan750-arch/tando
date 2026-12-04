@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/admin_order_card.dart';
 import 'package:tando/core/order_presentation.dart';
@@ -49,25 +50,86 @@ void main(){
     expect(orderShareText({...order,'latitude':null,'longitude':null,'address':'Nhận trực tiếp'}),isNot(contains('Google Maps')));
   });
   for(final admin in [true,false]){
-    testWidgets('GPS share can be disabled in preview for admin=$admin',(tester)async{
+    testWidgets('GPS preview and every export use the same role-filtered text for admin=$admin',(tester)async{
+      final calls=<MethodCall>[],clipboard=<MethodCall>[];
+      final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const ui=MethodChannel('vn.tando/ui');
+      messenger.setMockMethodCallHandler(ui,(call)async{calls.add(call);return null;});
+      messenger.setMockMethodCallHandler(SystemChannels.platform,(call)async{clipboard.add(call);return null;});
+      addTearDown((){
+        messenger.setMockMethodCallHandler(ui,null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform,null);
+      });
+      final fixture={...order,'items':[{'name':'Sản phẩm thử','sku':'SP1','quantity':2,'unit':'Chai',
+        'unitPriceVnd':625000,'lineTotalVnd':1250000}]};
       await tester.pumpWidget(MaterialApp(home:Scaffold(body:Builder(builder:(context)=>
-        TextButton(onPressed:()=>showOrderShare(context,order,admin:admin),child:const Text('Share'))))));
+        TextButton(onPressed:()=>showOrderShare(context,fixture,admin:admin),child:const Text('Share'))))));
       await tester.tap(find.text('Share'));await tester.pumpAndSettle();
       final gps=find.byType(CheckboxListTile);
-      String preview()=>tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+      final map=find.byKey(const ValueKey('share-map-preview'));
       expect(tester.widget<CheckboxListTile>(gps).value,isTrue);
-      expect(preview(),contains(orderMapUri(order).toString()));
-      expect(preview(),admin?contains('Cửa hàng: Quán cũ'):isNot(contains('Quán cũ')));
-      expect(preview(),admin?contains('Chủ cửa hàng: Chủ cũ'):isNot(contains('Chủ cũ')));
+      expect(tester.widget<Text>(map).data,'Google Maps • Vị trí GPS');
+      expect(find.text(orderMapUri(fixture).toString()),findsNothing);
+      expect(find.text('Cửa hàng: Quán cũ'),admin?findsOneWidget:findsNothing);
+      expect(find.text('Chủ cửa hàng: Chủ cũ'),admin?findsOneWidget:findsNothing);
+      expect(tester.widget<Text>(find.byKey(const ValueKey('share-order-total'))).style!.fontWeight,FontWeight.w800);
       await tester.tap(gps);await tester.pumpAndSettle();
       expect(tester.widget<CheckboxListTile>(gps).value,isFalse);
-      expect(preview(),contains(orderMapUri(order,includeGps:false).toString()));
-      expect(preview(),isNot(contains('9.29')));
-      expect(preview(),isNot(contains('105.72')));
-      expect(preview(),admin?contains('Cửa hàng: Quán cũ'):isNot(contains('Quán cũ')));
-      expect(preview(),admin?contains('Chủ cửa hàng: Chủ cũ'):isNot(contains('Chủ cũ')));
+      expect(tester.widget<Text>(map).data,'Google Maps • Theo địa chỉ');
+      final expected=orderShareText(fixture,includeGps:false,includeCustomerIdentity:admin);
+      await tester.ensureVisible(find.text('Sao chép'));await tester.pumpAndSettle();
+      await tester.tap(find.text('Sao chép'));await tester.pumpAndSettle();
+      expect(clipboard.where((x)=>x.method=='Clipboard.setData').last.arguments['text'],expected);
+      for(final label in ['Ảnh PNG',if(admin)'File PDF']){
+        await tester.ensureVisible(find.text(label));await tester.pumpAndSettle();
+        await tester.tap(find.text(label));await tester.pumpAndSettle();
+        final arguments=calls.where((c)=>c.method=='shareOrder').last.arguments as Map;
+        expect(arguments['text'],expected);
+        expect(arguments['format'],label=='Ảnh PNG'?'png':'pdf');
+        final styles=arguments['styles'] as List;
+        final total=styles.cast<Map>().singleWhere((s)=>s['role']=='total');
+        expect(expected.substring(total['start'] as int,total['end'] as int),'TỔNG CỘNG: 1.250.000đ');
+        expect(expected,contains(orderMapUri(fixture,includeGps:false).toString()));
+        expect(expected,isNot(contains('9.29')));
+        expect(expected,isNot(contains('105.72')));
+      }
+      expect(find.text('File PDF'),admin?findsOneWidget:findsNothing);
+      await tester.ensureVisible(gps);await tester.pumpAndSettle();
       await tester.tap(gps);await tester.pumpAndSettle();
-      expect(preview(),contains(orderMapUri(order).toString()));
+      expect(tester.widget<Text>(map).data,'Google Maps • Vị trí GPS');
+      await tester.ensureVisible(find.text('Đóng'));await tester.pumpAndSettle();
+      await tester.tap(find.text('Đóng'));await tester.pumpAndSettle();
+      expect(tester.takeException(),isNull);
+    });
+  }
+  for(final (width,scale) in [(320.0,1.0),(390.0,1.0),(320.0,1.8)]){
+    testWidgets('share receipt controls remain reachable and balanced at $width / $scale',(tester)async{
+      await tester.binding.setSurfaceSize(Size(width,720));
+      addTearDown(()=>tester.binding.setSurfaceSize(null));
+      final fixture={...order,
+        'invoice':{'legalName':'Công ty thử','taxCode':'123','billingAddress':'Địa chỉ thử','invoiceEmail':'bill@example.invalid'},
+        'items':[for(var i=0;i<20;i++){'name':'Sản phẩm tên dài số $i','sku':'SP-$i','quantity':2,
+          'unit':'Chai','unitPriceVnd':1000,'lineTotalVnd':2000}]};
+      await tester.pumpWidget(MaterialApp(builder:(context,child)=>MediaQuery(
+        data:MediaQuery.of(context).copyWith(textScaler:TextScaler.linear(scale)),child:child!),
+        home:Scaffold(body:Builder(builder:(context)=>
+          TextButton(onPressed:()=>showOrderShare(context,fixture,admin:true),child:const Text('Share'))))));
+      await tester.tap(find.text('Share'));await tester.pumpAndSettle();
+      final copy=find.widgetWithText(OutlinedButton,'Sao chép');
+      final png=find.widgetWithText(OutlinedButton,'Ảnh PNG');
+      final pdf=find.widgetWithText(OutlinedButton,'File PDF');
+      final zalo=find.widgetWithText(OutlinedButton,'Mở Zalo khách');
+      expect(tester.getSize(copy).width,closeTo(tester.getSize(png).width,0.1));
+      expect(tester.getSize(pdf).width,closeTo(tester.getSize(zalo).width,0.1));
+      expect(tester.getCenter(copy).dy,closeTo(tester.getCenter(png).dy,0.1));
+      expect(tester.getCenter(pdf).dy,closeTo(tester.getCenter(zalo).dy,0.1));
+      expect(tester.getSize(copy).height,greaterThanOrEqualTo(48));
+      final invoice=find.text('Thông tin xuất hóa đơn');
+      await tester.ensureVisible(invoice);await tester.pumpAndSettle();
+      expect(find.text('Công ty thử · MST: 123'),findsNothing);
+      await tester.tap(invoice);await tester.pumpAndSettle();
+      expect(find.text('Công ty thử · MST: 123'),findsOneWidget);
+      await tester.ensureVisible(find.text('Đóng'));await tester.pumpAndSettle();
       await tester.tap(find.text('Đóng'));await tester.pumpAndSettle();
       expect(tester.takeException(),isNull);
     });

@@ -43,8 +43,8 @@ void main(){
     expect(find.byType(LinearProgressIndicator),findsNothing);
     expect(find.text('File PDF'),findsNothing);
     expect(find.text('Mở Zalo khách'),findsNothing);
-    await tester.ensureVisible(find.text('Copy text'));
-    await tester.tap(find.text('Copy text'));await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Sao chép'));
+    await tester.tap(find.text('Sao chép'));await tester.pumpAndSettle();
     expect(clipboard.where((x)=>x.method=='Clipboard.setData').single.arguments['text'],contains('TD-09'));
     await tester.ensureVisible(find.text('Ảnh PNG'));
     await tester.tap(find.text('Ảnh PNG'));await tester.pumpAndSettle();
