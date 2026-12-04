@@ -6,3 +6,4 @@ Future<String> browserPreparePush(String handle,String publicKey) async => 'unsu
 Future<String> browserEnablePush(String handle) async => 'unsupported';
 Future<void> browserBadge(String handle,int count) async {}
 void Function() browserListenPush(void Function() changed) => () {};
+Future<void> browserRenewPush(String handle) async {}
