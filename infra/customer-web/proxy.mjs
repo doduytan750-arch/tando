@@ -98,6 +98,8 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
     return fail(400,"invalid_session");
   const matches = current && expected === current.id && generation === current.generation;
   if (isCustomer && !matches) return fail(401,"unauthorized");
+  const pushEdge=typeof env.TANDO_WEB_PUSH_EDGE_KEY==="string"&&/^[a-f0-9]{64}$/.test(env.TANDO_WEB_PUSH_EDGE_KEY)?env.TANDO_WEB_PUSH_EDGE_KEY:null;
+  if(isWebPush&&!pushEdge)return fail(503,"not_configured");
   if (isAuth && auth !== "logout" && expected !== null) return fail(400,"invalid_session");
   // Snapshot the noncredential sign-in identity even when Compute/Neon is down.
   // A later bound request cannot act on a replacement cookie, including the same account.
@@ -136,9 +138,31 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   if ((isCustomer || auth === "logout") && current) {
     headers.set("Cookie",COOKIE + "=" + current.token);
     headers.set("X-Tando-Account",current.id);
-    if(isWebPush)headers.set("X-Tando-Login-Id",current.generation);
+    if(isWebPush){
+      headers.set("X-Tando-Login-Id",current.generation);
+      headers.set("X-Tando-Push-Edge",pushEdge);
+    }
   }
   try {
+    if(auth==="logout"&&current&&matches&&pushEdge){
+      // Always try the exact matched generation, even if browser storage or
+      // the subscription disappeared. Do not delay logout indefinitely.
+      const revokeHeaders=new Headers(headers);
+      revokeHeaders.set("X-Tando-Login-Id",current.generation);
+      revokeHeaders.set("X-Tando-Push-Edge",pushEdge);
+      revokeHeaders.set("Content-Type","application/json");
+      try{
+        const revoked=await fetcher(api+"/api/v1/me/web-push/revoke",{method:"POST",headers:revokeHeaders,body:"{}",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000)});
+        // A successful authenticated revoke may renew the Neon cookie. Use
+        // only its backend-issued credential for the following sign-out.
+        try{
+          if(revoked.status!==401&&revoked.status!==403){
+            const renewed=upstreamCookie(revoked.headers);
+            if(renewed)headers.set("Cookie",COOKIE+"="+renewed);
+          }
+        }finally{await revoked.body?.cancel().catch(()=>{});}
+      }catch{} // The existing sign-out must still proceed; lease bounds orphan alerts.
+    }
     const upstream = await fetcher(api + path,{method,headers,body,redirect:"error",
       cache:"no-store",signal:AbortSignal.timeout(18000)});
     if (auth === "logout") {
