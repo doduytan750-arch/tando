@@ -29,6 +29,8 @@ jobs:
         run: python3 infra/compute/gate.py
   deploy:
     needs: gate
+    outputs:
+      release_smoke_outcome: ${{ steps.release_smoke.outcome }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -67,6 +69,7 @@ jobs:
           install-command: 'true'
           build-command: none
       - name: Require actual deployment and read-only smoke
+        id: release_smoke
         env:
           OUTCOME: ${{ steps.prisma.outputs.outcome }}
           TANDO_DEPLOY_URL: ${{ steps.prisma.outputs.url }}
@@ -74,3 +77,15 @@ jobs:
           test "$OUTCOME" = succeeded
           python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --search-index
           printf 'Production API: %s\n' "$TANDO_DEPLOY_URL" >> "$GITHUB_STEP_SUMMARY"
+  api-release-proof:
+    # Job-level receipt survives missing step metadata in the Actions API.
+    # This job can succeed only after the actual deployment and smoke step.
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require successful deployment smoke outcome
+        env:
+          SMOKE_OUTCOME: ${{ needs.deploy.outputs.release_smoke_outcome }}
+        run: test "$SMOKE_OUTCOME" = success

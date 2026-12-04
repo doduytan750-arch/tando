@@ -105,32 +105,58 @@ class ProductionGateTests(unittest.TestCase):
             with self.subTest(jobs=invalid), self.assertRaisesRegex(RuntimeError, "all required main checks"):
                 verify(invalid)
 
-    def test_intake_release_requires_actual_completed_migration(self):
-        def get(path, fail=False, read_only=False):
-            if "/git/ref/" in path:
-                return {"object":{"sha":SHA}}
-            if "/actions/runs?" in path:
-                base={"head_sha":SHA,"head_branch":"main","status":"completed","conclusion":"success"}
-                return {"workflow_runs":[
-                    {**base,"id":1,"path":".github/workflows/ci.yml","event":"push"},
-                    {**base,"id":2,"path":".github/workflows/api-production.yml","event":"issue_comment"},
-                    {**base,"id":3,"path":".github/workflows/turso-production.yml","event":"issue_comment"},
-                ]}
-            if "/actions/runs/1/jobs?" in path:
-                return {"jobs":[{"name":n,"status":"completed","conclusion":"success"} for n in gate.CHECKS]}
-            if "/actions/runs/2/jobs?" in path:
-                return {"jobs":[{"name":"deploy","status":"completed","conclusion":"success","steps":[
-                    {"name":"Require actual deployment and read-only smoke","status":"completed","conclusion":"success"}]}]}
-            if "/actions/runs/3/jobs?" in path:
-                return {"jobs":[{"name":"database","status":"completed","conclusion":"success","steps":[
-                    {"name":"Verify deployed combined sales API after combined sales verification" if read_only else "Verify deployed combined sales API after combined sales migration","status":"completed","conclusion":"skipped" if fail else "success"}]}]}
-            raise AssertionError(path)
-        gate.verify_intake_rollout(SHA,get)
-        gate.verify_intake_rollout(SHA,lambda p:get(p,read_only=True))
-        with self.assertRaisesRegex(RuntimeError,"successful combined sales migration"):
-            gate.verify_intake_rollout(SHA,lambda p:get(p,True,True))
-        with self.assertRaisesRegex(RuntimeError,"successful combined sales migration"):
-            gate.verify_intake_rollout(SHA,lambda p:get(p,True))
+    def test_intake_release_requires_successful_exact_main_proof_jobs(self):
+        runs = [
+            {"id": 1, "path": ".github/workflows/ci.yml", "event": "push"},
+            {"id": 2, "path": ".github/workflows/api-production.yml", "event": "issue_comment"},
+            {"id": 3, "path": ".github/workflows/turso-production.yml", "event": "issue_comment"},
+        ]
+        runs = [{**r, "head_sha": SHA, "head_branch": "main", "run_attempt": 1,
+                 "status": "completed", "conclusion": "success"} for r in runs]
+
+        def job(name):
+            return {"name": name, "status": "completed", "conclusion": "success", "steps": []}
+
+        all_jobs = {
+            1: [job(name) for name in gate.CHECKS],
+            2: [job("gate"), job("deploy"), job("api-release-proof")],
+            3: [job("gate"), job("database"), job("sales-release-proof")],
+        }
+
+        def verify(actual_runs=runs, actual_jobs=all_jobs):
+            def get(path):
+                if "/git/ref/" in path:
+                    return {"object": {"sha": SHA}}
+                if "/actions/runs?" in path:
+                    return {"workflow_runs": actual_runs}
+                if "/jobs?" in path:
+                    return {"jobs": actual_jobs[int(path.split("/actions/runs/")[1].split("/")[0])]}
+                raise AssertionError(path)
+            gate.verify_intake_rollout(SHA, get)
+
+        # Real regression: job-level results present, every steps array empty.
+        verify()
+        for run_id in (2, 3):
+            for invalid in (
+                all_jobs[run_id][:-1],
+                all_jobs[run_id] + [all_jobs[run_id][-1]],
+                [{**j, "conclusion": "skipped"} if i == 2 else j
+                 for i, j in enumerate(all_jobs[run_id])],
+                [{**j, "conclusion": "failure"} if i == 1 else j
+                 for i, j in enumerate(all_jobs[run_id])],
+                [{**j, "status": "in_progress"} if i == 2 else j
+                 for i, j in enumerate(all_jobs[run_id])],
+                [{**j, "name": "unrelated-proof"} if i == 2 else j
+                 for i, j in enumerate(all_jobs[run_id])],
+            ):
+                with self.subTest(run=run_id, jobs=invalid), self.assertRaisesRegex(RuntimeError, "successful combined sales migration"):
+                    verify(actual_jobs={**all_jobs, run_id: invalid})
+            for change in ({"head_sha": HEAD}, {"head_branch": "other"},
+                           {"event": "workflow_dispatch"}, {"run_attempt": 2},
+                           {"status": "in_progress"}, {"conclusion": "failure"}):
+                with self.subTest(run=run_id, change=change), self.assertRaisesRegex(RuntimeError, "successful combined sales migration"):
+                    verify(actual_runs=[{**r, **change} if r["id"] == run_id else r for r in runs])
+
 
     def test_release_gates(self):
         def fake_get(path, failure=None):

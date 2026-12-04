@@ -90,13 +90,16 @@ def verify_main_ci(sha, get=api):
             "main advanced; send a new command")
 
 def verify_intake_rollout(sha, get=api):
-    """Require exact-main API deployment and proof of the pinned combined sales schema before APK publication."""
+    """Require exact-main deployment and schema receipts before APK publication."""
     verify_main_ci(sha, get)
     prefix = "repos/" + REPO
+    # GitHub may omit all step metadata even for completed successful jobs.
+    # Dedicated, reviewed proof jobs validate actual upstream step outcomes
+    # and exact maintenance mode in the workflow itself. Ordinary successful
+    # deploy/database jobs (or skipped proof jobs) are never sufficient.
     requirements = {
-        ".github/workflows/api-production.yml": ("deploy", ("Require actual deployment and read-only smoke",)),
-        ".github/workflows/turso-production.yml": ("database", ("Verify deployed combined sales API after combined sales migration",
-            "Verify deployed combined sales API after combined sales verification")),
+        ".github/workflows/api-production.yml": {"gate", "deploy", "api-release-proof"},
+        ".github/workflows/turso-production.yml": {"gate", "database", "sales-release-proof"},
     }
     proven = set()
     page = 1
@@ -106,14 +109,13 @@ def verify_intake_rollout(sha, get=api):
             path = run.get("path")
             if (path not in requirements or path in proven or run.get("head_sha") != sha
                     or run.get("head_branch") != "main" or run.get("event") != "issue_comment"
+                    or run.get("run_attempt") != 1
                     or run.get("status") != "completed" or run.get("conclusion") != "success"):
                 continue
-            job_name, step_names = requirements[path]
             jobs = get(prefix + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
-            if any(j.get("name") == job_name and j.get("status") == "completed"
-                   and j.get("conclusion") == "success" and any(
-                       s.get("name") in step_names and s.get("status") == "completed" and s.get("conclusion") == "success"
-                       for s in j.get("steps", [])) for j in jobs):
+            required = requirements[path]
+            if (len(jobs) == len(required) and {j.get("name") for j in jobs} == required
+                    and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs)):
                 proven.add(path)
         if len(entries) < 100:
             break
