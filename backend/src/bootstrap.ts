@@ -13,6 +13,9 @@ export async function startApi(env: NodeJS.ProcessEnv) {
   if(env.NODE_ENV === "production" && !fcm) throw new Error("Firebase service credential required");
   const edgeKey=env.TANDO_WEB_PUSH_EDGE_KEY;
   const webPush=validPushEdgeKey(edgeKey)?createWebPushSender(env.TANDO_WEB_PUSH_VAPID_JWK):null;
+  if(!webPush&&(edgeKey||env.TANDO_WEB_PUSH_VAPID_JWK)){
+    console.warn("Web Push configuration unavailable; browser deliveries paused");
+  }
   const sender:PushSender|null=fcm||webPush?async message=>message.token.startsWith(webTokenPrefix)
     ?webPush?webPush.sender(message):"retry"
     :fcm?fcm(message):"retry":null;
