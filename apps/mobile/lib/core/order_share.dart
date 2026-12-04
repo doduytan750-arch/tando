@@ -81,7 +81,7 @@ class _Receipt {
     if(notes.isNotEmpty)(text:'Ghi chú: $notes',style:'normal'),
     (text:disclaimer,style:'secondary'),
   ];
-  String get text=>lines.map((line)=>line.text).join('\n')+'\n';
+  String get text=>"${lines.map((line)=>line.text).join('\n')}\n";
 
   // Style offsets refer to the exact same UTF-16 text as the clipboard.
   // The native renderer uses these ranges, not heuristics on customer strings.
