@@ -113,9 +113,11 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
       });
     }
-    if(_browserAuth)_stopWebPush=browserListenPush((){
-      if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
-    });
+    if(_browserAuth){
+      _stopWebPush=browserListenPush((){
+        if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
+      });
+    }
     if(supportsNativeAuth(api)||_browserAuth){
       timer=Timer.periodic(const Duration(seconds:120),(_){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
@@ -224,8 +226,12 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       }
     }
     if(mounted){
-      if(_browserAuth)await _prepareWebPush();
-      else await register();
+      if(_browserAuth){
+        await _prepareWebPush();
+        if(mounted&&_webPushState=='ready')await browserRenewPush(widget.token);
+      }else{
+        await register();
+      }
     }
   }
   Future<void> _prepareWebPush()async{
@@ -253,6 +259,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       }
       final result=await browserEnablePush(widget.token);
       if(!mounted)return 'Phiên đã thay đổi.';
+      if(result=='not_ready'||result=='session_changed')_webPushState='not_ready';
       return switch(result){
         'enabled'=>'Đã đăng ký thiết bị nhận thông báo.',
         'denied'=>'Chưa cấp quyền thông báo. Kiểm tra Cài đặt thiết bị.',
