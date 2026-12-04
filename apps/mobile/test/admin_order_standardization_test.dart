@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:tando/core/ui_feedback.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/admin_order_card.dart';
 import 'package:tando/core/order_presentation.dart';
@@ -54,10 +53,11 @@ void main(){
     testWidgets('GPS preview and every export use the same role-filtered text for admin=$admin',(tester)async{
       final calls=<MethodCall>[],clipboard=<MethodCall>[];
       final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(utilityChannel,(call)async{calls.add(call);return null;});
+      const ui=MethodChannel('vn.tando/ui');
+      messenger.setMockMethodCallHandler(ui,(call)async{calls.add(call);return null;});
       messenger.setMockMethodCallHandler(SystemChannels.platform,(call)async{clipboard.add(call);return null;});
       addTearDown((){
-        messenger.setMockMethodCallHandler(utilityChannel,null);
+        messenger.setMockMethodCallHandler(ui,null);
         messenger.setMockMethodCallHandler(SystemChannels.platform,null);
       });
       final fixture={...order,'items':[{'name':'Sản phẩm thử','sku':'SP1','quantity':2,'unit':'Chai',
