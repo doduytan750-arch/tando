@@ -49,12 +49,15 @@ self.addEventListener("install", event => {
     }
     // VERSION covers the complete input and worker template. Do not delete a
     // valid active cache if the same immutable build is reinstalled.
+    const existed = await caches.has(CACHE);
     const cache = await caches.open(CACHE);
     try {
       for (const path of ASSETS.keys()) await cache.put(path, await verified(path));
     } catch (error) {
-      // Same-version entries, if any, are still verified and safe. A failed
-      // new install is never activated; the next activation prunes old sets.
+      // Don't accumulate partial new versions after a failed installation.
+      // Preserve a pre-existing same-version cache: it may belong to a
+      // still-open client, and every previously written entry is verified.
+      if (!existed) await caches.delete(CACHE).catch(() => {});
       throw error;
     }
   })());
