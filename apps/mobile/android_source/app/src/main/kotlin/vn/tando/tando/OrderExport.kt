@@ -43,12 +43,22 @@ object OrderExport {
             .build()
     }
 
+    // Keep a full 24-hour recipient-read window; a chooser return does not
+    // reliably distinguish cancellation from a recipient still reading.
+    // Called on app startup, periodically while active, and before export.
+    @Synchronized
+    fun pruneExpired(cache: File, now: Long = System.currentTimeMillis()) {
+        val root = File(cache, "tando_exports")
+        val cutoff = now - TTL
+        root.listFiles()?.filter { it.isDirectory && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+    }
+
+    @Synchronized
     fun create(cache: File, text: String, format: String): File {
         require(text.isNotBlank() && text.length <= 65536 && format in listOf("png", "pdf"))
         val root = File(cache, "tando_exports")
         require(root.isDirectory || root.mkdirs())
-        val cutoff = System.currentTimeMillis() - TTL
-        root.listFiles()?.filter { it.isDirectory && it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+        pruneExpired(cache)
         // Bound private-cache growth without deleting recently shared files.
         val retained = root.listFiles()?.filter { it.isDirectory }.orEmpty()
         require(retained.size < 32 && retained.sumOf { folder -> folder.listFiles()?.sumOf { it.length() } ?: 0L } < 128L * 1024 * 1024)
@@ -58,6 +68,8 @@ object OrderExport {
         try {
             if (format == "png") png(file, text) else pdf(file, text)
             require(file.length() in 1..MAX_FILE)
+            // Retention starts after rendering, not before it.
+            require(dir.setLastModified(System.currentTimeMillis()))
             return file
         } catch (e: Throwable) {
             dir.deleteRecursively()

@@ -102,11 +102,11 @@ function progressPage(history:OrderStatusHistory[]) {
     note:h.toStatus==="CANCELLED"?h.note:null,createdAt:h.createdAt.toISOString()})),
     progressNextCursor:history.length>progressSize?page.at(-1)!.id:null};
 }
-export function orderDetail(o:FullOrder) {
+export function orderDetail(o:FullOrder,includeCustomerIdentity=false) {
   const s=snapshot(o);
   return {...orderSummary(o),revision:o.updatedAt.toISOString(),recipient:o.recipient,phone:o.phone,address:o.addressSnapshot,notes:o.notes,
     ...progressPage(o.history),
-    source:s?.source??"CUSTOMER",customerIdentity:s?.customerIdentity??null,invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
+    source:s?.source??"CUSTOMER",...(includeCustomerIdentity?{customerIdentity:s?.customerIdentity??null}:{}),invoice:s?.invoice??null,latitude:s?.latitude??null,longitude:s?.longitude??null,
     items:o.items.map(i=>({id:i.id,productId:i.productId,
       variantId:s?.lines.find(l=>l.productId===i.productId&&l.sku===i.skuSnapshot)?.variantId??null,
       sku:i.skuSnapshot,name:i.nameSnapshot,unit:i.unitSnapshot,quantity:i.quantity,

@@ -93,7 +93,10 @@ test("LOT 07A manual customers, admin orders and verified enrollment keep one hi
     assert.equal((await call("admin/customers/"+id,"admin")).data.customer.zalo,"0900000002");
     assert.equal((await call("me/profile","invited",{zalo:null},"PATCH")).data.profile.zalo,null);
     assert.equal((await call("admin/orders/"+o.id,"admin")).data.order.customer.zalo,null);
-    assert.equal((await call("me/orders/"+o.id,"invited")).data.order.totalVnd,14000);
+    const customerOrder=await call("me/orders/"+o.id,"invited");
+    assert.equal(customerOrder.status,200);
+    assert.equal(customerOrder.data.order.totalVnd,14000);
+    assert.equal("customerIdentity" in customerOrder.data.order,false);
     assert.equal((await call("me/orders/"+o.id,"other")).status,404);
     assert.equal((await call("me/profile","other")).data.profile.id,other.customer!.id);
     assert.equal((await call("me","invited")).status,200);

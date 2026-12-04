@@ -210,7 +210,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
     if(create){
       const created=await createDirectOrder(db,actor.id,await json(req));
       wakePush();
-      send(res,200,{order:orderDetail(created)});
+      send(res,200,{order:orderDetail(created,true)});
     }else if(search||list){
       let offset=0,query="",status:OrderStatus|null=null;
       if(search){
@@ -256,7 +256,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
       if(action==="edit"||action==="status"){
         const o=await mutate(db,orderId,actor.id,action==="edit"?"EDIT":"STATUS",await json(req));
         wakePush();
-        send(res,200,{order:orderDetail(o)});
+        send(res,200,{order:orderDetail(o,true)});
       }else if(action==="audit"){
         const b=await json(req);keys(b,["offset"]);const offset=int(b.offset,0,1000000);
         if(!await db.order.findUnique({where:{id:orderId},select:{id:true}}))throw new ApiError(404,"not_found");
@@ -267,7 +267,7 @@ export function adminOrderRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void
       }else{
         const order=await db.order.findUnique({where:{id:orderId},include:{...orderInclude,customer:{select:{name:true,storeName:true,code:true}}}});
         if(!order)throw new ApiError(404,"not_found");
-        send(res,200,{order:{...orderDetail(order),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
+        send(res,200,{order:{...orderDetail(order,true),customer:{...order.customer,zalo:(await zaloNumbers(db,[order.customerId])).get(order.customerId)??null}}});
       }
     }
     return true;
