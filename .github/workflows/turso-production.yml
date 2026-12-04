@@ -102,9 +102,10 @@ jobs:
         run: node scripts/initial-catalog.mjs "$MODE"
       - name: Audit all catalog data (read only, aggregate counts)
         if: steps.recheck.outputs.mode == 'audit-catalog'
+        timeout-minutes: 2
         working-directory: backend
         env:
-          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+          TURSO_CATALOG_AUDIT_TOKEN: ${{ secrets.TURSO_CATALOG_AUDIT_TOKEN }}
         run: node scripts/catalog-audit.mjs
       - name: Inspect or apply a pinned migration to the fixed Turso database
         id: migration

@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
-import { inspect, reviewedPlan, resolveMigrationToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
+import { inspect, reviewedPlan, databaseToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
 
 // This diagnostic uses the existing owner-authorized production connection.
 // The only catalog operations are fixed SELECTs inside a read transaction.
@@ -17,7 +17,7 @@ export function auditCatalogRows(groups, products, details, variants) {
     "variantLabelsWouldChange","duplicateSkuRows","duplicateVariantRows","imageKeyInvalid",
   ].map(key=>[key,0]));
   const appBlocked=new Set(), apiBlocked=new Set();
-  const fail=(key,productId,layer)=>{problems[key]++;if(productId!=null){if(layer==="app")appBlocked.add(productId);if(layer)apiBlocked.add(productId);}};
+  const fail=(key,productId,layer)=>{problems[key]++;if(productById.has(productId)){if(layer==="app")appBlocked.add(productId);if(layer)apiBlocked.add(productId);}};
   const text=value=>typeof value==="string"?value:"";
   const trim=value=>text(value).trim();
   // Dart String.trim also treats NEL as whitespace.
@@ -58,15 +58,17 @@ export function auditCatalogRows(groups, products, details, variants) {
     const two=dartTrim(second)!=="";
     add(skuRows,canon(p.sku),pid);
     if(!group)fail("productGroupMissing",pid,"api");
-    if(!idPattern.test(text(pid))||!field(p.name,160)||!field(p.unit,40))
+    if(!dartTrim(p.name)||!dartTrim(p.unit)||!idPattern.test(text(pid))||!field(p.name,160)||!field(p.unit,40))
       fail("productFieldsInvalid",pid,!dartTrim(p.name)||!dartTrim(p.unit)?"app":"api");
     if(!price(p.priceVnd))fail("productPriceInvalid",pid,(!integer(p.priceVnd)||p.priceVnd<0)?"app":"api");
     if(!dartTrim(p.sku))fail("productSkuBlank",pid,"api");
     if(/^TD-FAM-[A-F0-9]{12}$/.test(text(p.sku))&&!children.length)fail("productInternalSkuWithoutVariants",pid);
     if(!active(p.active))fail("productActiveInvalid",pid);
+    // Catalog GET maps malformed stored image keys to null before the editor sees them.
+    // Count corruption separately: it is not itself a save blocker.
     if(!image(p.imageKey))fail("imageKeyInvalid",pid);
     if(d&&!field(d.description,1000,0))fail("detailsDescriptionInvalid",pid,"api");
-    if((!!normalizedFirst)!==(children.length>0)||(first!==null&&!field(first,40,0))||
+    if((children.length>0&&!dartTrim(first))||(!!normalizedFirst)!==(children.length>0)||(first!==null&&!field(first,40,0))||
        (second!==null&&!field(second,40,0))||(normalizedSecond&&(!normalizedFirst||normalizedFirst===normalizedSecond)))
       fail("optionsInvalid",pid,children.length&&!dartTrim(first)?"app":"api");
     if(children.length&&(first!==normalizedFirst||second!==normalizedSecond))
@@ -110,7 +112,7 @@ export function auditCatalogRows(groups, products, details, variants) {
     // collisions are a catalog problem, not necessarily an edit blocker.
     const local=new Map();
     for(const pid of ids)local.set(pid,(local.get(pid)??0)+1);
-    for(const [pid,n] of local)if(n>1)apiBlocked.add(pid);
+    for(const [pid,n] of local)if(n>1&&productById.has(pid))apiBlocked.add(pid);
   }
   return {counts:{groups:groups.length,products:products.length,details:details.length,variants:variants.length,
     sellableIdentities,activeSellable,inheritedPrices,hiddenFamilies,zeroEffectivePrice},
@@ -133,9 +135,26 @@ export async function auditCatalog(client,plan=reviewedPlan()) {
   } finally {tx.close();}
 }
 
+// Never exchange a platform credential or use the migration token in this job.
+// A locally decoded claim is a conservative configuration check, not signature
+// verification: Turso validates the actual token against the fixed database.
+export function readOnlyCatalogToken(raw){
+  const token=databaseToken(raw);
+  let claims;
+  try { claims=JSON.parse(Buffer.from(token.split(".")[1],"base64url").toString("utf8")); }
+  catch { throw new Error("Catalog audit requires a dedicated read-only database token."); }
+  const scoped=claims?.p;
+  const legacyReadOnly=claims?.a==="ro"&&scoped===undefined;
+  const scopedReadOnly=claims?.a===undefined&&scoped&&typeof scoped==="object"&&
+    Object.keys(scoped).length===1&&Object.hasOwn(scoped,"ro");
+  if(!legacyReadOnly&&!scopedReadOnly)
+    throw new Error("Catalog audit requires a dedicated read-only database token.");
+  return token;
+}
+
 async function main(){
   if(process.argv.length!==2)throw new Error("Unexpected arguments.");
-  const token=await resolveMigrationToken(process.env.TURSO_MIGRATION_TOKEN);
+  const token=readOnlyCatalogToken(process.env.TURSO_CATALOG_AUDIT_TOKEN);
   const client=createClient({url:TARGET,authToken:token,intMode:"bigint"});
   try{
     console.log("Catalog audit counts only: "+JSON.stringify(await auditCatalog(client)));

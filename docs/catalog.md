@@ -68,10 +68,17 @@ After exact-head PR CI and trusted review, merge and verify main CI. The owner c
 `/turso audit-catalog <full-main-SHA>` in Issue #1. This existing maintenance workflow
 uses the fixed Turso target and a read transaction, verifies the catalog schema receipts,
 and reads only the four catalog tables. It needs neither the original seed payload nor a
-production deployment. It reports only aggregate counts: app validation blockers,
+production deployment. The owner must provision a short-lived, database-scoped read-only
+JWT for tan-do in the repository Actions secret `TURSO_CATALOG_AUDIT_TOKEN`.
+The audit never receives the migration credential or exchanges a platform credential.
+It keeps the existing shared maintenance concurrency gate to avoid overlapping a schema
+operation, and its credentialed step is bounded to two minutes.
+It reports only aggregate counts: app validation blockers,
 API/identity compatibility, duplicate codes and combinations, prices, relationships,
 active flags, and image-key format. Zero prices and inherited prices are counted separately;
-image object availability is not checked. The initial import remains unchanged.
+image object availability is not checked. Malformed stored image keys are separate
+integrity counts, not save blockers, because catalog GET sanitizes them to null.
+The initial import remains unchanged.
 No raw SKU, name, price, row ID, image key or customer data may enter public logs, CI fixtures,
 issues or artifacts. If counts are nonzero, identify the matching records privately in the
 Turso console before planning a repair. A clean result rules out the audited stored-data
