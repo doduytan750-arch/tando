@@ -3,17 +3,22 @@ import { createDb } from "./db";
 import { createApi } from "./server";
 import { NeonAuth, readNeonConfig } from "./neon-auth";
 import { createAuthRoutes } from "./auth-routes";
-import { createFcmSender, startPushWorker } from "./push-worker";
+import { createFcmSender, startPushWorker,type PushSender } from "./push-worker";
+import {createWebPushSender,webTokenPrefix} from "./web-push";
 
 export async function startApi(env: NodeJS.ProcessEnv) {
   const config = readConfig(env);
   const neonConfig = readNeonConfig(env);
-  const sender = createFcmSender(env.TANDO_FCM_SERVICE_ACCOUNT);
-  if(env.NODE_ENV === "production" && !sender) throw new Error("Firebase service credential required");
+  const fcm = createFcmSender(env.TANDO_FCM_SERVICE_ACCOUNT);
+  if(env.NODE_ENV === "production" && !fcm) throw new Error("Firebase service credential required");
+  const webPush=createWebPushSender(env.TANDO_WEB_PUSH_VAPID_JWK);
+  const sender:PushSender|null=fcm||webPush?async message=>message.token.startsWith(webTokenPrefix)
+    ?webPush?webPush.sender(message):"retry"
+    :fcm?fcm(message):"retry":null;
   const db = createDb(config);
   const push = sender ? startPushWorker(db,sender) : null;
   const stopPush = () => push?.stop();
-  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig), () => push?.wake()) : undefined;
+  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig), () => push?.wake(),webPush) : undefined;
   // Verify schema exists without returning any row values to the caller.
   const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; }, routes);
   server.listen(config.port, "0.0.0.0", () => console.log("Tân Đô API listening"));
