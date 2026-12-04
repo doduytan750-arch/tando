@@ -5,6 +5,7 @@ import { catalogRoutes } from "./catalog-routes";
 import { homeRoutes } from "./home-routes";
 import { adminOrderRoutes } from "./admin-order-routes";
 import { notificationRoutes } from "./notification-routes";
+import {webPushRoutes,type WebPushConfig} from "./web-push";
 import { crmRoutes } from "./crm-routes";
 import { contactRoutes } from "./contact-routes";
 import { manualCustomerRoutes } from "./manual-customer-routes";
@@ -47,12 +48,13 @@ function coordinates(body: Record<string, unknown>) {
   return {latitude, longitude};
 }
 
-export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>void=()=>{}) {
+export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>void=()=>{},webPush:WebPushConfig|null=null,webPushEdgeKey?:string) {
   const home = homeRoutes(db, neon);
   const catalog = catalogRoutes(db, neon, home.invalidate);
   const ordering = orderingRoutes(db, neon, wakePush);
   const adminOrders = adminOrderRoutes(db, neon, wakePush);
   const notifications = notificationRoutes(db, neon);
+  const browserPush=webPushRoutes(db,neon,webPush,webPushEdgeKey);
   const crm = crmRoutes(db, neon);
   const manualCustomers = manualCustomerRoutes(db, neon);
   const contact = contactRoutes(db, neon);
@@ -63,6 +65,7 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
     if (route.startsWith("/api/v1/admin/customers/") && await manualCustomers(req,res,send)) return true;
     if (route.startsWith("/api/v1/admin/customers/") || route.startsWith("/api/v1/admin/reports/")) return crm(req,res,send);
     if (route === "/api/v1/admin/orders" || route.startsWith("/api/v1/admin/orders/")) return adminOrders(req,res,send);
+    if (route.startsWith("/api/v1/me/web-push/")) return browserPush(req,res,send);
     if (route.startsWith("/api/v1/me/notifications") || route.startsWith("/api/v1/me/devices/")) return notifications(req,res,send);
     if (route.startsWith("/api/v1/catalog/") || route.startsWith("/api/v1/admin/catalog/"))
       return catalog(req,res,send);

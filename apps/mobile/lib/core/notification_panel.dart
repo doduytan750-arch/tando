@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'platform/native_channel.dart';
+import 'platform/web_capabilities.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
@@ -86,6 +87,11 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   static const _orderDomains={ReadDomain.orders,ReadDomain.history,ReadDomain.reports,ReadDomain.crm};
   String? registeredToken,registeredGeneration;
   Timer? timer;
+  void Function()? _stopWebPush;
+  bool _preparingWebPush=false;
+  String _webPushState='not_ready';
+  bool get _browserAuth => !NativeChannel.available && widget.api is SessionManager &&
+      (widget.api as SessionManager).store is BrowserSessionStore;
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})=>
     widget.api.call('/api/v1/me/$path',method:method,body:body,token:widget.token);
   @override
@@ -106,6 +112,13 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
       PushDevice.listen(this,(){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
       });
+    }
+    if(_browserAuth){
+      _stopWebPush=browserListenPush((){
+        if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
+      });
+    }
+    if(supportsNativeAuth(api)||_browserAuth){
       timer=Timer.periodic(const Duration(seconds:120),(_){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
       });
@@ -131,6 +144,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   void _publishUnread(int count,int serial){
     if(!mounted||count<0||serial<=_appliedCountSerial)return;
     _appliedCountSerial=serial;
+    if(_browserAuth)unawaited(browserBadge(widget.token,count));
     if(count==unread)return;
     setState((){
       if(count>unread)pulse++;
@@ -138,7 +152,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     });
   }
   @override
-  void dispose(){timer?.cancel();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void dispose(){timer?.cancel();_stopWebPush?.call();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<bool> register()async{
     if(registering||!supportsNativeAuth(widget.api))return false;
     registering=true;
@@ -211,9 +225,49 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         unawaited(refresh(recovery:true));
       }
     }
-    if(mounted)await register();
+    if(mounted){
+      if(_browserAuth){
+        await _prepareWebPush();
+        if(mounted&&_webPushState=='ready')await browserRenewPush(widget.token);
+      }else{
+        await register();
+      }
+    }
+  }
+  Future<void> _prepareWebPush()async{
+    if(!_browserAuth||_preparingWebPush||_webPushState=='ready')return;
+    _preparingWebPush=true;
+    try{
+      final reply=await call('web-push/config');
+      if(!mounted)return;
+      final key=reply.data['publicKey'];
+      _webPushState=key is String?await browserPreparePush(widget.token,key):'unconfigured';
+    }catch(_){_webPushState='not_ready';}
+    finally{_preparingWebPush=false;}
   }
   Future<String> enablePush()async{
+    if(_browserAuth){
+      // The direct tap must invoke subscribe before waiting on any network.
+      if(_webPushState!='ready'){
+        await _prepareWebPush();
+        return switch(_webPushState){
+          'ready'=>'Đã sẵn sàng. Bấm Bật thông báo đẩy lần nữa.',
+          'unconfigured'=>'Thông báo Web chưa được cấu hình.',
+          'unsupported'=>'Hãy cài ứng dụng lên màn hình chính và dùng trình duyệt hỗ trợ.',
+          _=>'Chưa sẵn sàng. Kiểm tra mạng rồi thử lại.',
+        };
+      }
+      final result=await browserEnablePush(widget.token);
+      if(!mounted)return 'Phiên đã thay đổi.';
+      if(result=='not_ready'||result=='session_changed')_webPushState='not_ready';
+      return switch(result){
+        'enabled'=>'Đã đăng ký thiết bị nhận thông báo.',
+        'denied'=>'Chưa cấp quyền thông báo. Kiểm tra Cài đặt thiết bị.',
+        'unsupported'=>'Hãy cài ứng dụng lên màn hình chính và dùng trình duyệt hỗ trợ.',
+        'session_changed'=>'Phiên đã thay đổi. Đăng nhập lại.',
+        _=>'Chưa đăng ký được thông báo. Thử lại.',
+      };
+    }
     if(!supportsNativeAuth(widget.api))return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
     if(!await PushDevice.permission())return 'Chưa cấp quyền thông báo. Kiểm tra quyền trong Cài đặt Android.';
     return await register()?'Đã đăng ký thiết bị nhận thông báo.':'Chưa đăng ký được Firebase. Thử lại hoặc kiểm tra cấu hình.';
@@ -339,9 +393,7 @@ class _InboxDialogState extends State<_InboxDialog> with RetainedReads<_InboxDia
     actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),title:const Text('Thông báo'),
     content:SizedBox(width:480,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       Wrap(spacing:8,children:[
-        if(NativeChannel.available)
-          TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy'))
-        else const Text('Thông báo đẩy trên Web sẽ được bổ sung sau.'),
+        TextButton.icon(onPressed:busy?null:enable,icon:const Icon(Icons.notifications_active_outlined),label:const Text('Bật thông báo đẩy')),
         TextButton(onPressed:busy?null:()=>read(null),child:const Text('Đọc tất cả')),
       ]),
       if(busy)const LinearProgressIndicator(),if(error!=null)Text(error!),

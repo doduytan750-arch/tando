@@ -99,3 +99,45 @@ self.addEventListener("fetch", event => {
     }
   })());
 });
+
+// Every push is visible and deliberately generic. No account/order payload is
+// consumed, no cached API result, and no silent background network access.
+self.addEventListener("push", event => {
+  const notice=self.registration.showNotification("Tân Đô Order",{
+    body:"Mở Tân Đô để kiểm tra thông báo.",
+    tag:"tando-update",
+    icon:"/_tando/"+VERSION+"/icons/icon-192.png"
+  });
+  const signal=(async()=>{
+    // A generic badge dot only; exact counts come from the authorized inbox.
+    // If logout is holding the cookie lock, do not set a background dot.
+    if(self.navigator?.locks&&self.navigator.setAppBadge){
+      await self.navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
+        if(!lock)return;
+        let deadline,expired=false;
+        try{
+          await Promise.race([(async()=>{
+            if(await self.registration.pushManager.getSubscription()&&!expired)
+              await self.navigator.setAppBadge();
+          })(),new Promise(resolve=>{deadline=setTimeout(()=>{expired=true;resolve();},1000);})]);
+        }finally{clearTimeout(deadline);}
+      });
+    }
+  })().catch(()=>{});
+  const refresh=self.clients.matchAll({type:"window"}).then(clients=>{
+    for(const client of clients)client.postMessage("tando-notification-changed");
+  }).catch(()=>{});
+  event.waitUntil(Promise.all([notice,signal,refresh]));
+});
+self.addEventListener("notificationclick",event=>{
+  event.notification.close();
+  event.waitUntil((async()=>{
+    const clients=await self.clients.matchAll({type:"window",includeUncontrolled:true});
+    const existing=clients.find(client=>{
+      const url=new URL(client.url);
+      return url.origin===self.location.origin&&url.pathname==="/";
+    });
+    if(existing)await existing.focus();
+    else await self.clients.openWindow(new URL("/",self.location.origin).href);
+  })());
+});

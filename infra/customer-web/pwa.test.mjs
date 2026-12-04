@@ -55,6 +55,7 @@ test("Customer PWA artifact and real Chrome: install, exact static cache, safe w
     assert.ok(paths.includes("/"));
     assert.ok(paths.every(p=>p==="/"||p.startsWith(prefix)));
     assert.ok(paths.includes(prefix+"tando_auth.js")&&paths.includes(prefix+"tando_offline.js"));
+    assert.ok(paths.includes(prefix+"tando_capabilities.js"));
     assert.ok(entries.length<=512&&entries.reduce((n,[,a])=>n+a.size,0)<=96*1024*1024);
     for(const [path,entry] of entries){
       const bytes=await readFile(join(packaged,path==="/"?"index.html":path.slice(1)));
@@ -133,6 +134,22 @@ test("Customer PWA artifact and real Chrome: install, exact static cache, safe w
     await cdp.send("Page.reload");
     await until(()=>evaluate('document.documentElement.dataset.tandoReady==="true" && !!navigator.serviceWorker.controller'),"controlled Flutter boot");
     assert.equal(await evaluate('document.querySelector("meta[name=tando-asset-base]").content'),prefix);
+    await cdp.send("Browser.grantPermissions",{origin,permissions:["geolocation"]});
+    await cdp.send("Emulation.setGeolocationOverride",{latitude:17.5,longitude:106.6,accuracy:15});
+    assert.equal(await evaluate('tandoWebCapability("location")'),true);
+    const gps=JSON.parse(await evaluate('tandoWebLocation()'));
+    assert.equal(gps.latitude,17.5);assert.equal(gps.longitude,106.6);
+    // Real browser canvas and File; the platform share sheet is an isolated
+    // stub (headless Chrome cannot display the OS chooser).
+    const share=await evaluate(`(async()=>{
+      let received=null;
+      Object.defineProperty(navigator,"canShare",{configurable:true,value:()=>true});
+      Object.defineProperty(navigator,"share",{configurable:true,value:async data=>{received=data;}});
+      const status=await tandoWebShare("TÂN ĐÔ — ĐƠN HÀNG\\nTỔNG CỘNG: 10.000 đ",true);
+      const file=received?.files?.[0];
+      return {status,type:file?.type,bytes:file?.size};
+    })()`);
+    assert.equal(share.status,"shared");assert.equal(share.type,"image/png");assert.ok(share.bytes>100);
     const cached=await evaluate('caches.open("tando-customer-static-v1-'+version+'").then(async c=>(await c.keys()).map(k=>new URL(k.url).pathname).sort())');
     assert.deepEqual(cached,[...paths].sort());
     const first=await evaluate('fetch("/api/v1/me",{cache:"no-store"}).then(r=>r.json())');

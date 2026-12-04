@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { field, json, keys } from "./request-fields";
+import {webTokenPrefix} from "./web-push";
 
 type Tx = Prisma.TransactionClient;
 type Send = (res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
@@ -65,19 +66,19 @@ export function notificationRoutes(db:PrismaClient,neon:NeonAuth) {
       if(!uuid.test(id))throw new ApiError(400,"invalid_field");
       if(registering){
         const deviceToken=field(b,"token",4096,16,false);
-        if(!/^[A-Za-z0-9_:.~+-]+$/.test(deviceToken))throw new ApiError(400,"invalid_field");
+        if(deviceToken.startsWith(webTokenPrefix)||!/^[A-Za-z0-9_:.~+-]+$/.test(deviceToken))throw new ApiError(400,"invalid_field");
         await db.$transaction(async tx=>{
           const matches=await tx.deviceToken.findMany({where:{OR:[{id},{token:deviceToken}]},
             select:{id:true,userId:true,token:true,active:true,channel:true}});
           const old=matches.find(d=>d.id===id),other=matches.find(d=>d.token===deviceToken);
-          if(other&&other.id!==id)throw new ApiError(400,"device_conflict");
+          if(other&&other.id!==id||old?.token.startsWith(webTokenPrefix))throw new ApiError(400,"device_conflict");
           if(old?.userId===user.id&&old.token===deviceToken&&old.active&&old.channel===user.role)return;
           // An installation is a high-entropy UUID and FCM token held by the device.
           // New login rebinds only that installation; old deliveries are invalidated by owner/channel/time checks.
           const data={userId:user.id,token:deviceToken,channel:user.role,active:true};
           await tx.deviceToken.upsert({where:{id},create:{id,...data},update:data});
         });
-      }else await db.deviceToken.updateMany({where:{id,userId:user.id,active:true},data:{active:false}});
+      }else await db.deviceToken.updateMany({where:{id,userId:user.id,active:true,NOT:{token:{startsWith:webTokenPrefix}}},data:{active:false}});
       send(res,200,{ok:true});
     }
     return true;

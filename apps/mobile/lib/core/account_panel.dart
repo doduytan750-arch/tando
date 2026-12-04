@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'platform/native_channel.dart';
+import 'platform/web_capabilities.dart';
 import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'ui_feedback.dart';
@@ -224,10 +225,12 @@ class _AccountEditorState extends State<_AccountEditor> {
   @override
   void dispose(){for(final controller in controllers.values){controller.dispose();}super.dispose();}
   Future<void> locate() async {
-    if(locked||!NativeChannel.available) return;
+    if(locked||(!NativeChannel.available&&!browserLocationAvailable)) return;
     setState(()=>locating=true);
     try{
-      final value=await _locationChannel.invokeMapMethod<String,dynamic>('current');
+      final value=NativeChannel.available
+          ? await _locationChannel.invokeMapMethod<String,dynamic>('current')
+          : await browserLocation();
       final lat=value?['latitude'],lng=value?['longitude'];
       if(lat is! num||lng is! num||!lat.isFinite||!lng.isFinite||lat< -90||lat>90||lng< -180||lng>180){
         throw const FormatException('location');
@@ -280,10 +283,10 @@ class _AccountEditorState extends State<_AccountEditor> {
     content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
       for(final field in inputs())Padding(padding:const EdgeInsets.only(bottom:12),child:field),
       if(widget.gps) ...[
-        if(NativeChannel.available)
+        if(NativeChannel.available||browserLocationAvailable)
           OutlinedButton.icon(onPressed:locked?null:locate,icon:const Icon(Icons.my_location),
             label:Text(locating?'Đang lấy vị trí…':'Lấy vị trí hiện tại'))
-        else const Text('Định vị trên Web sẽ được bổ sung sau.'),
+        else const Text('Trình duyệt chưa hỗ trợ định vị. Anh/chị vẫn có thể nhập địa chỉ.'),
         const Text('Chỉ lưu vị trí khi bấm Lưu địa chỉ. Không theo dõi nền.'),
         if(latitude!=null&&longitude!=null) Row(children:[
           Expanded(child:Text('Vị trí: ${latitude!.toStringAsFixed(5)}, ${longitude!.toStringAsFixed(5)}')),

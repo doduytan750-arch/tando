@@ -16,7 +16,7 @@ MAX_TOTAL = 96 * 1024 * 1024
 MAX_FILES = 512
 REQUIRED = {
     "index.html", "flutter_bootstrap.js", "main.dart.js", "tando_auth.js",
-    "tando_offline.js", "tando_pwa.js", "tando_pwa.css", "manifest.webmanifest",
+    "tando_offline.js", "tando_capabilities.js", "tando_pwa.js", "tando_pwa.css", "manifest.webmanifest",
 }
 TYPES = {".js": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
          ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -85,7 +85,7 @@ def package(source, output, logo):
         # shell reference; Flutter's loader receives the same version prefix.
         for name in ("manifest.webmanifest", "icons/apple-touch.png", "icons/icon-192.png",
                      "tando_pwa.css", "tando_offline.js", "tando_auth.js",
-                     "tando_pwa.js", "flutter_bootstrap.js"):
+                     "tando_capabilities.js", "tando_pwa.js", "flutter_bootstrap.js"):
             html = html.replace('href="' + name + '"', 'href="' + prefix + name + '"')
             html = html.replace('src="' + name + '"', 'src="' + prefix + name + '"')
         entries = {"/": html.encode(), **{prefix + quote(k, safe="/-._~"): v for k, v in files.items()}}
