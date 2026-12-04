@@ -78,18 +78,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Same-origin proxy contract and real Chrome cookie tests (local only)
+      - name: Compile Customer Web with self-hosted engine (no deployment)
+        run: flutter build web --release --pwa-strategy=none --no-web-resources-cdn -t lib/main_customer.dart
+      - name: Package versioned Customer PWA (local only)
+        run: |
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y imagemagick
+          fi
+          python3 ../../infra/customer-web/package_pwa.py --source build/web --output build/pwa --logo assets/branding/customer.webp
+      - name: Browser proxy, offline and PWA contracts (local Chrome only)
         working-directory: infra/customer-web
         run: node --test *.test.mjs
-      - name: Compile Customer Web only (no deployment or service worker)
-        run: |
-          flutter build web --release --pwa-strategy=none -t lib/main_customer.dart
-          test -s build/web/index.html
-          test -s build/web/flutter_bootstrap.js
-          test -s build/web/main.dart.js
-          test -s build/web/tando_auth.js
-          test -s build/web/tando_offline.js
-          test -s build/web/_routes.json
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
