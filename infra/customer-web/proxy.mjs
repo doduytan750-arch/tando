@@ -85,12 +85,29 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   const isAuth = authPaths.has(auth) || isSession;
   const isCustomer = path === "/api/v1/me" || path.startsWith("/api/v1/me/") || path.startsWith("/api/v1/catalog/");
   const isWebPush = ["/api/v1/me/web-push/config","/api/v1/me/web-push/register","/api/v1/me/web-push/revoke"].includes(path);
-  if ((!isAuth && !isCustomer) || path.startsWith("/api/v1/me/devices/"))
+  const isReleaseCheck=path==="/api/v1/release-check";
+  if ((!isAuth && !isCustomer && !isReleaseCheck) || path.startsWith("/api/v1/me/devices/"))
     return fail(404,"not_found");
-  if (!methods.has(method) || (isSession ? method !== "GET" : isAuth && method !== "POST"))
+  if (!methods.has(method) || (isSession || isReleaseCheck ? method !== "GET" : isAuth && method !== "POST"))
     return fail(405,"method_not_allowed");
   const api = httpsOrigin(env.TANDO_API_ORIGIN), authOrigin = httpsOrigin(env.TANDO_AUTH_ORIGIN);
   if (!api || !authOrigin || api === site) return fail(503,"not_configured");
+  const pushEdge=typeof env.TANDO_WEB_PUSH_EDGE_KEY==="string"&&/^[a-f0-9]{64}$/.test(env.TANDO_WEB_PUSH_EDGE_KEY)?env.TANDO_WEB_PUSH_EDGE_KEY:null;
+  if(isReleaseCheck){
+    if(!pushEdge)return fail(503,"not_configured");
+    try{
+      // Only the server-side issuer is sent. Ignore all client session/issuer
+      // headers, and return only the bounded deployment contract, not upstream data.
+      const upstream=await fetcher(api+path,{method:"GET",headers:new Headers({
+        Accept:"application/json",Origin:authOrigin,"X-Tando-Client":"web","X-Tando-Push-Edge":pushEdge
+      }),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000)});
+      if(upstream.status!==200){await upstream.body?.cancel();return fail(503,"release_check_failed");}
+      const data=JSON.parse(await readLimited(upstream.body,4096));
+      if(!isRecord(data)||typeof data.revision!=="string"||!/^[a-f0-9]{40}$/.test(data.revision)||
+          (data.webPush!=="ready"&&data.webPush!=="paused"))return fail(502,"invalid_response");
+      return respond(200,{revision:data.revision,webPush:data.webPush});
+    }catch{return fail(503,"release_check_failed");}
+  }
   const current = session(h.get("cookie"));
   const expected = h.get("x-tando-account"), generation = h.get("x-tando-login-id");
   if ((expected === null) !== (generation === null) ||
@@ -98,7 +115,6 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
     return fail(400,"invalid_session");
   const matches = current && expected === current.id && generation === current.generation;
   if (isCustomer && !matches) return fail(401,"unauthorized");
-  const pushEdge=typeof env.TANDO_WEB_PUSH_EDGE_KEY==="string"&&/^[a-f0-9]{64}$/.test(env.TANDO_WEB_PUSH_EDGE_KEY)?env.TANDO_WEB_PUSH_EDGE_KEY:null;
   if(isWebPush&&!pushEdge)return fail(503,"not_configured");
   if (isAuth && auth !== "logout" && expected !== null) return fail(400,"invalid_session");
   // Snapshot the noncredential sign-in identity even when Compute/Neon is down.

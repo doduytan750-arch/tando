@@ -77,9 +77,21 @@ def verify_package(directory):
             and (ROOT / "infra/customer-web/functions/api/v1/[[path]].js").is_file(), "missing rollback runbook or proxy")
     return prefix
 
+def expected_revision():
+    revision = os.environ.get("GITHUB_SHA", "")
+    require(re.fullmatch(r"[a-f0-9]{40}", revision), "missing exact build SHA")
+    return revision
+
+def verify_live_api(origin, revision):
+    status, headers, body = request(origin + "/healthz", limit=65536)
+    require(status == 200 and headers.get("X-Tando-Revision") == revision
+            and json.loads(body) == {"status": "ok", "service": "tando-api"},
+            "live Compute revision differs from reviewed main")
+
 def verify_project(expected_api):
     require(re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", expected_api or ""),
             "missing approved API origin")
+    verify_live_api(expected_api, expected_revision())
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     require(bool(token), "missing Pages deployment token")
     status, _, body = request("https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT + "/pages/projects/" + PROJECT,
@@ -105,6 +117,14 @@ def verify_project(expected_api):
     require(status == 400 and "application/json" in headers.get("Content-Type", ""), "upstream auth origin rejected")
     require(isinstance(json.loads(body).get("error"), str), "unexpected upstream auth response")
     print("Production Pages target and upstream auth contract verified")
+
+def verify_edge_proof(revision):
+    status, headers, body = request(ORIGIN + "/api/v1/release-check", {"X-Tando-Client": "web"}, limit=4096)
+    require(status == 200 and "no-store" in headers.get("Cache-Control", ""),
+            "Pages-to-Compute issuer authentication failed")
+    proof = json.loads(body)
+    require(proof.get("revision") == revision, "Pages is serving a different Compute revision")
+    require(proof.get("webPush") == "ready", "Web Push paused; production push acceptance not satisfied")
 
 def smoke(directory):
     prefix = verify_package(directory)
@@ -140,6 +160,9 @@ def smoke(directory):
     }, b"{}", limit=65536)
     require(status == 400 and "no-store" in headers.get("Cache-Control", "")
             and isinstance(json.loads(body).get("error"), str), "production auth proxy/upstream failed")
+    # Actual Pages Functions must authenticate using the bound edge credential
+    # and observe the same live Compute revision, not only a historic receipt.
+    verify_edge_proof(expected_revision())
     print("Production smoke passed:", prefix)
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import service from "./service.mjs";
 import bootstrap from "./src/bootstrap.js";
+import revision from "./revision.mjs";
 import { createClient } from "@libsql/client";
 import { TARGET, startAfterAdminGrant } from "./scripts/turso-production.mjs";
 
@@ -19,6 +20,7 @@ try {
     () => input.initialAdminGrant.expose(),
     () => bootstrap.startApi({
       NODE_ENV: "production",
+      TANDO_BUILD_SHA: revision,
       PORT: String(service.port()),
       TURSO_DATABASE_URL: input.tursoUrl,
       TURSO_AUTH_TOKEN: token,
