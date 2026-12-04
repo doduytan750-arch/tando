@@ -14,6 +14,8 @@ export default compute({
     authOrigin: field(type("string")),
     initialAdminGrant: secretString(),
     fcmServiceAccount: secretString(),
+    webPushVapid: secretString(),
+    webPushEdge: secretString(),
   }),
   build: node({
     module: import.meta.url,

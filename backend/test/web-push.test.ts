@@ -138,3 +138,49 @@ test("matched revocation is terminal even for a registration already past its re
     await db.$disconnect();
   }
 });
+
+// Exercise the actual isolated SQLite outbox: >100 eligible browser pairs
+// must not exhaust the native enqueue budget, and a blocked provider must
+// not retain the native worker's delivery budget or timer.
+test("11F native FCM progresses while Web Push is stalled and backlogged",{timeout:30000},async()=>{
+  const config=readConfig(process.env);
+  assert.ok(config.url.startsWith("file:"));
+  const db=createDb(config),now=new Date(),unique=randomUUID();
+  const user=await db.user.create({data:{authSubject:unique,email:unique+"@lane.example.invalid"}});
+  let release!:()=>void,started!:()=>void;
+  const blocked=new Promise<void>(resolve=>{release=resolve;});
+  const waiting=new Promise<void>(resolve=>{started=resolve;});
+  let webRun:Promise<unknown>|undefined;
+  try{
+    const nativeId=randomUUID(),nativeToken="fcm-"+unique;
+    const devices=Array.from({length:105},()=>{
+      const gen=randomUUID();
+      return {id:webDeviceId(gen),userId:user.id,token:webToken("https://web.push.apple.com/"+gen.replaceAll("-","")),channel:"CUSTOMER" as const,active:false,updatedAt:new Date(now.getTime()-4000)};
+    });
+    await db.deviceToken.createMany({data:devices});
+    await db.deviceToken.create({data:{id:nativeId,userId:user.id,token:nativeToken,channel:"CUSTOMER",active:true,updatedAt:new Date(now.getTime()-2000)}});
+    const older=await db.notification.create({data:{userId:user.id,kind:"ORDER_STATUS",title:"synthetic",body:"synthetic",dedupeKey:unique+"-old",createdAt:new Date(now.getTime()-3000)}});
+    const newer=await db.notification.create({data:{userId:user.id,kind:"ORDER_STATUS",title:"synthetic",body:"synthetic",dedupeKey:unique+"-new",createdAt:now}});
+    const nativeTokens:string[]=[];
+    webRun=deliverPushBatch(db,async message=>{
+      assert.ok(message.token.startsWith(webTokenPrefix));
+      started();await blocked;
+      return "accepted";
+    },now,true,"web");
+    await Promise.race([waiting,webRun.then(()=>{throw Error("browser sender did not start");})]);
+    assert.equal(await db.pushDelivery.count({where:{notificationId:older.id}}),100);
+    await deliverPushBatch(db,async message=>{nativeTokens.push(message.token);return "accepted";},now,false,"native");
+    assert.ok(nativeTokens.includes(nativeToken));
+    assert.ok(nativeTokens.every(token=>!token.startsWith(webTokenPrefix)));
+    assert.equal((await db.pushDelivery.findUniqueOrThrow({where:{notificationId_deviceId:{notificationId:newer.id,deviceId:nativeId}}})).state,"SENT");
+    assert.equal(await db.pushDelivery.count({where:{notificationId:older.id,state:"SENT"}}),0);
+    assert.equal(await db.pushDelivery.count({where:{notificationId:older.id,attempts:{gt:0}}}),1);
+  }finally{
+    release();await webRun?.catch(()=>{});
+    await db.pushDelivery.deleteMany({where:{notification:{is:{userId:user.id}}}});
+    await db.notification.deleteMany({where:{userId:user.id}});
+    await db.deviceToken.deleteMany({where:{userId:user.id}});
+    await db.user.delete({where:{id:user.id}});
+    await db.$disconnect();
+  }
+});

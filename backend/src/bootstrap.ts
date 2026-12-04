@@ -3,8 +3,8 @@ import { createDb } from "./db";
 import { createApi } from "./server";
 import { NeonAuth, readNeonConfig } from "./neon-auth";
 import { createAuthRoutes } from "./auth-routes";
-import { createFcmSender, startPushWorker,type PushSender } from "./push-worker";
-import {createWebPushSender,webTokenPrefix,validPushEdgeKey} from "./web-push";
+import { createFcmSender, startPushWorker } from "./push-worker";
+import {createWebPushSender,validPushEdgeKey} from "./web-push";
 
 export async function startApi(env: NodeJS.ProcessEnv) {
   const config = readConfig(env);
@@ -16,15 +16,19 @@ export async function startApi(env: NodeJS.ProcessEnv) {
   if(!webPush&&(edgeKey||env.TANDO_WEB_PUSH_VAPID_JWK)){
     console.warn("Web Push configuration unavailable; browser deliveries paused");
   }
-  const sender:PushSender|null=fcm||webPush?async message=>message.token.startsWith(webTokenPrefix)
-    ?webPush?webPush.sender(message):"retry"
-    :fcm?fcm(message):"retry":null;
   const db = createDb(config);
-  const push = sender ? startPushWorker(db,sender,!!webPush) : null;
-  const stopPush = () => push?.stop();
-  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig), () => push?.wake(),webPush,edgeKey) : undefined;
+  // Distinct timers, enqueue budgets, leases and provider waits. A slow web
+  // endpoint cannot occupy the native FCM loop or its due-row batch.
+  const nativePush = fcm ? startPushWorker(db,fcm,false,"native") : null;
+  const browserPush = webPush ? startPushWorker(db,webPush.sender,true,"web") : null;
+  const stopPush = () => {nativePush?.stop();browserPush?.stop();};
+  const wakePush = () => {nativePush?.wake();browserPush?.wake();};
+  const routes = neonConfig ? createAuthRoutes(db, new NeonAuth(neonConfig), wakePush,webPush,edgeKey) : undefined;
   // Verify schema exists without returning any row values to the caller.
-  const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; }, routes);
+  const revision=env.TANDO_BUILD_SHA;
+  const release=neonConfig&&revision&&/^[a-f0-9]{40}$/.test(revision)
+    ?{revision,origin:neonConfig.origin,edgeKey,webPushReady:!!webPush}:undefined;
+  const server = createApi(async () => { await db.$queryRaw`SELECT 1 FROM "users" LIMIT 1`; }, routes, release);
   server.listen(config.port, "0.0.0.0", () => console.log("Tân Đô API listening"));
   server.on("error", () => {
     console.error("API listener failed");

@@ -165,3 +165,28 @@ test("matched logout revokes push even without local binding; failed revoke neve
     assert.match(r.headers.get("set-cookie"),/Max-Age=0/);
   }
 });
+
+test("release check uses only the configured issuer and sanitizes upstream proof",async()=>{
+  const key="a".repeat(64),revision="b".repeat(40),path="/api/v1/release-check";
+  const bindings={...env,TANDO_WEB_PUSH_EDGE_KEY:key};
+  const bad=await handleRequest(request(path),env,()=>{throw Error("must not dispatch")});
+  assert.equal(bad.status,503);
+  for(const webPush of ["ready","paused"]){
+    const result=await handleRequest(request(path,{headers:{Cookie:"fixture","X-Tando-Push-Edge":"wrong","X-Tando-Account":"fixture"}}),bindings,async(url,init)=>{
+      assert.equal(url,env.TANDO_API_ORIGIN+path);assert.equal(init.method,"GET");
+      assert.equal(init.headers.get("x-tando-push-edge"),key);
+      assert.equal(init.headers.get("origin"),env.TANDO_AUTH_ORIGIN);
+      assert.equal(init.headers.get("cookie"),null);assert.equal(init.headers.get("x-tando-account"),null);
+      assert.equal(init.redirect,"error");
+      return Response.json({revision,webPush,unexpected:key},{headers:{"Set-Cookie":"fixture"}});
+    });
+    assert.equal(result.status,200);assert.deepEqual(await result.json(),{revision,webPush});
+    assert.equal(result.headers.get("set-cookie"),null);assert.match(result.headers.get("cache-control"),/no-store/);
+  }
+  const mismatch=await handleRequest(request(path),bindings,async()=>Response.json({error:"forbidden"},{status:403}));
+  assert.equal(mismatch.status,503);
+  const invalid=await handleRequest(request(path),bindings,async()=>Response.json({revision:key,webPush:"ready"}));
+  assert.equal(invalid.status,502);
+  const denied=await handleRequest(request(path,{method:"POST"}),bindings,()=>{throw Error("must not dispatch")});
+  assert.equal(denied.status,405);
+});

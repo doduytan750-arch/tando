@@ -1,5 +1,7 @@
 import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
 import { ApiError, applySessionRenewal } from "./neon-auth";
+import { trustedPushEdge } from "./web-push";
+type ReleaseIdentity = {revision:string; origin:string; edgeKey?:string; webPushReady:boolean};
 type Routes = (req: IncomingMessage, res: ServerResponse, respond: typeof send) => Promise<boolean>;
 
 function send(res: ServerResponse, status: number, body: Record<string, unknown>) {
@@ -25,9 +27,22 @@ async function ready(check: () => Promise<void>): Promise<boolean> {
   }
 }
 
-export function createApi(check: () => Promise<void>, routes?: Routes) {
+export function createApi(check: () => Promise<void>, routes?: Routes, release?: ReleaseIdentity) {
   return createServer(async (req, res) => {
     const route = req.url?.split("?")[0];
+    // Read-only deployment proof, separate from customer authentication.
+    // Never return the issuer credential, public key, account or provider data.
+    if (route === "/api/v1/release-check") {
+      if (!release || req.url !== route) {send(res,404,{error:"not_found"});return;}
+      if (req.method !== "GET") {send(res,405,{error:"method_not_allowed"});return;}
+      if (req.headers.origin !== release.origin || req.headers["x-tando-client"] !== "web" ||
+          req.headers.cookie || req.headers.authorization ||
+          !trustedPushEdge(release.edgeKey,req.headers["x-tando-push-edge"])) {
+        send(res,403,{error:"forbidden"});return;
+      }
+      send(res,200,{revision:release.revision,webPush:release.webPushReady?"ready":"paused"});
+      return;
+    }
     if (route !== "/healthz" && route !== "/readyz") {
       try {
         if (routes && await routes(req, res, send)) return;
@@ -47,6 +62,7 @@ export function createApi(check: () => Promise<void>, routes?: Routes) {
       return;
     }
     if (route === "/healthz") {
+      if (release) res.setHeader("X-Tando-Revision", release.revision);
       send(res, 200, {status: "ok", service: "tando-api"});
       return;
     }

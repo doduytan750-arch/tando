@@ -14,6 +14,11 @@ rm -rf dist
 mkdir -p dist/src dist/node_modules/.prisma
 cp -R ../../backend/dist/src/. dist/src/
 cp service.mjs runtime.mjs dist/
+# Bind the actual checked-out revision to the shipped bundle, not a caller header.
+revision="$(git rev-parse HEAD)"
+[[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+if [ -n "${GITHUB_SHA:-}" ]; then test "$revision" = "$GITHUB_SHA"; fi
+printf 'export default "%s";\n' "$revision" > dist/revision.mjs
 # Bundle only the reviewed immutable baseline into production Compute.
 # This path matches the pinned migration's import.meta.url. No secrets stored.
 mkdir -p dist/scripts dist/prisma/migrations/20261130000000_initial
