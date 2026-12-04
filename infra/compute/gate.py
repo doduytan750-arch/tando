@@ -16,7 +16,7 @@ OWNER_ID = "362975011"
 # require a separately reviewed policy update, not merely a bot check.
 CODERABBIT_POLICY_BLOBS = {
     ".coderabbit.yaml": "6cecf5a9ad1edf0ae0bfcd346c3defa46d5cc518",
-    "AGENTS.md": "05a5da0a0e3025a1172f5beccb16165bb7b728a7",
+    "AGENTS.md": "b1baf10fd64564f419846d91a1500076236933cc",
 }
 CHECKS = {
     "backend", "flutter", "release-infra", "customer-web",

@@ -1,5 +1,7 @@
 import copy
+import hashlib
 import json
+from pathlib import Path
 import unittest
 
 import gate
@@ -21,6 +23,14 @@ EVENT = {
 }
 
 class ProductionGateTests(unittest.TestCase):
+    def test_review_policy_pins_match_repository_files(self):
+        root = Path(__file__).resolve().parents[2]
+        for path, expected in gate.CODERABBIT_POLICY_BLOBS.items():
+            with self.subTest(path=path):
+                data = (root / path).read_bytes()
+                blob = b"blob " + str(len(data)).encode("ascii") + b"\0" + data
+                self.assertEqual(hashlib.sha1(blob).hexdigest(), expected)
+
     def test_exact_command(self):
         self.assertEqual(gate.event_authorization(ENV, EVENT), (SHA, "maintainer", "42"))
         for value in ["/deploy preview", "/deploy production " + HEAD, "/deploy production\nrun", "/deploy production; echo x"]:
@@ -196,7 +206,8 @@ class CodeRabbitGateTests(unittest.TestCase):
             if "/contents/" in path:
                 name, ref = path.split("/contents/", 1)[1].split("?ref=")
                 self.assertEqual(ref, HEAD)
-                return {"type": "file", "sha": "0" * 40 if failure == "changed-policy" and name == ".coderabbit.yaml"
+                return {"type": "file", "sha": "0" * 40 if (failure == "changed-policy" and name == ".coderabbit.yaml")
+                        or (failure == "changed-agents-policy" and name == "AGENTS.md")
                         else gate.CODERABBIT_POLICY_BLOBS[name]}
             if "/check-runs?" in path:
                 c = copy.deepcopy(check)
@@ -265,7 +276,7 @@ class CodeRabbitGateTests(unittest.TestCase):
                         "failed-check", "skipped-review", "missing-check", "fake-bot", "human",
                         "stale-approval", "old-approval", "dismissed", "findings", "missing-approval",
                         "codex-finding", "codex-finding-then-failed", "codex-finding-then-other-head",
-                        "codex-missing-fields", "changed-policy", "missing-associations", "ambiguous-check",
+                        "codex-missing-fields", "changed-policy", "changed-agents-policy", "missing-associations", "ambiguous-check",
                         "empty-wrong-url-pr", "empty-wrong-url-repo", "empty-wrong-url-host",
                         "empty-wrong-url-scheme", "empty-missing-url", "empty-wrong-pr-number",
                         "empty-unmerged", "empty-wrong-pr-head", "empty-wrong-head-repo",
