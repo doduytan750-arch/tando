@@ -114,11 +114,12 @@ self.addEventListener("push", event => {
     if(self.navigator?.locks&&self.navigator.setAppBadge){
       await self.navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
         if(!lock)return;
-        let deadline;
+        let deadline,expired=false;
         try{
           await Promise.race([(async()=>{
-            if(await self.registration.pushManager.getSubscription())await self.navigator.setAppBadge();
-          })(),new Promise(resolve=>{deadline=setTimeout(resolve,1000);})]);
+            if(await self.registration.pushManager.getSubscription()&&!expired)
+              await self.navigator.setAppBadge();
+          })(),new Promise(resolve=>{deadline=setTimeout(()=>{expired=true;resolve();},1000);})]);
         }finally{clearTimeout(deadline);}
       });
     }
