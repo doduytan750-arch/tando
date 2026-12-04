@@ -87,6 +87,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
   static const _orderDomains={ReadDomain.orders,ReadDomain.history,ReadDomain.reports,ReadDomain.crm};
   String? registeredToken,registeredGeneration;
   Timer? timer;
+  void Function()? _stopWebPush;
   bool _preparingWebPush=false;
   String _webPushState='not_ready';
   bool get _browserAuth => !NativeChannel.available && widget.api is SessionManager &&
@@ -112,6 +113,9 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh();
       });
     }
+    if(_browserAuth)_stopWebPush=browserListenPush((){
+      if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
+    });
     if(supportsNativeAuth(api)||_browserAuth){
       timer=Timer.periodic(const Duration(seconds:120),(_){
         if(mounted&&WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed)refresh(force:true);
@@ -146,7 +150,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
     });
   }
   @override
-  void dispose(){timer?.cancel();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void dispose(){timer?.cancel();_stopWebPush?.call();unawaited(_changes?.cancel());PushDevice.stopListening(this);WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<bool> register()async{
     if(registering||!supportsNativeAuth(widget.api))return false;
     registering=true;
@@ -257,7 +261,7 @@ class _NotificationBellState extends State<NotificationBell> with WidgetsBinding
         _=>'Chưa đăng ký được thông báo. Thử lại.',
       };
     }
-    if(!supportsNativeAuth(widget.api))return 'Thiết bị này chưa hỗ trợ thông báo đẩy.';
+    if(!supportsNativeAuth(widget.api))return 'Thông báo đẩy chỉ có ở bản ứng dụng thật.';
     if(!await PushDevice.permission())return 'Chưa cấp quyền thông báo. Kiểm tra quyền trong Cài đặt Android.';
     return await register()?'Đã đăng ký thiết bị nhận thông báo.':'Chưa đăng ký được Firebase. Thử lại hoặc kiểm tra cấu hình.';
   }
