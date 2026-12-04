@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && github.event.comment.body == format('/deploy web production {0}', github.sha) && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && (github.event.comment.body == format('/deploy web production {0}', github.sha) || github.event.comment.body == format('/deploy web production {0} paused', github.sha)) && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     concurrency:
       group: tando-customer-web-production
       cancel-in-progress: false

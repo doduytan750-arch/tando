@@ -30,8 +30,16 @@ def verify_api_receipt(sha, get=api):
         page += 1
     raise RuntimeError("matching reviewed production API and smoke receipt required")
 
+def expected_push_state(env, event):
+    """Only an explicit exact-SHA owner command may authorize paused push."""
+    sha = env.get("GITHUB_SHA", "")
+    body = (event.get("comment") or {}).get("body")
+    return "paused" if body == "/deploy web production " + sha + " paused" else "ready"
+
 def verify_web_release(env, event, get=api):
-    sha, actor, actor_id = event_authorization(env, event, command="/deploy web production", require_sha=True)
+    state = expected_push_state(env, event)
+    suffix = " paused" if state == "paused" else ""
+    sha, actor, actor_id = event_authorization(env, event, command="/deploy web production", require_sha=True, suffix=suffix)
     require(actor_id == OWNER_ID, "Pages production requires repository owner")
     verify_release(sha, actor, actor_id, get)
     verify_api_receipt(sha, get)
@@ -42,7 +50,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
             event = json.load(f)
         verify_web_release(os.environ, event)
-        print("Exact reviewed main, owner command and API deployment verified")
+        print("Exact reviewed main, owner command and API deployment verified; expected Web Push:", expected_push_state(os.environ, event))
     except Exception as exc:
         print("Pages production blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
         sys.exit(1)

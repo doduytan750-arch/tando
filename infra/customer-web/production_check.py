@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES
+from production_gate import expected_push_state
 
 ORIGIN = "https://tando-web-4kk.pages.dev"
 ACCOUNT = "5ee87140bed4c1c37a2f66dfee6436eb"
@@ -118,15 +119,17 @@ def verify_project(expected_api):
     require(isinstance(json.loads(body).get("error"), str), "unexpected upstream auth response")
     print("Production Pages target and upstream auth contract verified")
 
-def verify_edge_proof(revision):
+def verify_edge_proof(revision, expected_state="ready"):
+    require(expected_state in ("ready", "paused"), "invalid expected Web Push state")
     status, headers, body = request(ORIGIN + "/api/v1/release-check", {"X-Tando-Client": "web"}, limit=4096)
     require(status == 200 and "no-store" in headers.get("Cache-Control", ""),
             "Pages-to-Compute issuer authentication failed")
     proof = json.loads(body)
     require(proof.get("revision") == revision, "Pages is serving a different Compute revision")
-    require(proof.get("webPush") == "ready", "Web Push paused; production push acceptance not satisfied")
+    require(proof.get("webPush") == expected_state,
+            "Web Push state differs from explicitly authorized " + expected_state + " mode")
 
-def smoke(directory):
+def smoke(directory, expected_state="ready"):
     prefix = verify_package(directory)
     directory = Path(directory)
     # The canonical production host (never deployment/preview alias) must
@@ -162,8 +165,15 @@ def smoke(directory):
             and isinstance(json.loads(body).get("error"), str), "production auth proxy/upstream failed")
     # Actual Pages Functions must authenticate using the bound edge credential
     # and observe the same live Compute revision, not only a historic receipt.
-    verify_edge_proof(expected_revision())
-    print("Production smoke passed:", prefix)
+    verify_edge_proof(expected_revision(), expected_state)
+    print("Production smoke passed:", prefix, "Web Push:", expected_state)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("### Customer PWA production smoke passed\n\n")
+            summary.write("Build: `" + expected_revision() + "`\n\nAsset base: `" + prefix + "`\n\n")
+            summary.write("Web Push: **" + expected_state + "** (configuration proof only).\n\n")
+            if expected_state == "paused":
+                summary.write("Containment release: push acceptance remains pending.\n")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -176,10 +186,12 @@ if __name__ == "__main__":
         elif args.mode == "project":
             verify_project(os.environ.get("TANDO_API_ORIGIN"))
         else:
+            with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+                state = expected_push_state(os.environ, json.load(f))
             # Allow CDN propagation; no redeploy or preview fallback.
             for attempt in range(6):
                 try:
-                    smoke(args.directory)
+                    smoke(args.directory, state)
                     break
                 except (RuntimeError, OSError, ValueError):
                     if attempt == 5:

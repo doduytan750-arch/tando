@@ -24,9 +24,14 @@ class ReleaseProofTests(unittest.TestCase):
                 {"revision": revision, "webPush": state}).encode())
         reply()
         verify_edge_proof(SHA)
+        reply(state="paused")
+        verify_edge_proof(SHA, "paused")
+        reply()
+        with self.assertRaisesRegex(RuntimeError, "state differs"):
+            verify_edge_proof(SHA, "paused")
         for revision, state, status, error in [
             ("b" * 40, "ready", 200, "revision"),
-            (SHA, "paused", 200, "paused"),
+            (SHA, "paused", 200, "state differs"),
             (SHA, "ready", 503, "authentication"),
         ]:
             reply(revision, state, status)
