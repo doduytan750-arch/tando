@@ -111,3 +111,22 @@ test("existing subscription renews only with granted permission and current gene
   storage.set(fence,"blocked:"+gen);
   assert.equal(await ctx.tandoWebPushRenew(handle),"not_ready");
 });
+
+test("late worker subscription lookup cannot set a badge after releasing the cookie lock",async()=>{
+  const source=(await readFile(new URL("./tando-sw.js",import.meta.url),"utf8")).replace("__TANDO_PRECACHE__","[]");
+  const handlers=new Map();
+  let lookup,timeout,work,badges=0;
+  const self={
+    addEventListener:(name,fn)=>handlers.set(name,fn),
+    registration:{showNotification:async()=>{},pushManager:{getSubscription:()=>new Promise(r=>{lookup=r;})}},
+    navigator:{locks:{request:async(_,opts,fn)=>fn({})},setAppBadge:async()=>{badges++;}},
+    clients:{matchAll:async()=>[]}
+  };
+  runInNewContext(source,{self,setTimeout:fn=>{timeout=fn;return 1;},clearTimeout:()=>{}});
+  handlers.get("push")({waitUntil:p=>{work=p;}});
+  timeout();
+  await work;
+  lookup({endpoint:"https://web.push.apple.com/fixture"});
+  await Promise.resolve();
+  assert.equal(badges,0);
+});
