@@ -1,4 +1,4 @@
-import {createPrivateKey,createPublicKey,sign} from "node:crypto";
+import {createPrivateKey,createPublicKey,sign,timingSafeEqual} from "node:crypto";
 import type {IncomingMessage,ServerResponse} from "node:http";
 import type {PrismaClient} from "@prisma/client";
 import {authenticatedAccount} from "./accounts";
@@ -7,6 +7,15 @@ import {field,json,keys} from "./request-fields";
 import type {PushSender} from "./push-worker";
 
 export const webTokenPrefix="webpush.";
+export const webPushLeaseMs=7*24*60*60*1000;
+const renewMs=12*60*60*1000;
+export function validPushEdgeKey(value:unknown):value is string {
+  return typeof value==="string"&&/^[a-f0-9]{64}$/.test(value);
+}
+export function trustedPushEdge(expected:string|undefined,supplied:unknown):boolean {
+  return validPushEdgeKey(expected)&&validPushEdgeKey(supplied)&&
+    timingSafeEqual(Buffer.from(expected,"hex"),Buffer.from(supplied,"hex"));
+}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const subject="https://tando-web-4kk.pages.dev";
 const b64=(data:unknown)=>Buffer.from(JSON.stringify(data)).toString("base64url");
@@ -75,10 +84,13 @@ export function createWebPushSender(raw:string|undefined,request:typeof fetch=fe
 }
 
 type Send=(res:ServerResponse,status:number,data:Record<string,unknown>)=>void;
-export function webPushRoutes(db:PrismaClient,neon:NeonAuth,config:WebPushConfig|null){
+export function webPushRoutes(db:PrismaClient,neon:NeonAuth,config:WebPushConfig|null,edgeKey?:string){
   return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
     const action=req.url?.split("?")[0]?.slice("/api/v1/me/web-push/".length);
     if(action!=="config"&&action!=="register"&&action!=="revoke")return false;
+    // Origin, cookie and login-id alone cannot authenticate the Pages issuer
+    // on the publicly reachable Compute endpoint. No browser receives this key.
+    if(!trustedPushEdge(edgeKey,req.headers["x-tando-push-edge"]))throw new ApiError(403,"forbidden");
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req),gen=req.headers["x-tando-login-id"];
     if(req.headers["x-tando-client"]!=="web"||typeof gen!=="string"||!uuid.test(gen)||!token)
@@ -103,7 +115,9 @@ export function webPushRoutes(db:PrismaClient,neon:NeonAuth,config:WebPushConfig
       const old=matches.find(d=>d.id===gen),other=matches.find(d=>d.token===encoded);
       if(other&&other.id!==gen||old&&(old.userId!==user.id||old.channel!=="CUSTOMER"||!old.token.startsWith(webTokenPrefix)))
         throw new ApiError(400,"device_conflict");
-      if(old?.active&&old.token===encoded)return;
+      // A lost cookie + failed unsubscribe/revoke must not keep sending
+      // indefinitely. Renew only through a current authenticated browser.
+      if(old?.active&&old.token===encoded&&old.updatedAt.getTime()>=Date.now()-renewMs)return;
       const data={userId:user.id,channel:"CUSTOMER" as const,token:encoded,active:true};
       await tx.deviceToken.upsert({where:{id:gen},create:{id:gen,...data},update:data});
     });
