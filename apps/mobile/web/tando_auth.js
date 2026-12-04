@@ -30,7 +30,11 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         // deadline. A reachable endpoint gets its full network budget.
         clearTimeout(timer);
         try{globalThis.tandoOfflineFence?.("logout",handle);}catch(_){}
+        try{await globalThis.tandoWebPushCleanup?.("logout",handle);}catch(_){}
       }
+      if(path==="/api/v1/me/web-push/register" &&
+          globalThis.tandoWebPushRegisterAllowed?.(handle)!==true)
+        return failure(409,"session_changed");
       const purged=logout?await purge("purge",handle):null;
       if(logout)timer=setTimeout(()=>controller.abort(),30000);
       const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
@@ -65,14 +69,17 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         if (!data || typeof data !== "object" || Array.isArray(data)) return failure(503, "invalid_response");
         // IDB scope changes share the cookie request lock.
         try {
-          if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string")
+          if (response.ok && (path === "/api/v1/auth/login" || path === "/api/v1/me") && typeof data.session === "string"){
             await globalThis.tandoOfflineRequest?.("activate", data.session, "", null);
+            await globalThis.tandoWebPushSession?.(data.session);
+          }
         } catch (_) {}
         if(response.ok&&logout&&data.ok===true){
           const absent=data.outcome==="expired"||data.outcome==="absent";
           let cleaned=purged??await purge("purge",handle);
           if(absent){
             try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
+            try{await globalThis.tandoWebPushCleanup?.("absent",null);}catch(_){}
             // A bound purge intentionally preserves mismatched data before
             // knowing whether a newer cookie exists. Once the edge confirms
             // absence, there is no replacement session to protect.
@@ -87,6 +94,7 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         // device clear must check this result before acknowledging cleanup.
         if (response.ok && path === "/api/v1/auth/session" && data.session === null) {
           try{globalThis.tandoOfflineFence?.("absent",null);}catch(_){}
+          try{await globalThis.tandoWebPushCleanup?.("absent",null);}catch(_){}
           data.offlineCleanupConfirmed = !!await purge("purgeAbsent",null);
         }
         return JSON.stringify({status: response.status, body: data});
