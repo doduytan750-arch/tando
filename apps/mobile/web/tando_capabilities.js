@@ -1,0 +1,161 @@
+// Browser-only, no native permissions, storage of order data, or background GPS.
+(() => {
+  const generationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const scopePattern = /^web\.[A-Za-z0-9_-]{1,100}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const bindingKey = "tando.push.generation.v1";
+  const fenceKey = "tando.offline.generation.v1";
+  const generation = handle => typeof handle === "string" && scopePattern.test(handle) ? handle.slice(-36) : null;
+  const read = key => {try{return localStorage.getItem(key);}catch{return null;}};
+  const active = handle => !!generation(handle) && read(fenceKey) === "active:" + generation(handle);
+  const bounded = (promise, ms = 5000) => {
+    let timer;
+    return Promise.race([promise, new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})])
+      .finally(()=>clearTimeout(timer));
+  };
+  const clearBadge = async () => {try{await navigator.clearAppBadge?.();}catch{}};
+  let prepared = null, enabling = false;
+  const webPush = () => isSecureContext && !!navigator.serviceWorker && !!navigator.locks &&
+    typeof PushManager !== "undefined" && typeof Notification !== "undefined";
+
+  globalThis.tandoWebCapability = name => isSecureContext &&
+    (name === "location" ? !!navigator.geolocation : name === "share");
+  globalThis.tandoWebLocation = () => new Promise(resolve => {
+    if (!isSecureContext || !navigator.geolocation) {resolve("null");return;}
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+      const {latitude,longitude} = coords;
+      resolve(Number.isFinite(latitude)&&Math.abs(latitude)<=90&&Number.isFinite(longitude)&&Math.abs(longitude)<=180
+        ? JSON.stringify({latitude,longitude}) : "null");
+    }, () => resolve("null"), {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  });
+
+  // Render the authorized receipt text only, synchronously so Safari's
+  // transient activation is still available for navigator.share.
+  function receiptImage(text) {
+    if(typeof text!=="string"||!text||text.length>24000)throw Error("receipt size");
+    const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+    if(!ctx)throw Error("canvas");
+    const width=720,pad=32,lineHeight=32;
+    const lines=[];
+    for(const [index,paragraph] of text.split("\n").entries()){
+      const bold=index===0||paragraph.startsWith("TỔNG CỘNG:")||paragraph==="MẶT HÀNG";
+      const font=(bold?"bold ":"")+"24px system-ui, sans-serif";
+      ctx.font=font;
+      let current="";
+      // Wrap even an unbroken long Google Maps URL or SKU.
+      for(const char of paragraph){
+        if(current && ctx.measureText(current+char).width>width-2*pad){
+          lines.push({text:current,font,bold});current="";
+        }
+        current+=char;
+      }
+      lines.push({text:current,font,bold});
+      if(lines.length>280)throw Error("receipt height");
+    }
+    canvas.width=width;canvas.height=2*pad+lines.length*lineHeight;
+    ctx.fillStyle="#ffffff";ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.textBaseline="top";
+    lines.forEach((line,i)=>{
+      ctx.font=line.font;ctx.fillStyle=line.bold?"#18764c":"#172c21";
+      ctx.fillText(line.text,pad,pad+i*lineHeight);
+    });
+    const data=canvas.toDataURL("image/png");
+    if(!data.startsWith("data:image/png;base64,"))throw Error("image");
+    const bytes=Uint8Array.from(atob(data.slice(data.indexOf(",")+1)),c=>c.charCodeAt(0));
+    return new File([bytes],"tan-do-don-hang.png",{type:"image/png"});
+  }
+  globalThis.tandoWebShare = async (text,image) => {
+    try{
+      if(typeof text!=="string"||!text||text.length>24000)return "failed";
+      if(!image){
+        if(typeof navigator.share!=="function")return "unsupported";
+        await navigator.share({title:"Tân Đô — Đơn hàng",text});
+        return "shared";
+      }
+      const file=receiptImage(text);
+      if(navigator.share && navigator.canShare?.({files:[file]})){
+        await navigator.share({files:[file],title:"Tân Đô — Đơn hàng"});
+        return "shared";
+      }
+      // Download is an explicit user-requested action, not an automatic
+      // fallback after a canceled or rejected native share sheet.
+      const url=URL.createObjectURL(file);
+      const link=document.createElement("a");
+      link.href=url;link.download=file.name;document.body.append(link);
+      try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+      return "download";
+    }catch(error){return error?.name==="AbortError"?"cancelled":"failed";}
+  };
+
+  // This hook is called only under the existing cookie/session Web Lock.
+  // A stale logout must not unsubscribe a replacement login.
+  globalThis.tandoWebPushCleanup = async (mode,handle) => {
+    const gen=generation(handle), bound=read(bindingKey);
+    if(mode!=="absent" && (!gen || bound!==gen))return;
+    if(prepared&&(mode==="absent"||prepared.handle===handle))prepared=null;
+    await clearBadge();
+    if(!navigator.serviceWorker)return;
+    try{
+      const reg=await bounded(navigator.serviceWorker.getRegistration("/"));
+      const sub=reg&&await bounded(reg.pushManager?.getSubscription());
+      if(sub&&!await bounded(sub.unsubscribe()))return;
+      if(mode==="absent"||read(bindingKey)===gen)localStorage.removeItem(bindingKey);
+    }catch{} // Backend revocation and generic payload provide separate protection.
+  };
+
+  // Fetch configuration and registration before the permission gesture. The
+  // public key is not a credential. No permission request occurs here.
+  globalThis.tandoWebPushPrepare = async (handle,publicKey) => {
+    if(!webPush()||!active(handle)||!/^[A-Za-z0-9_-]{87}$/.test(publicKey))return "unsupported";
+    try{
+      const key=Uint8Array.from(atob(publicKey.replace(/-/g,"+").replace(/_/g,"/")+"="),c=>c.charCodeAt(0));
+      if(key.length!==65||key[0]!==4)return "unconfigured";
+      const reg=await bounded(navigator.serviceWorker.getRegistration("/"));
+      if(!reg?.active||!reg.pushManager||!active(handle))return "not_ready";
+      // Never reuse a subscription from another login. Serialize cleanup with
+      // login/logout and leave no endpoint in storage.
+      const ready=await navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
+        if(!lock||!active(handle))return false;
+        const old=await bounded(reg.pushManager.getSubscription());
+        if(old && read(bindingKey)!==generation(handle)){
+          if(!await bounded(old.unsubscribe()))return false;
+        }
+        return active(handle);
+      });
+      if(!ready)return "not_ready";
+      prepared={handle,reg,key};return "ready";
+    }catch{return "not_ready";}
+  };
+
+  globalThis.tandoWebPushEnable = async handle => {
+    if(!webPush())return "unsupported";
+    if(Notification.permission==="denied")return "denied";
+    if(enabling||!prepared||prepared.handle!==handle||!active(handle))return "not_ready";
+    const {reg,key}=prepared;
+    enabling=true;
+    try{
+      const gen=generation(handle);
+      // subscribe() itself prompts in the direct tap handler; no network,
+      // worker-ready or permission await before it. Remember only generation.
+      localStorage.setItem(bindingKey,gen);
+      if(read(bindingKey)!==gen)return "failed";
+      const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+      if(!active(handle)||read(bindingKey)!==gen)return "session_changed";
+      const result=JSON.parse(await globalThis.tandoBrowserRequest(
+        "/api/v1/me/web-push/register","POST",JSON.stringify({endpoint:sub.endpoint}),handle));
+      return result.status===200&&result.body?.ok===true?"enabled":"failed";
+    }catch(error){return Notification.permission==="denied"?"denied":"failed";}
+    finally{enabling=false;}
+  };
+
+  globalThis.tandoWebBadge = async (handle,count) => {
+    if(!navigator.locks||!Number.isSafeInteger(count)||count<0)return "unsupported";
+    try{
+      return await navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
+        if(!lock||!active(handle))return "not_ready";
+        if(count===0)await clearBadge();
+        else if(navigator.setAppBadge)await navigator.setAppBadge(Math.min(count,999));
+        return "ok";
+      });
+    }catch{return "unsupported";}
+  };
+})();
