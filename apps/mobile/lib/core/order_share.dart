@@ -6,6 +6,7 @@ import 'order_presentation.dart';
 import 'ordering_panel.dart' show orderStatus, orderTime;
 import 'ui_feedback.dart';
 import 'platform/native_channel.dart';
+import 'platform/web_capabilities.dart';
 
 typedef _Field = ({String label, String value});
 typedef _Line = ({String text, String style});
@@ -127,8 +128,26 @@ class _ShareDialogState extends State<_ShareDialog>{
       if(mounted)tandoToast(context,'Đã sao chép nội dung.');
     }catch(_){if(mounted)tandoToast(context,'Không sao chép được nội dung.',error:true);}
   }
+  Future<void> shareBrowser(bool image)async{
+    if(busy||!browserSharingAvailable)return;
+    final text=receipt.text;
+    setState(()=>busy=true);
+    try{
+      final result=await browserShare(text,image);
+      if(!mounted)return;
+      if(result=='download')tandoToast(context,'Đã yêu cầu tải ảnh PNG.');
+      else if(result!='shared'&&result!='cancelled'){
+        tandoToast(context,image?'Không xuất được ảnh. Hãy sao chép text.':
+          'Trình duyệt không chia sẻ được. Hãy chọn Sao chép.',error:true);
+      }
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
   Future<void> file(String format)async{
-    if(!NativeChannel.available||busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
+    if(!NativeChannel.available){
+      if(format=='png')await shareBrowser(true);
+      return;
+    }
+    if(busy||(format!='png'&&(!widget.admin||format!='pdf')))return;
     final arguments=receipt.fileArguments(format);
     setState(()=>busy=true);
     try{await utilityChannel.invokeMethod<void>('shareOrder',arguments);}
@@ -151,7 +170,8 @@ class _ShareDialogState extends State<_ShareDialog>{
   Widget _footer(){
     final buttons=[
       _button(Icons.copy,'Sao chép',copy),
-      if(NativeChannel.available)_button(Icons.image_outlined,'Ảnh PNG',()=>file('png')),
+      if(browserSharingAvailable)_button(Icons.share_outlined,'Chia sẻ text',()=>shareBrowser(false)),
+      if(NativeChannel.available||browserSharingAvailable)_button(Icons.image_outlined,'Ảnh PNG',()=>file('png')),
       if(NativeChannel.available&&widget.admin)_button(Icons.picture_as_pdf_outlined,'File PDF',()=>file('pdf')),
       if(NativeChannel.available&&widget.zalo!=null)_button(Icons.chat_outlined,'Mở Zalo khách',()=>openContact(context,widget.zalo!,'zalo')),
     ];
