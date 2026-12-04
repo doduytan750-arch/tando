@@ -110,3 +110,28 @@ test("reject admin login and unexpected upstream credential channels; OTP routes
     assert.equal(result.status,200);assert.equal(result.headers.get("set-cookie"),null);
   }
 });
+
+
+test("Web Push generation comes from matched cookie; stale tabs cannot bind or revoke",async()=>{
+  const gen="12345678-1234-4234-8234-123456789abc";
+  const other="abcdefab-1234-4234-8234-123456789abc";
+  const headers={"Cookie":cookie+"=customer1:"+gen+":fixture.signed",
+    "X-Tando-Account":"customer1","X-Tando-Login-Id":gen};
+  const endpoint="https://web.push.apple.com/"+"a".repeat(40);
+  let calls=0;
+  const upstream=async(url,init)=>{
+    calls++;
+    assert.equal(init.headers.get("x-tando-login-id"),gen);
+    assert.equal(init.headers.get("x-tando-account"),"customer1");
+    assert.equal(init.headers.get("cookie"),cookie+"=fixture.signed");
+    assert.ok(url.startsWith(env.TANDO_API_ORIGIN+"/api/v1/me/web-push/"));
+    return Response.json({ok:true});
+  };
+  assert.equal((await handleRequest(request("/api/v1/me/web-push/register",
+    {method:"POST",body:{endpoint},headers}),env,upstream)).status,200);
+  for(const action of ["register","revoke"]){
+    assert.equal((await handleRequest(request("/api/v1/me/web-push/"+action,
+      {method:"POST",headers:{...headers,"X-Tando-Login-Id":other}}),env,upstream)).status,401);
+  }
+  assert.equal(calls,1);
+});
