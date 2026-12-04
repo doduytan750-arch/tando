@@ -32,6 +32,12 @@ jobs:
         run: python3 infra/compute/turso_gate.py
   database:
     needs: gate
+    outputs:
+      release_mode: ${{ steps.recheck.outputs.mode }}
+      sales_verify_outcome: ${{ steps.sales_verify.outcome }}
+      sales_verify_smoke_outcome: ${{ steps.sales_verify_smoke.outcome }}
+      migration_outcome: ${{ steps.migration.outcome }}
+      sales_migrate_smoke_outcome: ${{ steps.sales_migrate_smoke.outcome }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -95,6 +101,7 @@ jobs:
           TANDO_INITIAL_CATALOG: ${{ secrets.TANDO_INITIAL_CATALOG }}
         run: node scripts/initial-catalog.mjs "$MODE"
       - name: Inspect or apply a pinned migration to the fixed Turso database
+        id: migration
         if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog'
         working-directory: backend
         env:
@@ -132,17 +139,20 @@ jobs:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish
       - name: Verify existing combined sales schema and receipts (read only)
+        id: sales_verify
         if: steps.recheck.outputs.mode == 'verify-sales-polish'
         working-directory: backend
         env:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: node scripts/turso-production.mjs verify-sales-polish
       - name: Verify deployed combined sales API after combined sales verification
+        id: sales_verify_smoke
         if: steps.recheck.outputs.mode == 'verify-sales-polish'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish
       - name: Verify deployed combined sales API after combined sales migration
+        id: sales_migrate_smoke
         if: steps.recheck.outputs.mode == 'migrate-sales-polish'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
@@ -172,3 +182,33 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
+  sales-release-proof:
+    # Other maintenance commands must never produce an APK release receipt.
+    needs: [gate, database]
+    if: needs.gate.outputs.mode == 'verify-sales-polish' || needs.gate.outputs.mode == 'migrate-sales-polish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require successful exact-mode schema operation and post-operation smoke
+        env:
+          MODE: ${{ needs.gate.outputs.mode }}
+          RECHECKED_MODE: ${{ needs.database.outputs.release_mode }}
+          VERIFY_OUTCOME: ${{ needs.database.outputs.sales_verify_outcome }}
+          VERIFY_SMOKE_OUTCOME: ${{ needs.database.outputs.sales_verify_smoke_outcome }}
+          MIGRATION_OUTCOME: ${{ needs.database.outputs.migration_outcome }}
+          MIGRATION_SMOKE_OUTCOME: ${{ needs.database.outputs.sales_migrate_smoke_outcome }}
+        run: |
+          set -euo pipefail
+          test "$MODE" = "$RECHECKED_MODE"
+          case "$MODE" in
+            verify-sales-polish)
+              test "$VERIFY_OUTCOME" = success
+              test "$VERIFY_SMOKE_OUTCOME" = success
+              ;;
+            migrate-sales-polish)
+              test "$MIGRATION_OUTCOME" = success
+              test "$MIGRATION_SMOKE_OUTCOME" = success
+              ;;
+            *) exit 1 ;;
+          esac
