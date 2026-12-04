@@ -84,6 +84,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   const isSession = auth === "session";
   const isAuth = authPaths.has(auth) || isSession;
   const isCustomer = path === "/api/v1/me" || path.startsWith("/api/v1/me/") || path.startsWith("/api/v1/catalog/");
+  const isWebPush = ["/api/v1/me/web-push/config","/api/v1/me/web-push/register","/api/v1/me/web-push/revoke"].includes(path);
   if ((!isAuth && !isCustomer) || path.startsWith("/api/v1/me/devices/"))
     return fail(404,"not_found");
   if (!methods.has(method) || (isSession ? method !== "GET" : isAuth && method !== "POST"))
@@ -135,6 +136,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   if ((isCustomer || auth === "logout") && current) {
     headers.set("Cookie",COOKIE + "=" + current.token);
     headers.set("X-Tando-Account",current.id);
+    if(isWebPush)headers.set("X-Tando-Login-Id",current.generation);
   }
   try {
     const upstream = await fetcher(api + path,{method,headers,body,redirect:"error",
