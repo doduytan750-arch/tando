@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {generateKeyPairSync,verify} from "node:crypto";
-import {createWebPushSender,webToken,decodeWebToken,pushEndpoint} from "../src/web-push";
+import {createWebPushSender,webToken,decodeWebToken,pushEndpoint,trustedPushEdge,webPushLeaseMs} from "../src/web-push";
+import {deliverPushBatch} from "../src/push-worker";
+import {createDb} from "../src/db";
+import {readConfig} from "../src/config";
+import {randomUUID} from "node:crypto";
 
 test("Web Push allows only browser capability endpoints and authenticates an empty payload",async()=>{
   const endpoint="https://web.push.apple.com/"+"a".repeat(40);
@@ -39,4 +43,43 @@ test("Web Push allows only browser capability endpoints and authenticates an emp
   assert.equal(await config.sender({...message,channel:"ADMIN"}),"unregistered");
   assert.equal(calls,2);
   assert.equal(createWebPushSender(undefined),null);
+});
+
+test("only the configured Pages issuer is trusted",()=>{
+  const secret="a".repeat(64);
+  assert.equal(trustedPushEdge(secret,secret),true);
+  for(const invalid of [undefined,secret.slice(1),"b".repeat(64),[secret],secret.toUpperCase()]){
+    assert.equal(trustedPushEdge(secret,invalid),false);
+  }
+  assert.equal(trustedPushEdge(undefined,secret),false);
+});
+test("disabled Web Push preserves pending attempts; orphaned browser lease expires",async()=>{
+  const config=readConfig(process.env);
+  assert.ok(config.url.startsWith("file:"));
+  const db=createDb(config),now=new Date();
+  const unique=randomUUID();
+  const user=await db.user.create({data:{authSubject:unique,email:unique+"@webpush.example.invalid"}});
+  const deviceId=randomUUID(),expiredId=randomUUID();
+  try{
+    await db.deviceToken.create({data:{id:deviceId,userId:user.id,token:webToken("https://web.push.apple.com/"+unique.replaceAll("-","")+"a"),channel:"CUSTOMER",active:true,updatedAt:new Date(now.getTime()-1000)}});
+    await db.deviceToken.create({data:{id:expiredId,userId:user.id,token:webToken("https://web.push.apple.com/"+unique.replaceAll("-","")+"b"),channel:"CUSTOMER",active:true,updatedAt:new Date(now.getTime()-webPushLeaseMs-1000)}});
+    const n=await db.notification.create({data:{userId:user.id,kind:"ORDER_STATUS",title:"synthetic",body:"synthetic",dedupeKey:unique,createdAt:now}});
+    await db.pushDelivery.create({data:{notificationId:n.id,deviceId,nextAttemptAt:now}});
+    const seen:string[]=[];
+    const send=async (message:{token:string})=>{seen.push(message.token);return "accepted" as const;};
+    await deliverPushBatch(db,send,now,false);
+    const paused=await db.pushDelivery.findUniqueOrThrow({where:{notificationId_deviceId:{notificationId:n.id,deviceId}}});
+    assert.equal(paused.state,"PENDING");assert.equal(paused.attempts,0);
+    assert.equal(seen.some(token=>token.startsWith("webpush.")),false);
+    await deliverPushBatch(db,send,now,true);
+    const delivered=await db.pushDelivery.findUniqueOrThrow({where:{notificationId_deviceId:{notificationId:n.id,deviceId}}});
+    assert.equal(delivered.state,"SENT");
+    assert.equal(await db.pushDelivery.count({where:{notificationId:n.id,deviceId:expiredId}}),0);
+  }finally{
+    await db.pushDelivery.deleteMany({where:{notification:{is:{userId:user.id}}}});
+    await db.notification.deleteMany({where:{userId:user.id}});
+    await db.deviceToken.deleteMany({where:{userId:user.id}});
+    await db.user.delete({where:{id:user.id}});
+    await db.$disconnect();
+  }
 });
