@@ -22,8 +22,10 @@ body { font: 15px system-ui, -apple-system, sans-serif; }
 #tando-install p { margin: 8px 0; }
 #tando-update { color: #24593b; font-weight: 600; }
 #tando-app { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
+#tando-flutter { position: absolute; inset: 0; }
 #tando-splash {
   position: absolute;
+  z-index: 1;
   inset: 0;
   display: flex;
   flex-direction: column;
