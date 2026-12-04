@@ -17,6 +17,9 @@ def authorize(env, event):
     if body == "/turso inspect " + sha:
         mode = "inspect"
         args = gate.event_authorization(env, event, command="/turso inspect", require_sha=True)
+    elif body == "/turso audit-catalog " + sha:
+        mode = "audit-catalog"
+        args = gate.event_authorization(env, event, command="/turso audit-catalog", require_sha=True)
     elif body == "/turso check-catalog " + sha:
         mode = "check-catalog"
         args = gate.event_authorization(env, event, command="/turso check-catalog", require_sha=True)

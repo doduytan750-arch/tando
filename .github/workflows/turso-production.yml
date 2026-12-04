@@ -100,9 +100,15 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
           TANDO_INITIAL_CATALOG: ${{ secrets.TANDO_INITIAL_CATALOG }}
         run: node scripts/initial-catalog.mjs "$MODE"
+      - name: Audit all catalog data (read only, aggregate counts)
+        if: steps.recheck.outputs.mode == 'audit-catalog'
+        working-directory: backend
+        env:
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+        run: node scripts/catalog-audit.mjs
       - name: Inspect or apply a pinned migration to the fixed Turso database
         id: migration
-        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog'
+        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog' && steps.recheck.outputs.mode != 'audit-catalog'
         working-directory: backend
         env:
           MODE: ${{ steps.recheck.outputs.mode }}

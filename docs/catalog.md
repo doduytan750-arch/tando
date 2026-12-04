@@ -61,3 +61,19 @@ no automatic photo scanning or access. Deploy Worker from reviewed exact main af
 create/verify private bucket and no previews, smoke /health and unauthorized upload, then
 verify catalog images using an authorized real admin device without creating fake production
 catalog data. Production deployment, migration, and both APK releases remain separate steps.
+
+## Read-only production catalog audit
+
+After exact-head PR CI and trusted review, merge and verify main CI. The owner can run
+`/turso audit-catalog <full-main-SHA>` in Issue #1. This existing maintenance workflow
+uses the fixed Turso target and a read transaction, verifies the catalog schema receipts,
+and reads only the four catalog tables. It needs neither the original seed payload nor a
+production deployment. It reports only aggregate counts: app validation blockers,
+API/identity compatibility, duplicate codes and combinations, prices, relationships,
+active flags, and image-key format. Zero prices and inherited prices are counted separately;
+image object availability is not checked. The initial import remains unchanged.
+No raw SKU, name, price, row ID, image key or customer data may enter public logs, CI fixtures,
+issues or artifacts. If counts are nonzero, identify the matching records privately in the
+Turso console before planning a repair. A clean result rules out the audited stored-data
+conditions at that snapshot; it does not reproduce the user's unsaved Flutter form or
+verify an installed APK. No SQL input, schema changes, data changes, release or deployment.
