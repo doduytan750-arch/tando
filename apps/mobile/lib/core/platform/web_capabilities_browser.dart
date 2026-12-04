@@ -29,8 +29,9 @@ Future<String> browserShare(String text,bool image) async {
   try{return (await _share(text,image).toDart).toDart;}
   catch(_){return 'failed';}
 }
-Future<void> browserPreparePush(String handle,String publicKey) async {
-  try{await _prepare(handle,publicKey).toDart;}catch(_){}
+Future<String> browserPreparePush(String handle,String publicKey) async {
+  try{return (await _prepare(handle,publicKey).toDart).toDart;}
+  catch(_){return 'not_ready';}
 }
 Future<String> browserEnablePush(String handle) async {
   try{return (await _enable(handle).toDart).toDart;}
