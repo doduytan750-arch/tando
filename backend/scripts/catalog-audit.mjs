@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
-import { inspect, reviewedPlan, databaseToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
+import { inspect, reviewedPlan, resolveMigrationToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
 
 // This diagnostic uses the existing owner-authorized production connection.
 // The only catalog operations are fixed SELECTs inside a read transaction.
@@ -135,26 +135,16 @@ export async function auditCatalog(client,plan=reviewedPlan()) {
   } finally {tx.close();}
 }
 
-// Never exchange a platform credential or use the migration token in this job.
-// A locally decoded claim is a conservative configuration check, not signature
-// verification: Turso validates the actual token against the fixed database.
-export function readOnlyCatalogToken(raw){
-  const token=databaseToken(raw);
-  let claims;
-  try { claims=JSON.parse(Buffer.from(token.split(".")[1],"base64url").toString("utf8")); }
-  catch { throw new Error("Catalog audit requires a dedicated read-only database token."); }
-  const scoped=claims?.p;
-  const legacyReadOnly=claims?.a==="ro"&&scoped===undefined;
-  const scopedReadOnly=claims?.a===undefined&&scoped&&typeof scoped==="object"&&
-    Object.keys(scoped).length===1&&Object.hasOwn(scoped,"ro");
-  if(!legacyReadOnly&&!scopedReadOnly)
-    throw new Error("Catalog audit requires a dedicated read-only database token.");
-  return token;
+// Reuse the owner-authorized maintenance credential already in Actions.
+// Database JWTs are not downgraded by the client; audit SQL remains fixed
+// and runs inside a read transaction. Platform exchange mints read-only only.
+export function resolveCatalogAuditToken(raw,request=fetch,clientFactory=createClient){
+  return resolveMigrationToken(raw,request,clientFactory,{readOnly:true});
 }
 
 async function main(){
   if(process.argv.length!==2)throw new Error("Unexpected arguments.");
-  const token=readOnlyCatalogToken(process.env.TURSO_CATALOG_AUDIT_TOKEN);
+  const token=await resolveCatalogAuditToken(process.env.TURSO_MIGRATION_TOKEN);
   const client=createClient({url:TARGET,authToken:token,intMode:"bigint"});
   try{
     console.log("Catalog audit counts only: "+JSON.stringify(await auditCatalog(client)));

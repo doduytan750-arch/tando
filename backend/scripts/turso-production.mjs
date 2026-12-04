@@ -606,7 +606,7 @@ const databaseJwtShape = value => typeof value === "string" &&
 // owner accidentally supplied a platform credential. Require read-only
 // confirmation that it identifies exactly the pre-approved database first.
 // No token is ever printed, saved, or exported from this process.
-export async function mintScopedDbJwt(platformCredential, request = fetch) {
+export async function mintScopedDbJwt(platformCredential, request = fetch, {readOnly=false} = {}) {
   const opts = {headers: {Authorization: "Bearer " + platformCredential,
     Accept: "application/json"}, redirect: "error", signal: AbortSignal.timeout(12000)};
   const info = await request(PLATFORM_URL + DATABASE_PATH, {method:"GET", ...opts});
@@ -618,11 +618,13 @@ export async function mintScopedDbJwt(platformCredential, request = fetch) {
   const db = metadata?.database;
   if ((db?.Name ?? db?.name) !== "tan-do" ||
       (db?.Hostname ?? db?.hostname) !== new URL(TARGET).hostname ||
-      db?.block_writes === true) {
+      (!readOnly && db?.block_writes === true)) {
     throw new Refusal("Turso Platform database identity/hostname differs from reviewed production target.");
   }
-  const issued = await request(PLATFORM_URL + DATABASE_PATH +
-    "/auth/tokens?expiration=2h&authorization=full-access", {method:"POST", ...opts});
+  const tokenPath = readOnly
+    ? "/auth/tokens?expiration=1h&authorization=read-only"
+    : "/auth/tokens?expiration=2h&authorization=full-access";
+  const issued = await request(PLATFORM_URL + DATABASE_PATH + tokenPath, {method:"POST", ...opts});
   if (!issued.ok) {
     await issued.body?.cancel();
     throw new Refusal("Turso Platform API cannot issue scoped JWT (HTTP_" + issued.status + ").");
@@ -637,9 +639,9 @@ export async function mintScopedDbJwt(platformCredential, request = fetch) {
 // SELECT 1 first. If it fails specifically as an authorization/bad-request
 // response, attempt the fixed-scope credential exchange; never continue after
 // any failed schema inspection or transaction.
-export async function resolveMigrationToken(raw, request = fetch, clientFactory = createClient) {
+export async function resolveMigrationToken(raw, request = fetch, clientFactory = createClient, {readOnly=false} = {}) {
   const parsed = credentialParts(raw);
-  if (parsed.kind === "platform") return mintScopedDbJwt(parsed.value, request);
+  if (parsed.kind === "platform") return mintScopedDbJwt(parsed.value, request, {readOnly});
   const probe = clientFactory({url: TARGET, authToken: parsed.value});
   try {
     const result = await probe.execute("SELECT 1 AS probe");
@@ -651,7 +653,7 @@ export async function resolveMigrationToken(raw, request = fetch, clientFactory 
     const diagnostic = safeDiagnostic(error);
     if (!/(?:HTTP_400|HTTP_401|HTTP_403|SQLITE_AUTH|AUTHORIZATION_FAILED)/.test(diagnostic))
       throw error;
-    return mintScopedDbJwt(parsed.value, request);
+    return mintScopedDbJwt(parsed.value, request, {readOnly});
   } finally { probe.close(); }
 }
 

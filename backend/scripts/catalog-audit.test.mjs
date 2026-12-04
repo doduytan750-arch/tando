@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditCatalogRows, readOnlyCatalogToken } from "./catalog-audit.mjs";
+import { auditCatalogRows, resolveCatalogAuditToken } from "./catalog-audit.mjs";
+import { TARGET } from "./turso-production.mjs";
 
 const group={id:"g",name:"Synthetic group",active:1n,sortOrder:0n};
 const product={id:"p",groupId:"g",sku:"P",name:"Synthetic product",unit:"Bag",priceVnd:12000n,active:1n,imageKey:null};
@@ -66,15 +67,36 @@ test("malformed stored image keys are counted, but GET sanitizes them to null",(
   assert.equal(result.problems.imageKeyInvalid,2);
   assert.equal(result.appOrApiBlockedProducts,0);
 });
-test("catalog audit accepts explicitly read-only database JWTs without exchanging credentials",()=>{
-  // Synthetic, unsigned shapes only. Actual signature verification is remote.
-  const token=claims=>["eyJhbGciOiJFZERTQSJ9",Buffer.from(JSON.stringify(claims)).toString("base64url"),"c2ln"].join(".");
-  for(const claims of [{a:"ro"},{p:{ro:{ns:["example"]}}}]){
-    assert.equal(readOnlyCatalogToken(token(claims)),token(claims));
+test("catalog audit reuses the existing database JWT without platform exchange",async()=>{
+  const jwt="header.payload.signature";
+  let closed=0;
+  const result=await resolveCatalogAuditToken(jwt,async()=>{throw new Error("Unexpected platform call");},opts=>{
+    assert.deepEqual(opts,{url:TARGET,authToken:jwt});
+    return {execute:async sql=>{assert.equal(sql,"SELECT 1 AS probe");return {rows:[{probe:1}]};},close:()=>{closed++;}};
+  });
+  assert.equal(result,jwt);
+  assert.equal(closed,1);
+});
+test("both platform token forms mint only a short-lived read-only audit JWT",async()=>{
+  const paths=[];
+  const base="https://api.turso.tech/v1/organizations/tando/databases/tan-do";
+  const request=async (url,opts)=>{
+    paths.push([url,opts.method]);
+    return opts.method==="GET"
+      ? Response.json({database:{Name:"tan-do",Hostname:new URL(TARGET).hostname,block_writes:true}})
+      : Response.json({jwt:"new.header.signature"});
+  };
+  for(const raw of ["turso_pat_"+"a".repeat(32),"header.payload.signature"]){
+    paths.length=0;
+    assert.equal(await resolveCatalogAuditToken(raw,request,()=>({
+      execute:async()=>{throw Object.assign(new Error("Server returned HTTP status 400"),{code:"SERVER_ERROR"});},
+      close:()=>{}
+    })),"new.header.signature");
+    assert.deepEqual(paths,[[base,"GET"],[base+"/auth/tokens?expiration=1h&authorization=read-only","POST"]]);
   }
-  for(const claims of [{},{a:"rw"},{a:"ro",p:{rw:{ns:["example"]}}},{p:{ro:{},rw:{}}}]){
-    assert.throws(()=>readOnlyCatalogToken(token(claims)));
-  }
-  assert.throws(()=>readOnlyCatalogToken("turso_pat_synthetic_example_only"));
-  assert.throws(()=>readOnlyCatalogToken(""));
+});
+test("audit rejects missing credentials without requesting a token",async()=>{
+  let called=0;
+  await assert.rejects(resolveCatalogAuditToken("",async()=>{called++;}));
+  assert.equal(called,0);
 });

@@ -105,7 +105,7 @@ jobs:
         timeout-minutes: 2
         working-directory: backend
         env:
-          TURSO_CATALOG_AUDIT_TOKEN: ${{ secrets.TURSO_CATALOG_AUDIT_TOKEN }}
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: node scripts/catalog-audit.mjs
       - name: Inspect or apply a pinned migration to the fixed Turso database
         id: migration

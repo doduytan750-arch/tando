@@ -68,9 +68,13 @@ After exact-head PR CI and trusted review, merge and verify main CI. The owner c
 `/turso audit-catalog <full-main-SHA>` in Issue #1. This existing maintenance workflow
 uses the fixed Turso target and a read transaction, verifies the catalog schema receipts,
 and reads only the four catalog tables. It needs neither the original seed payload nor a
-production deployment. The owner must provision a short-lived, database-scoped read-only
-JWT for tan-do in the repository Actions secret `TURSO_CATALOG_AUDIT_TOKEN`.
-The audit never receives the migration credential or exchanges a platform credential.
+production deployment. Per owner request, reuse the existing repository Actions secret
+`TURSO_MIGRATION_TOKEN`; no additional secret is required. If the existing credential
+is a platform token, the fixed-target exchange requests a one-hour read-only JWT,
+never a full-access JWT for audit. If it is already a database JWT, it is reused as-is
+and may retain write privileges; a read transaction is not a credential downgrade.
+This residual privilege is accepted for the owner-gated, reviewed audit using fixed
+SELECTs and no caller-supplied SQL. Never print or export the credential.
 It keeps the existing shared maintenance concurrency gate to avoid overlapping a schema
 operation, and its credentialed step is bounded to two minutes.
 It reports only aggregate counts: app validation blockers,
