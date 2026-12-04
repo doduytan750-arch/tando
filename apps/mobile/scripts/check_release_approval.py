@@ -12,6 +12,7 @@ ENVIRONMENT = "apk-production"
 OWNER_ID = "362975011"
 ISSUE_COMMAND = "/apk publish customer"
 ADMIN_ISSUE_COMMAND = "/apk publish admin"
+FULL_RELEASE_COMMAND = "/release production"
 # Reuse the existing production command authorization, exact CI and Codex checks.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "infra" / "compute"))
 from gate import event_authorization, verify_release
@@ -63,16 +64,22 @@ def validated_issue_command():
         event = json.load(f)
     sha = os.environ.get("GITHUB_SHA", "")
     body = (event.get("comment") or {}).get("body")
-    for channel, command in (("customer", ISSUE_COMMAND), ("admin", ADMIN_ISSUE_COMMAND)):
+    for channel, command in (("customer", ISSUE_COMMAND), ("admin", ADMIN_ISSUE_COMMAND),
+                             ("both", FULL_RELEASE_COMMAND)):
         if body == command + " " + sha:
             return channel, event_authorization(os.environ, event, command=command, require_sha=True)
-    raise RuntimeError("exact Customer or Admin publish command required")
+    raise RuntimeError("exact Customer, Admin or full production command required")
 
 def require_issue_command():
     return validated_issue_command()[1]
 
 def issue_channel():
-    return validated_issue_command()[0]
+    channel = validated_issue_command()[0]
+    if channel == "both":
+        # The full owner command authorizes exactly the two existing channels.
+        channel = os.environ.get("CHANNEL")
+        require(channel in ("customer", "admin"), "full release requires a valid APK channel")
+    return channel
 
 def require_current_actor():
     """Query current access, never reuse the dispatch-time permission result."""
