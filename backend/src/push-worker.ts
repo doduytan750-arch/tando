@@ -1,6 +1,6 @@
 import { createPrivateKey, sign, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import {webTokenPrefix,webPushLeaseMs} from "./web-push";
+import {webTokenPrefix,webPushLeaseMs,decodeWebToken} from "./web-push";
 
 const project="tando-9835a";
 const oauth="https://oauth2.googleapis.com/token";
@@ -76,10 +76,12 @@ export async function enqueuePush(db:PrismaClient,now=new Date(),webPushEnabled=
   const pairs=await db.$queryRaw<{notificationId:string;deviceId:string}[]>`SELECT n."id" AS "notificationId",d."id" AS "deviceId"
     FROM "notifications" n
     JOIN "users" u ON u."id"=n."userId" AND u."active"=1
-    JOIN "device_tokens" d ON d."userId"=n."userId" AND d."active"=1 AND d."channel"=u."role"
+    JOIN "device_tokens" d ON d."userId"=n."userId" AND d."channel"=u."role"
     WHERE n."kind" IN ('ORDER_NEW','ORDER_EDIT','ORDER_STATUS') AND n."readAt" IS NULL
-      AND (d."token" NOT LIKE 'webpush.%' OR (${webPushEnabled?1:0}=1 AND
-        (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)>=julianday(${browserCutoff})))
+      AND ((d."active"=1 AND d."token" NOT LIKE 'webpush/%') OR
+        (${webPushEnabled?1:0}=1 AND d."active"=0 AND d."channel"='CUSTOMER'
+          AND d."id" LIKE 'webpush/%' AND d."token" LIKE 'webpush/endpoint/%' AND
+          (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)>=julianday(${browserCutoff})))
       AND (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)>=julianday(${cutoff})
       AND (CASE WHEN typeof(d."updatedAt") IN ('integer','real') THEN julianday(d."updatedAt"/1000.0,'unixepoch') ELSE julianday(d."updatedAt") END)
         <= (CASE WHEN typeof(n."createdAt") IN ('integer','real') THEN julianday(n."createdAt"/1000.0,'unixepoch') ELSE julianday(n."createdAt") END)
@@ -131,9 +133,13 @@ export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new
     if(!current||current.leaseId!==lease)continue;
     const n=current.notification,d=current.device;
     let result:PushResult|"discard"="discard";
-    if(current.attempts<=attemptsLimit && n.readAt===null && n.user.active && d.active &&
+    const browser=d.token.startsWith(webTokenPrefix);
+    const eligible=browser
+      ?webPushEnabled&&!d.active&&d.channel==="CUSTOMER"&&d.id.startsWith(webTokenPrefix)&&
+        !!decodeWebToken(d.token)&&now.getTime()-d.updatedAt.getTime()<=webPushLeaseMs
+      :d.active;
+    if(current.attempts<=attemptsLimit && n.readAt===null && n.user.active && eligible &&
         d.userId===n.userId && d.channel===n.user.role && d.updatedAt<=n.createdAt &&
-        (!d.token.startsWith(webTokenPrefix)||(webPushEnabled&&now.getTime()-d.updatedAt.getTime()<=webPushLeaseMs)) &&
         now.getTime()-n.createdAt.getTime()<=7*day){
       try{result=await sender({token:d.token,notificationId:n.id,recipientId:n.userId,channel:d.channel});}
       catch{result="retry";}
@@ -141,7 +147,7 @@ export async function deliverPushBatch(db:PrismaClient,sender:PushSender,now=new
     if(result==="unregistered"){
       // A delayed provider error cannot deactivate a token that was rebound
       // or refreshed after the send started.
-      await db.deviceToken.updateMany({where:{id:d.id,token:d.token,userId:d.userId,updatedAt:d.updatedAt},data:{active:false}});
+      await db.deviceToken.updateMany({where:{id:d.id,token:d.token,userId:d.userId,updatedAt:d.updatedAt},data:browser?{active:false,token:webTokenPrefix+"invalid/"+d.id}:{active:false}});
     }
     const final=result==="accepted"?"SENT":result!=="retry"||current.attempts>=attemptsLimit?"DISCARDED":"PENDING";
     const backoff=Math.min(30*60*1000,30000*Math.pow(2,Math.max(0,current.attempts-1)));
