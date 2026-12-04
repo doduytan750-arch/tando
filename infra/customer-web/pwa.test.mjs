@@ -77,12 +77,14 @@ test("Customer PWA artifact and real Chrome: install, exact static cache, safe w
     assert.equal(pack.status,0,pack.stderr);
     const nextVersion=(await readFile(join(next,"tando-sw.js"),"utf8")).match(/const VERSION = "([a-f0-9]{64})"/)[1];
     assert.notEqual(nextVersion,version);
-    let root=packaged,offline=false;
+    let root=packaged,offline=false,blockEntrypoint=false;
     const requests=[];
     server=createServer(async(req,res)=>{
       const u=new URL(req.url,"http://localhost");
       requests.push({path:u.pathname,method:req.method});
-      if(offline){res.writeHead(503,{"Cache-Control":"no-store"});return res.end("offline fixture");}
+      if(offline || (blockEntrypoint && u.pathname===prefix+"main.dart.js")){
+        res.writeHead(503,{"Cache-Control":"no-store"});return res.end("offline fixture");
+      }
       if(u.pathname.startsWith("/api/")){
         res.writeHead(200,{"Content-Type":"application/json","Cache-Control":"no-store"});
         return res.end(JSON.stringify(u.pathname==="/api/v1/auth/session"?{session:null}:{fixture:requests.length}));
@@ -113,8 +115,19 @@ test("Customer PWA artifact and real Chrome: install, exact static cache, safe w
       const reply=await cdp.send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});
       assert.equal(reply.exceptionDetails,undefined,JSON.stringify(reply.exceptionDetails));return reply.result.value;
     };
+    // A failed entrypoint download must expose the error rather than hang on
+    // the splash. Use a fresh profile before any worker can cache the script.
+    blockEntrypoint=true;
     await cdp.send("Page.navigate",{url:origin});
+    await until(()=>evaluate('document.getElementById("tando-load-error")?.hidden === false'),
+      "entrypoint download failure did not show the splash error");
+    assert.notEqual(await evaluate('document.documentElement.dataset.tandoReady'),"true");
+    blockEntrypoint=false;
+    await cdp.send("Page.reload");
     await until(()=>evaluate('document.documentElement.dataset.tandoReady === "true"'),"real Flutter app did not boot");
+    assert.equal(await evaluate('document.getElementById("tando-splash").hidden'),true);
+    assert.equal(await evaluate('document.getElementById("tando-load-error").hidden'),true);
+    assert.equal(await evaluate('!!document.querySelector("#tando-flutter flutter-view")'),true);
     await until(()=>requests.some(r=>r.path==="/api/v1/auth/session"),"browser auth did not reach network");
     await until(()=>evaluate('navigator.serviceWorker.getRegistration().then(r=>r?.active?.state==="activated")'),"worker did not install");
     await cdp.send("Page.reload");
