@@ -103,11 +103,24 @@ self.addEventListener("fetch", event => {
 // Every push is visible and deliberately generic. No account/order payload is
 // consumed, no cached API result, and no silent background network access.
 self.addEventListener("push", event => {
-  event.waitUntil(self.registration.showNotification("Tân Đô Order",{
+  const notice=self.registration.showNotification("Tân Đô Order",{
     body:"Mở Tân Đô để kiểm tra thông báo.",
     tag:"tando-update",
     icon:"/_tando/"+VERSION+"/icons/icon-192.png"
-  }));
+  });
+  const signal=(async()=>{
+    // A generic badge dot only; exact counts come from the authorized inbox.
+    // If logout is holding the cookie lock, do not set a background dot.
+    if(self.navigator?.locks&&self.navigator.setAppBadge){
+      await self.navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
+        if(lock&&await self.registration.pushManager.getSubscription())await self.navigator.setAppBadge();
+      });
+    }
+  })().catch(()=>{});
+  const refresh=self.clients.matchAll({type:"window"}).then(clients=>{
+    for(const client of clients)client.postMessage("tando-notification-changed");
+  }).catch(()=>{});
+  event.waitUntil(Promise.all([notice,signal,refresh]));
 });
 self.addEventListener("notificationclick",event=>{
   event.notification.close();
