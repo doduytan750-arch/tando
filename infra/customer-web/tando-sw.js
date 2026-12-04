@@ -113,7 +113,13 @@ self.addEventListener("push", event => {
     // If logout is holding the cookie lock, do not set a background dot.
     if(self.navigator?.locks&&self.navigator.setAppBadge){
       await self.navigator.locks.request("tando-cookie-session-v1",{ifAvailable:true},async lock=>{
-        if(lock&&await self.registration.pushManager.getSubscription())await self.navigator.setAppBadge();
+        if(!lock)return;
+        let deadline;
+        try{
+          await Promise.race([(async()=>{
+            if(await self.registration.pushManager.getSubscription())await self.navigator.setAppBadge();
+          })(),new Promise(resolve=>{deadline=setTimeout(resolve,1000);})]);
+        }finally{clearTimeout(deadline);}
       });
     }
   })().catch(()=>{});
