@@ -118,19 +118,8 @@
     if(mode==="replace"&&!active(handle))return;
     if(prepared&&(mode==="absent"||mode==="replace"||prepared.handle===handle))prepared=null;
     if(current||mode!=="logout")await clearBadge();
-    // The exact generation may still have a registered device even if a prior
-    // local cleanup succeeded. Revoke while the matched cookie is still usable.
-    // This uses the already held cookie lock; never nest tandoBrowserRequest.
-    if(mode==="logout"&&current&&bound===gen){
-      const match=scopePattern.exec(handle);
-      if(match)try{
-        const id=handle.slice(4,-37);
-        const response=await fetch("/api/v1/me/web-push/revoke",{method:"POST",credentials:"same-origin",
-          redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000),
-          headers:{"X-Tando-Client":"web","X-Tando-Account":id,"X-Tando-Login-Id":gen,"Content-Type":"application/json"},body:"{}"});
-        await response.body?.cancel();
-      }catch{}
-    }
+    // The trusted Pages logout handler separately attempts server revocation
+    // for the matched generation, even when local binding storage was lost.
     if(mode==="logout"&&bound!==gen&&!current)return;
     if(mode==="replace"&&bound===gen)return;
     if(!navigator.serviceWorker)return;
