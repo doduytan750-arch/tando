@@ -77,7 +77,8 @@ bool _internalSku(Object? raw) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(raw?
   if(groupPacks){
     for(final pck in catalogPackRows(p)){
       final variantId=pck['baseVariantId'];
-      final linked=variants.where((v)=>v['id']==variantId).firstOrNull;
+      SearchProduct? linked;
+      for(final v in variants){if(v['id']==variantId){linked=v;break;}}
       if(variantId!=null&&linked==null)continue;
       final code=foldCatalogText(pck['sku']);
       final label=foldCatalogText([linked?['value1'],linked?['value2']].whereType<String>().join(' '));

@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
-import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,matchingPackBases} from "./product-packs";
+import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,matchingPackBases,loadPackLinks,packImage} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -298,16 +298,14 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
         select:searchIndexSelect,orderBy:{id:"asc"},take:searchIndexPageSize+1});
       const ids=candidates.slice(0,searchIndexPageSize).map(p=>p.id);
       const packs=await catalogPacks(db,ids,schema);
-      const links=admin&&schema?await db.productPack.findMany({where:{cartonProductId:{in:ids}},
-        select:{cartonProductId:true,baseProductId:true}}):[];
-      const baseIds=new Map(links.map(p=>[p.cartonProductId,p.baseProductId]));
+      const links=admin&&schema?await loadPackLinks(db,ids):new Map();
       const products:Record<string,unknown>[]=[];
       let bytes=256;
       for(const p of candidates.slice(0,searchIndexPageSize)){
         const sellable=presentSummary(p,false);
-        const baseId=baseIds.get(p.id);
+        const link=links.get(p.id);
         const item={...withCatalogPacks(presentSummary(p,admin),packs),groupActive:p.group.active,
-          ...(baseId?{packBaseProductId:baseId}:{}),
+          ...(link?{packBaseProductId:link.baseProductId,imageKey:publicImage(packImage(link))}:{}),
           sellableMinPriceVnd:sellable.minPriceVnd,sellableMaxPriceVnd:sellable.maxPriceVnd,
           searchVariants:(admin?p.variants:p.variants.filter(v=>v.active)).map(v=>({
             id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,
@@ -336,11 +334,15 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       ]}:{};
       const candidates=await db.product.findMany({where:{AND:[selling?retailVisible(schema):{},search,...(filter?[{groupId:filter}]:[])]},
         select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
-      const packs=await catalogPacks(db,candidates.slice(0,30).map(p=>p.id),schema);
+      const ids=candidates.slice(0,30).map(p=>p.id);
+      const packs=await catalogPacks(db,ids,schema);
+      const links=admin&&!selling&&schema?await loadPackLinks(db,ids):new Map();
       const products:Record<string,unknown>[]=[];
       let bytes=256;
       for(const p of candidates.slice(0,30)){
-        const item=withCatalogPacks(presentSummary(p,!selling),packs);
+        const link=links.get(p.id);
+        const item={...withCatalogPacks(presentSummary(p,!selling),packs),
+          ...(link?{packBaseProductId:link.baseProductId,imageKey:publicImage(packImage(link))}:{})};
         const size=Buffer.byteLength(JSON.stringify(item),"utf8")+1;
         if(bytes+size>searchIndexBudget)break;
         bytes+=size;products.push(item);
@@ -353,9 +355,9 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       if(!product) throw new ApiError(404,"not_found");
       // Admin search can return an independent carton by its exact SKU.
       // Direct it to the base management screen instead of the legacy editor.
-      const pack=admin&&schema?await db.productPack.findUnique({where:{cartonProductId:product.id},select:{baseProductId:true}}):null;
+      const pack=admin&&schema?(await loadPackLinks(db,[product.id])).get(product.id):undefined;
       const packs=await catalogPacks(db,[product.id],schema);
-      send(res,200,{product:{...withCatalogPacks(present(product,admin,true),packs),...(pack?{packBaseProductId:pack.baseProductId}:{})}});
+      send(res,200,{product:{...withCatalogPacks(present(product,admin,true),packs),...(pack?{packBaseProductId:pack.baseProductId,imageKey:publicImage(packImage(pack))}:{})}});
     } else {
       const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});

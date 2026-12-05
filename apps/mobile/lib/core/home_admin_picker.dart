@@ -68,7 +68,8 @@ class HomeCatalog {
   Future<(List<HomeChoice>, int?)> products(String query, int offset) async {
     final response = await _call('products/search', method: 'POST',
       body: {'groupId': null, 'query': query, 'offset': offset});
-    final items = rows(response.data['products']).map((p) => HomeChoice.catalog(p, product: true)).toList();
+    final items = rows(response.data['products']).where((p)=>p['packBaseProductId']==null)
+      .map((p) => HomeChoice.catalog(p, product: true)).toList();
     for (final choice in items) {
       remember('product', choice);
     }

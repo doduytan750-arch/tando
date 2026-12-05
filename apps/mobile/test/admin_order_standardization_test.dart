@@ -14,6 +14,17 @@ final order=<String,dynamic>{
   'items':<Map<String,dynamic>>[],
 };
 void main(){
+  test('export and Zalo text use separate SKU, quantity, unit and price snapshots',(){
+    final text=orderShareText({...order,'items':[
+      {'name':'Siro dâu','sku':'DAU','quantity':2,'unit':'Chai','unitPriceVnd':10000,'lineTotalVnd':20000},
+      {'name':'Siro dâu','sku':'DAU-THUNG','quantity':3,'unit':'Thùng','unitPriceVnd':55000,'lineTotalVnd':165000},
+    ],'totalVnd':185000});
+    expect(text,contains('Siro dâu [DAU]'));
+    expect(text,contains('2 Chai × 10.000đ = 20.000đ'));
+    expect(text,contains('Siro dâu [DAU-THUNG]'));
+    expect(text,contains('3 Thùng × 55.000đ = 165.000đ'));
+    expect(text,contains('TỔNG CỘNG: 185.000đ'));
+  });
   test('saved identity wins, including an intentionally missing store',(){
     expect(orderCustomerTitle(order),'Quán cũ');
     expect(orderOwnerName(order),'Chủ cũ');

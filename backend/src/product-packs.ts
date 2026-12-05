@@ -42,6 +42,9 @@ export async function loadPackLinks(tx:Tx,productIds:string[]):Promise<Map<strin
 
 // Grouped sale catalog projection. Keep the original order identity, not a
 // synthetic family/variant ID. Image rendering inherits the live base variant.
+export function packImage(pack:Pack){
+  return pack.baseProduct.variants.find(v=>v.id===pack.baseVariantId)?.imageKey??pack.baseProduct.imageKey;
+}
 export function catalogPack(pack:Pack){
   const c=pack.cartonProduct;
   return {productId:c.id,baseVariantId:pack.baseVariantId,sku:c.sku,unit:c.unit,
@@ -91,7 +94,7 @@ export async function listPacks(tx:Tx,baseProductId:string,admin:boolean){
     return {productId:c.id,variantId:null,baseProductId:p.baseProductId,baseVariantId:p.baseVariantId,
       baseSku:b?.sku??p.baseProduct.sku,sku:c.sku,name:c.name,unit:c.unit,baseUnit:p.baseProduct.unit,
       unitsPerCarton:p.unitsPerCarton,priceVnd:Number(c.priceVnd),active:c.active,available:packAvailable(p),
-      imageKey:b?.imageKey??p.baseProduct.imageKey};
+      imageKey:packImage(p)};
   });
 }
 
@@ -158,6 +161,24 @@ export async function editPack(tx:Tx,baseProductId:string,cartonProductId:string
     data:{priceVnd:BigInt(input.priceVnd),active:input.active}});
   if(changed.count!==1)throw new ApiError(409,"pack_changed");
   return {productId:c.id,sku:c.sku,priceVnd:input.priceVnd,active:input.active};
+}
+
+// Internal LOT 04 primitive, NOT an HTTP route. The operator must first
+// verify the deployed API, PWA and both APKs and explicitly reconcile the
+// private source records. The caller runs this inside its import transaction.
+// An inactive pack with a changed identity or price never activates implicitly.
+export async function activateStagedPack(tx:Tx,input:{baseProductId:string;cartonProductId:string;
+  baseVariantId:string|null;sku:string;unit:string;unitsPerCarton:number;priceVnd:number}){
+  const pack=await ownedPack(tx,input.baseProductId,input.cartonProductId),c=pack.cartonProduct;
+  if(c.active||c.sku!==input.sku||c.unit!==input.unit||pack.baseVariantId!==input.baseVariantId||
+     pack.unitsPerCarton!==input.unitsPerCarton||!Number.isSafeInteger(input.priceVnd)||
+     input.priceVnd<=0||input.priceVnd>maxPrice||c.priceVnd!==BigInt(input.priceVnd)||
+     !packAvailable({...pack,cartonProduct:{...c,active:true}}))
+    throw new ApiError(409,"pack_activation_conflict");
+  const result=await tx.product.updateMany({where:{id:c.id,active:false,sku:c.sku,priceVnd:c.priceVnd,unit:c.unit},
+    data:{active:true}});
+  if(result.count!==1)throw new ApiError(409,"pack_activation_conflict");
+  return {productId:c.id,sku:c.sku,active:true};
 }
 
 // Explicitly discard an unused inactive staging mistake. Never relink a

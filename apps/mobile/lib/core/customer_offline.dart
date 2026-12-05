@@ -106,7 +106,8 @@ List<OfflineRow> draftLines(OfflineRow product,List<Map<String,Object?>> refs){
   final packs=catalogPackRows(product);
   for(final ref in refs){
     if(ref['productId']!=product['id']){
-      final pack=packs.where((p)=>p['productId']==ref['productId']).firstOrNull;
+      OfflineRow? pack;
+      for(final p in packs){if(p['productId']==ref['productId']){pack=p;break;}}
       if(pack==null||ref['variantId']!=null)_bad();
       result.add({'productId':pack['productId'],'variantId':null,'quantity':ref['quantity'],
         'name':product['name'],'variantName':'${pack['sku']} · ${pack['unit']}'});

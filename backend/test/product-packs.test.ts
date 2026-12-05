@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {randomUUID} from "node:crypto";
 import {createDb} from "../src/db";
 import {readConfig} from "../src/config";
-import {listPacks,stagePack,assertLegacyProductEdit,editPack,discardPack} from "../src/product-packs";
+import {listPacks,stagePack,assertLegacyProductEdit,editPack,discardPack,activateStagedPack} from "../src/product-packs";
 import {quote} from "../src/ordering-routes";
 
 test("SKU-01 independent carton price/unit, exact base variant, staging and zero-price protection",async()=>{
@@ -30,7 +30,13 @@ test("SKU-01 independent carton price/unit, exact base variant, staging and zero
     assert.equal((await db.$transaction(tx=>listPacks(tx,family.id,true)))[0]?.baseSku,v.sku);
     const refs=[{productId:base.id,variantId:null,quantity:2},{productId:pack.productId,variantId:null,quantity:1}];
     await assert.rejects(db.$transaction(tx=>quote(tx,refs)));
-    await db.product.update({where:{id:pack.productId},data:{active:true}});
+    const activation={baseProductId:base.id,cartonProductId:pack.productId,baseVariantId:null,
+      sku:pack.sku,unit:"Thùng",unitsPerCarton:6,priceVnd:550};
+    await assert.rejects(db.$transaction(tx=>activateStagedPack(tx,{...activation,priceVnd:0})));
+    await assert.rejects(db.$transaction(tx=>activateStagedPack(tx,{...activation,priceVnd:551})));
+    await assert.rejects(db.$transaction(tx=>activateStagedPack(tx,{...activation,unitsPerCarton:7})));
+    await db.$transaction(tx=>activateStagedPack(tx,activation));
+    await assert.rejects(db.$transaction(tx=>activateStagedPack(tx,activation)));
     const lines=await db.$transaction(tx=>quote(tx,refs));
     assert.deepEqual(lines.map(x=>[x.sku,x.unit,x.unitPriceVnd,x.quantity]),[[base.sku,"Chai",100,2],[pack.sku,"Thùng",550,1]]);
     assert.equal((await db.$transaction(tx=>listPacks(tx,base.id,false)))[0]?.unitsPerCarton,6);
