@@ -179,7 +179,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal(edited.value.items[0].quantity,7);
     await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
     // Age a persisted catalog record and ensure it is not returned.
-    await evaluate("new Promise((resolve,reject)=>{const req=indexedDB.open('tando-customer-offline',1);req.onsuccess=()=>{const db=req.result,tx=db.transaction('records','readwrite'),store=tx.objectStore('records'),get=store.get('catalog');get.onsuccess=()=>{const row=get.result;row.savedAt-=2*86400000;row.expiresAt-=2*86400000;store.put(row);};tx.oncomplete=()=>{db.close();resolve(true);};tx.onerror=reject;};req.onerror=reject;})");
+    await evaluate("new Promise((resolve,reject)=>{const req=indexedDB.open('tando-customer-offline',1);req.onsuccess=()=>{const db=req.result,tx=db.transaction('records','readwrite'),store=tx.objectStore('records'),get=store.get('catalog-v2');get.onsuccess=()=>{const row=get.result;row.savedAt-=2*86400000;row.expiresAt-=2*86400000;store.put(row);};tx.oncomplete=()=>{db.close();resolve(true);};tx.onerror=reject;};req.onerror=reject;})");
     assert.equal((await offline("read",handle,"catalog")).value,null);
     assert.equal(await evaluate("document.cookie.includes('__Host-tando-session')"),false);
     const cookies=async()=> (await cdp.send("Network.getCookies",{urls:[origin]})).cookies.filter(c=>c.name===name);

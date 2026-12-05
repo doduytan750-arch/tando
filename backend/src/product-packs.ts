@@ -63,11 +63,38 @@ export async function catalogPacks(tx:Tx,baseIds:string[],schema:boolean){
   }
   return result;
 }
-export async function matchingPackBases(tx:Tx,query:string,groupId?:string){
-  const links=await tx.productPack.findMany({where:{
-    cartonProduct:{active:true,sku:{contains:query.toUpperCase()},priceVnd:{gt:0n}},
-    ...(groupId?{baseProduct:{groupId}}:{})},include:packInclude});
-  return [...new Set(links.filter(packAvailable).map(p=>p.baseProductId))];
+// Select a bounded page of retail IDs in SQL before expanding any relations.
+// Correlated EXISTS preserves the packAvailable invariants (including exact
+// variant ownership and group equality), without collecting every matching SKU.
+export async function groupedSearchPageIds(tx:Tx,query:string,groupId:string|undefined,offset:number){
+  const pattern="%"+query+"%",skuPattern="%"+query.toUpperCase()+"%";
+  const rows=await tx.$queryRaw<{id:string}[]>(Prisma.sql`
+    SELECT p.id FROM products p
+    JOIN product_groups g ON g.id=p.groupId
+    WHERE p.active=1 AND g.active=1
+      AND NOT EXISTS (SELECT 1 FROM product_packs x WHERE x.cartonProductId=p.id)
+      AND (NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id)
+        OR EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id AND v.active=1))
+      ${groupId?Prisma.sql`AND p.groupId=${groupId}`:Prisma.empty}
+      AND (
+        p.name LIKE ${pattern} OR p.sku LIKE ${skuPattern}
+        OR EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id AND v.active=1
+          AND (v.sku LIKE ${skuPattern} OR v.value1 LIKE ${pattern} OR v.value2 LIKE ${pattern}))
+        OR EXISTS (
+          SELECT 1 FROM product_packs l JOIN products c ON c.id=l.cartonProductId
+          WHERE l.baseProductId=p.id AND c.id<>p.id AND c.groupId=p.groupId
+            AND c.active=1 AND c.priceVnd BETWEEN 1 AND ${maxPrice}
+            AND c.unit IN ('Thùng','Cây','Bao') AND c.sku LIKE ${skuPattern}
+            AND typeof(l.unitsPerCarton)='integer' AND l.unitsPerCarton BETWEEN 1 AND 1000000
+            AND NOT EXISTS (SELECT 1 FROM product_variants cv WHERE cv.productId=c.id)
+            AND ((l.baseVariantId IS NULL AND NOT EXISTS (
+                SELECT 1 FROM product_variants v WHERE v.productId=p.id))
+              OR EXISTS (SELECT 1 FROM product_variants v
+                WHERE v.id=l.baseVariantId AND v.productId=p.id AND v.active=1))
+        )
+      )
+    ORDER BY p.name ASC,p.id ASC LIMIT 31 OFFSET ${offset}`);
+  return rows.map(p=>p.id);
 }
 
 export async function assertLegacyProductEdit(tx:Tx,existing:{id:string;groupId:string;unit:string;variants:unknown[]},

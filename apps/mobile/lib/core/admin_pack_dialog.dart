@@ -189,10 +189,12 @@ class _PackEditorState extends State<_PackEditor>{
       }
       if(mounted)Navigator.pop(context,true);
     }catch(e){
-      if(mounted)setState((){
-        _reloadRequired=!_editing;
-        _error=_reloadRequired?'${authMessage(e)}. Đóng để tải lại danh sách trước khi gửi lại.':authMessage(e);
-      });
+      if(mounted){
+        setState((){
+          _reloadRequired=!_editing;
+          _error=_reloadRequired?'${authMessage(e)}. Đóng để tải lại danh sách trước khi gửi lại.':authMessage(e);
+        });
+      }
       if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
     }finally{if(mounted)setState(()=>_busy=false);}
   }

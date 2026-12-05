@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
-import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,matchingPackBases,loadPackLinks,packImage} from "./product-packs";
+import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,groupedSearchPageIds,loadPackLinks,packImage} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -326,13 +326,15 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       const filter=body.groupId===null?undefined:id(body,"groupId");
       const offset=integer(body.offset,0,100000);
       const schema=await hasPackSchema(db);
-      const matched=selling&&schema&&query?await matchingPackBases(db,query,filter):[];
       const search:Prisma.ProductWhereInput=query?{OR:[
-        ...(matched.length?[{id:{in:matched}}]:[]),
         {name:{contains:query}},{sku:{contains:query.toUpperCase()}},
         {variants:{some:{...(selling?{active:true}:{}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
       ]}:{};
-      const candidates=await db.product.findMany({where:{AND:[selling?retailVisible(schema):{},search,...(filter?[{groupId:filter}]:[])]},
+      const candidates=selling&&schema&&query?await db.$transaction(async tx=>{
+        const page=await groupedSearchPageIds(tx,query,filter,offset);
+        return tx.product.findMany({where:{id:{in:page}},select:summarySelect,
+          orderBy:[{name:"asc"},{id:"asc"}]});
+      }):await db.product.findMany({where:{AND:[selling?retailVisible(schema):{},search,...(filter?[{groupId:filter}]:[])]},
         select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
       const ids=candidates.slice(0,30).map(p=>p.id);
       const packs=await catalogPacks(db,ids,schema);

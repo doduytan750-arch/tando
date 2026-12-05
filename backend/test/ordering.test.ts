@@ -149,7 +149,9 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     const history=(await call(purchased,"b","POST",{offset:0})).data.products.find((i:{sku:string})=>i.sku===pack.sku);
     assert.deepEqual([history.productId,history.unit,history.quantity,history.priceVnd],[pack.productId,"Bao",3,950]);
     await db.product.update({where:{id:pack.productId},data:{priceVnd:0n}});
-    const retry=await call("orders/"+mixedOrder.data.order.id+"/reorder","b","POST",{version:null});
+    const afterCheckout=(await call("cart","b")).data.cart;
+    assert.equal(afterCheckout.lines.length,0);
+    const retry=await call("orders/"+mixedOrder.data.order.id+"/reorder","b","POST",{version:afterCheckout.version});
     assert.equal(retry.status,200);assert.equal(retry.data.skipped.length,1);
     assert.equal(retry.data.cart.lines.length,1);
     const oldPack=(await call("orders/"+mixedOrder.data.order.id,"b")).data.order.items.find((i:{sku:string})=>i.sku===pack.sku);

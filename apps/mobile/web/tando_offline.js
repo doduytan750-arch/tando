@@ -134,9 +134,12 @@
     return opening;
   }
   function request(req){return new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+  // Isolate the pack-bearing catalog from the previous bridge's strict
+  // allowlist. Keep the same scope, purge and draft keys across releases.
+  const storageKey=key=>key==="catalog"?"catalog-v2":key;
   function entry(scope,key,value){
     const savedAt=Date.now();
-    return {key,scope,schema:SCHEMA,savedAt,expiresAt:savedAt+ttl[key],value};
+    return {key:storageKey(key),scope,schema:SCHEMA,savedAt,expiresAt:savedAt+ttl[key],value};
   }
   function usable(e,scope,key,now){
     return e&&e.scope===scope&&e.schema===SCHEMA&&Number.isSafeInteger(e.savedAt)&&
@@ -187,9 +190,9 @@
         if(!meta){result=status("disabled");return;}
         if(meta.scope!==scope||meta.blocked){result=status("blocked");return;}
         if(!Object.hasOwn(limits,key)){result=status("error");return;}
-        let old=await request(store.get(key));
+        let old=await request(store.get(storageKey(key)));
         if(!usable(old,scope,key,Date.now())){
-          if(old)await request(store.delete(key));
+          if(old)await request(store.delete(storageKey(key)));
           old=null;
         }
         if(op==="read"){result=status("ok",old?{savedAt:old.savedAt,data:old.value}:null);return;}
