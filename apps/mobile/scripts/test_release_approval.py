@@ -23,6 +23,27 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("\n    concurrency:\n      group: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'verify' && 'tando-apk-verify' || 'tando-api-production' }}\n      queue: max\n      cancel-in-progress: false\n",
                       workflow.split("\n  production:\n", 1)[1])
 
+    def test_disabled_operation_cannot_enter_production_queue(self):
+        workflow = (pathlib.Path(__file__).resolve().parents[3] /
+                    ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  production:\n", 1)[0]
+        self.assertIn("deployment: false", gate)
+        self.assertNotIn("id-token: write", gate)
+        self.assertIn("BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}", gate)
+        self.assertIn("PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}", gate)
+        for operation in ("bootstrap", "publish"):
+            for boot, publish in (("false", "false"), ("true", "true"), ("", "")):
+                with self.subTest(operation=operation, boot=boot, publish=publish), self.assertRaises(RuntimeError):
+                    approval.verify_operation_enabled({"OPERATION": operation,
+                        "BOOTSTRAP_ENABLED": boot, "PUBLISH_ENABLED": publish})
+        with self.assertRaises(RuntimeError):
+            approval.verify_operation_enabled({"OPERATION": "bootstrap",
+                "BOOTSTRAP_ENABLED": "false", "PUBLISH_ENABLED": "true"})
+        for operation, boot, publish in (("bootstrap", "true", "false"),
+                                         ("publish", "false", "true"), ("verify", "", "")):
+            approval.verify_operation_enabled({"OPERATION": operation,
+                "BOOTSTRAP_ENABLED": boot, "PUBLISH_ENABLED": publish})
+
     def test_production_rechecks_ci_and_rollout_after_queue(self):
         workflow = (pathlib.Path(__file__).resolve().parents[3] /
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")

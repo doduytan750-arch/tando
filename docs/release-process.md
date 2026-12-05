@@ -7,9 +7,12 @@ CodeRabbit check plus actual exact-head bot approval under the pinned policy.
 A completed Codex finding on that head cannot be bypassed by CodeRabbit.
 No preview deployments. Stable CI result: `ci-result`. Only the path-based
 scope and final result run for every change; uncertain/shared inputs run all
-affected builds. Web-only and release-policy-only changes do not build APKs.
-Backend-only changes do not build mobile unless an earlier Customer PWA change
-is still awaiting publication. On main, carry web CI forward when the latest
+affected builds. Main CI additionally covers changes since the last green main
+CI (including failed or cancelled intermediate pushes); missing or non-ancestral
+baseline requires full CI. Web-only and release-policy-only changes do not
+build APKs unless earlier untested Android changes require them.
+Backend-only changes do not build mobile unless an earlier affected mobile
+change still needs testing or an earlier Customer PWA change is awaiting publication. On main, carry web CI forward when the latest
 actual successful Pages smoke proof is missing or differs in web inputs.
 A newer failed, cancelled, unfinished or otherwise uncertain publication
 invalidates the older baseline: it may have activated without passing smoke.
@@ -53,7 +56,10 @@ operations with `queue: max`; unrelated or non-owner API/Turso comments stay
 outside that queue). APK checks schema and live API after entering the queue,
 so a preceding migration can finish before verification. The read-only Android
 Worker verify dispatch has a separate queue; bootstrap and publication
-remain in the shared production queue. Web reauthorizes
+remain in the shared production queue, but the read-only preflight rejects
+disabled or conflicting operation flags before entering it. It reads the existing
+production environment variables without a deployment record or signing OIDC.
+Actual release still rechecks the flags. Web reauthorizes
 before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
 publication and manual recovery both require a merged PR and trusted exact-head
@@ -61,7 +67,14 @@ review; an owner push with green CI is not sufficient. Automatic publication
 requires the existing production edge's authenticated ready proof
 before upload; if the old edge is broken, use the explicit owner recovery
 command and require the authorized push state in post-upload smoke. No
-automatic paused publication. Verify exact static bytes, auth and push proof. Keep existing API
+automatic paused publication. Verify exact static bytes, auth and push proof.
+Production-only Pages activation necessarily precedes live smoke. If smoke fails,
+the publication receipt is withheld; immediately inspect the failed run and
+recover via an exact-current-main reviewed forward release. Do not automatically
+roll back to an older deployment: the IndexedDB generation/claim safety rule
+in AGENTS.md prohibits restoring incompatible pre-11C assets. This is the
+intentional owner-approved automatic production path, not a preview or a
+guarantee that the old site is still live after a failed smoke. Keep existing API
 contract, secrets, data, SKU stage/activation receipts and signing unchanged.
 
 This first transition also repairs the already-merged PWA release; a change

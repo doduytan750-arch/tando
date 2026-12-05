@@ -87,6 +87,34 @@ def read_actions(path):
                             check=True, text=True, timeout=10)
     return json.loads(result.stdout)
 
+def last_green_main_revision(repo, get=read_actions):
+    # Scope from the most recent tested main tree, not just the prior push.
+    # An interrupted/failed run must not silently lose its required tests.
+    runs = get("repos/" + repo + "/actions/runs?branch=main&event=push&per_page=100").get("workflow_runs", [])
+    for run in runs:
+        sha = run.get("head_sha")
+        if (run.get("path") == ".github/workflows/ci.yml"
+                and run.get("head_branch") == "main"
+                and run.get("event") == "push"
+                and run.get("status") == "completed"
+                and run.get("conclusion") == "success"
+                and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)):
+            return sha
+    return None
+
+def carry_pending_ci(selected, env, *, get=read_actions, diff=diff_paths):
+    if (selected == set(KEYS) or env.get("GITHUB_EVENT_NAME") != "push"
+            or env.get("GITHUB_REF") != "refs/heads/main"):
+        return selected
+    try:
+        baseline = last_green_main_revision(env["GITHUB_REPOSITORY"], get)
+        paths = diff(baseline) if baseline else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        paths = None
+    # Retain the immediate push scope and add only inherited changes. With
+    # no reliable ancestral green baseline we must validate the whole tree.
+    return set(KEYS) if paths is None else selected | classify(paths)
+
 def last_proven_web_revision(repo, get=read_actions):
     # Bounded read-only lookup; missing/ambiguous proof selects web CI,
     # never authorizes a deployment or causes unrelated Android builds.
@@ -146,6 +174,7 @@ def outputs(selected):
 if __name__ == "__main__":
     paths = changed_paths(os.environ)
     selected = set(KEYS) if paths is None else classify(paths)
+    selected = carry_pending_ci(selected, os.environ)
     selected = carry_pending_web(selected, os.environ)
     values = outputs(selected)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:

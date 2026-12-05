@@ -1,5 +1,6 @@
 import unittest
-from scope import classify, outputs, KEYS, carry_pending_web, last_proven_web_revision
+from scope import (classify, outputs, KEYS, carry_pending_web, last_proven_web_revision,
+                   carry_pending_ci, last_green_main_revision)
 
 class ScopeTests(unittest.TestCase):
     def test_web_only(self):
@@ -96,3 +97,29 @@ class ScopeTests(unittest.TestCase):
             {**success[1], "conclusion": "skipped"}]
         check(newer, skipped_upload, base["head_sha"])
         check(newer, success, newer["head_sha"])
+
+    def test_main_carries_untested_changes_from_last_green(self):
+        green = {"path": ".github/workflows/ci.yml", "head_branch": "main",
+                 "event": "push", "status": "completed", "conclusion": "success",
+                 "head_sha": "a" * 40}
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_REPOSITORY": "owner/repo"}
+        def get(path):
+            return {"workflow_runs": [
+                {**green, "head_sha": "b" * 40, "conclusion": "cancelled"},
+                {**green, "head_sha": "c" * 40, "conclusion": "failure"},
+                {**green, "head_sha": "d" * 40, "event": "pull_request"},
+                green,
+            ]}
+        self.assertEqual(last_green_main_revision("owner/repo", get), green["head_sha"])
+        def diff(sha):
+            self.assertEqual(sha, green["head_sha"])
+            return ["backend/src/server.ts"]
+        self.assertEqual(carry_pending_ci(set(), env, get=get, diff=diff), {"backend"})
+        self.assertEqual(carry_pending_ci({"policy"}, env, get=get, diff=diff),
+                         {"backend", "policy"})
+        self.assertEqual(carry_pending_ci({"web"}, env, get=get, diff=lambda _: []), {"web"})
+        self.assertEqual(carry_pending_ci(set(), env, get=get, diff=lambda _: None), set(KEYS))
+        self.assertEqual(carry_pending_ci(set(), env, get=lambda _: {"workflow_runs": []}), set(KEYS))
+        self.assertEqual(carry_pending_ci({"policy"}, {**env, "GITHUB_EVENT_NAME": "pull_request"},
+                                          get=lambda _: self.fail("PR queried main")), {"policy"})

@@ -29,6 +29,11 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository == 'doduytan750-arch/tando' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.comment.user.id == 362975011 && (startsWith(github.event.comment.body, '/apk publish customer ') || startsWith(github.event.comment.body, '/apk publish admin '))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Read the existing environment-scoped operation flags before queueing.
+    # No deployment record or OIDC permission for this read-only gate.
+    environment:
+      name: apk-production
+      deployment: false
     permissions:
       contents: read
       actions: read
@@ -43,6 +48,9 @@ jobs:
       - name: Verify authorized actor and main-only environment before production
         env:
           GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ github.event_name == 'issue_comment' && 'publish' || inputs.operation }}
+          BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
+          PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/check_release_approval.py preflight
       - name: Verify exact main SHA and all CI jobs
         env:

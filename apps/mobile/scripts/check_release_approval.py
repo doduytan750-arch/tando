@@ -89,6 +89,16 @@ def require_current_actor():
     verify_actor(os.environ.get("GITHUB_ACTOR_ID", ""),
                  api(f"repos/{REPO}/collaborators/{actor}/permission"))
 
+def verify_operation_enabled(env):
+    operation = env.get("OPERATION")
+    require(operation in ("verify", "bootstrap", "publish"), "invalid operation")
+    if operation != "verify":
+        enabled, disabled = (("BOOTSTRAP_ENABLED", "PUBLISH_ENABLED")
+                             if operation == "bootstrap"
+                             else ("PUBLISH_ENABLED", "BOOTSTRAP_ENABLED"))
+        require(env.get(enabled) == "true" and env.get(disabled) == "false",
+                "production operation disabled or conflicting GitHub gates")
+
 def main(mode):
     require(mode in ("preflight", "authorized"), "invalid production check")
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
@@ -101,6 +111,8 @@ def main(mode):
         verify_release(*require_issue_command(), get=api)
     prefix = f"repos/{REPO}/environments/{ENVIRONMENT}"
     protection(api(prefix), api(prefix + "/deployment-branch-policies?per_page=100"))
+    if mode == "preflight":
+        verify_operation_enabled(os.environ)
     print("Production main-only policy and authorized release verified")
 
 if __name__ == "__main__":
