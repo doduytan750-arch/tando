@@ -6,6 +6,7 @@ import {readConfig} from "../src/config";
 import {createApi} from "../src/server";
 import {createAuthRoutes} from "../src/auth-routes";
 import {NeonAuth} from "../src/neon-auth";
+import {stagePack} from "../src/product-packs";
 
 test("catalog enforces roles, independent variant pricing, stable SKUs and customer visibility",async()=>{
   const runtime=readConfig(process.env); assert.ok(runtime.url.startsWith("file:"));
@@ -76,6 +77,49 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal(adminProduct.sellableMaxPriceVnd,110000);
     const fallback=await call("/admin/catalog/products/search","admin","POST",{query:prefix,groupId:gid,offset:0,sellableOnly:true});
     assert.equal(fallback.status,200);
+    const pack=await db.$transaction(tx=>stagePack(tx,saved.id,{sku:prefix+"-CARTON",baseVariantId:saved.variants[0].id,
+      priceVnd:420000,unitsPerCarton:6,unit:"Thùng"}));
+    await db.product.update({where:{id:pack.productId},data:{active:true}});
+    const query=async(key:string,sellableOnly?:boolean)=>(await (await call(
+      key==="customer"?"/catalog/products/search":"/admin/catalog/products/search",key,"POST",
+      {query:pack.sku,groupId:gid,offset:0,...(sellableOnly?{sellableOnly}:{} )})).json()).products;
+    for(const products of [await query("customer"),await query("admin",true)]){
+      assert.deepEqual(products.map((x:{id:string})=>x.id),[saved.id]);
+      assert.equal(products[0].packs[0].productId,pack.productId);
+      assert.equal(products[0].packs[0].baseVariantId,saved.variants[0].id);
+    }
+    assert.equal((await call("/catalog/products/"+pack.productId,"customer")).status,404);
+    const packedDetail=(await (await call("/catalog/products/"+saved.id,"customer")).json()).product;
+    assert.equal(packedDetail.packs[0].priceVnd,420000);
+    const packedIndex=(await (await call("/catalog/search-index","customer","POST",{cursor:null})).json()).products;
+    assert.equal(packedIndex.find((x:{id:string})=>x.id===pack.productId),undefined);
+    assert.equal(packedIndex.find((x:{id:string})=>x.id===saved.id)?.packs[0].sku,pack.sku);
+    // Page over grouped bases, not carton rows, including multiple packs
+    // matching one base and a disabled pack with the same search prefix.
+    const pageGroup=await db.productGroup.create({data:{name:prefix+"-PACK-PAGE"}});
+    const pageBases=[];
+    for(let i=0;i<32;i++){
+      const suffix=String(i).padStart(2,"0");
+      const base=await db.product.create({data:{groupId:pageGroup.id,sku:prefix+"-PAGE-BASE-"+suffix,
+        name:"Synthetic "+suffix,unit:"Chai",priceVnd:100n}});
+      pageBases.push(base.id);
+      const staged=await db.$transaction(tx=>stagePack(tx,base.id,{sku:prefix+"-MATCH-"+suffix,
+        baseVariantId:null,unitsPerCarton:6,priceVnd:500}));
+      await db.product.update({where:{id:staged.productId},data:{active:i!==31}});
+    }
+    const pageSearch=async(offset:number)=>(await (await call("/catalog/products/search","customer","POST",
+      {query:prefix+"-MATCH-",groupId:pageGroup.id,offset})).json());
+    const firstPage=await pageSearch(0),nextPage=await pageSearch(30);
+    assert.deepEqual(firstPage.products.map((x:{id:string})=>x.id),pageBases.slice(0,30));
+    assert.equal(firstPage.nextOffset,30);
+    assert.deepEqual(nextPage.products.map((x:{id:string})=>x.id),pageBases.slice(30,31));
+    assert.equal(nextPage.nextOffset,null);
+    await db.product.update({where:{id:pack.productId},data:{priceVnd:0n}});
+    assert.deepEqual(await query("customer"),[]);
+    // Remove the synthetic link so the original legacy editor assertions below
+    // still exercise products without packs.
+    await db.productPack.delete({where:{cartonProductId:pack.productId}});
+    await db.product.delete({where:{id:pack.productId}});
     const fallbackProduct=(await fallback.json()).products.find((v:{id:string})=>v.id===saved.id);
     assert.ok(fallbackProduct);
     assert.equal(fallbackProduct.maxPriceVnd,110000);

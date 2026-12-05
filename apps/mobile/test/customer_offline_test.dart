@@ -11,6 +11,21 @@ const product={'id':'p1','groupId':'g1','groupName':'Siro','sku':'P1','name':'Si
 const line={'productId':'p1','variantId':'v1','quantity':2,'name':'Siro dâu','variantName':'Dâu'};
 
 void main(){
+  test('offline catalog and draft preserve independent pack identity',(){
+    final pack={'productId':'carton','baseVariantId':'v1','sku':'DAU-THUNG',
+      'unit':'Thùng','unitsPerCarton':6,'priceVnd':60000};
+    final projected=offlineCatalog([<String,dynamic>{...product,'packs':[pack]}]).single;
+    expect((projected['packs'] as List).single,pack);
+    final detail={...projected,'variants':projected['searchVariants']};
+    final draft=draftLines(detail,[
+      {'productId':'p1','variantId':'v1','quantity':2},
+      {'productId':'carton','variantId':null,'quantity':3},
+    ]);
+    expect(draft[0],line);
+    expect(draft[1],{'productId':'carton','variantId':null,'quantity':3,'name':'Siro dâu','variantName':'DAU-THUNG · Thùng'});
+    expect(()=>draftLines(detail,[{'productId':'carton','variantId':'v1','quantity':1}]),throwsA(isA<AuthFailure>()));
+    expect(()=>offlineCatalog([<String,dynamic>{...product,'packs':[{...pack,'priceVnd':0}]}]),throwsA(isA<AuthFailure>()));
+  });
   test('catalog projection strips unrelated fields and retains real variant ID',(){
     final rows=offlineCatalog([<String,dynamic>{...product,'email':'hidden','token':'fixture',
       'searchVariants':[<String,dynamic>{...variant,'secret':'hidden'}]}]);

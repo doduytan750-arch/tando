@@ -350,6 +350,33 @@ void main() {
       ],
     });
   });
+  testWidgets('mixed retail and pack selections preserve distinct product and variant IDs',(tester)async{
+    final p=<String,dynamic>{...CatalogFixture.product,'variants':[
+      {'id':'a','sku':'SIRO-A','value1':'Dâu','value2':'','priceVnd':95000,'active':true},
+      {'id':'b','sku':'SIRO-B','value1':'Đào','value2':'','priceVnd':110000,'active':true},
+    ],'packs':[
+      {'productId':'pa','baseVariantId':'a','sku':'PACK-A','unit':'Thùng','unitsPerCarton':6,'priceVnd':500000},
+      {'productId':'pb','baseVariantId':'b','sku':'PACK-B','unit':'Bao','unitsPerCarton':3,'priceVnd':300000},
+    ]};
+    List<Map<String,Object?>>? added;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:Builder(builder:(ctx)=>TextButton(
+      onPressed:()=>showDialog<void>(context:ctx,builder:(_)=>ProductCartDialog(product:p,
+        onAdd:(items)async{added=items;},sessionError:(_)=>fail('unexpected auth failure'))),
+      child:const Text('Mở'))))));
+    await tester.tap(find.text('Mở'));await tester.pumpAndSettle();
+    final plus=find.byTooltip('Tăng số lượng',skipOffstage:false);
+    expect(plus,findsNWidgets(4));
+    for(final index in [0,1,3]){
+      await tester.ensureVisible(plus.at(index));
+      await tester.tap(plus.at(index));await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Thêm vào giỏ'));await tester.pumpAndSettle();
+    expect(added,[
+      {'productId':'p','variantId':'a','quantity':1},
+      {'productId':'pa','variantId':null,'quantity':1},
+      {'productId':'pb','variantId':null,'quantity':1},
+    ]);
+  });
   testWidgets('customer can choose several variant quantities in one detail dialog', (tester) async {
     List<Map<String,Object?>>? added;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: CatalogPanel(

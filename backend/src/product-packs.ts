@@ -40,6 +40,63 @@ export async function loadPackLinks(tx:Tx,productIds:string[]):Promise<Map<strin
   return new Map(packs.map(p=>[p.cartonProductId,p]));
 }
 
+// Grouped sale catalog projection. Keep the original order identity, not a
+// synthetic family/variant ID. Image rendering inherits the live base variant.
+export function packImage(pack:Pack){
+  return pack.baseProduct.variants.find(v=>v.id===pack.baseVariantId)?.imageKey??pack.baseProduct.imageKey;
+}
+export function catalogPack(pack:Pack){
+  const c=pack.cartonProduct;
+  return {productId:c.id,baseVariantId:pack.baseVariantId,sku:c.sku,unit:c.unit,
+    unitsPerCarton:pack.unitsPerCarton,priceVnd:Number(c.priceVnd)};
+}
+export async function catalogPacks(tx:Tx,baseIds:string[],schema:boolean){
+  const result=new Map<string,ReturnType<typeof catalogPack>[]>();
+  if(!schema||!baseIds.length)return result;
+  const links=await tx.productPack.findMany({where:{baseProductId:{in:baseIds}},
+    include:packInclude,orderBy:{cartonProductId:"asc"}});
+  for(const link of links){
+    if(!packAvailable(link))continue;
+    const list=result.get(link.baseProductId)??[];
+    if(list.length>=200)throw new ApiError(503,"catalog_pack_limit");
+    list.push(catalogPack(link));result.set(link.baseProductId,list);
+  }
+  return result;
+}
+// Select a bounded page of retail IDs in SQL before expanding any relations.
+// Correlated EXISTS preserves the packAvailable invariants (including exact
+// variant ownership and group equality), without collecting every matching SKU.
+export async function groupedSearchPageIds(tx:Tx,query:string,groupId:string|undefined,offset:number){
+  const pattern="%"+query+"%",skuPattern="%"+query.toUpperCase()+"%";
+  const rows=await tx.$queryRaw<{id:string}[]>(Prisma.sql`
+    SELECT p.id FROM products p
+    JOIN product_groups g ON g.id=p.groupId
+    WHERE p.active=1 AND g.active=1
+      AND NOT EXISTS (SELECT 1 FROM product_packs x WHERE x.cartonProductId=p.id)
+      AND (NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id)
+        OR EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id AND v.active=1))
+      ${groupId?Prisma.sql`AND p.groupId=${groupId}`:Prisma.empty}
+      AND (
+        p.name LIKE ${pattern} OR p.sku LIKE ${skuPattern}
+        OR EXISTS (SELECT 1 FROM product_variants v WHERE v.productId=p.id AND v.active=1
+          AND (v.sku LIKE ${skuPattern} OR v.value1 LIKE ${pattern} OR v.value2 LIKE ${pattern}))
+        OR EXISTS (
+          SELECT 1 FROM product_packs l JOIN products c ON c.id=l.cartonProductId
+          WHERE l.baseProductId=p.id AND c.id<>p.id AND c.groupId=p.groupId
+            AND c.active=1 AND c.priceVnd BETWEEN 1 AND ${maxPrice}
+            AND c.unit IN ('Thùng','Cây','Bao') AND c.sku LIKE ${skuPattern}
+            AND typeof(l.unitsPerCarton)='integer' AND l.unitsPerCarton BETWEEN 1 AND 1000000
+            AND NOT EXISTS (SELECT 1 FROM product_variants cv WHERE cv.productId=c.id)
+            AND ((l.baseVariantId IS NULL AND NOT EXISTS (
+                SELECT 1 FROM product_variants v WHERE v.productId=p.id))
+              OR EXISTS (SELECT 1 FROM product_variants v
+                WHERE v.id=l.baseVariantId AND v.productId=p.id AND v.active=1))
+        )
+      )
+    ORDER BY p.name ASC,p.id ASC LIMIT 31 OFFSET ${offset}`);
+  return rows.map(p=>p.id);
+}
+
 export async function assertLegacyProductEdit(tx:Tx,existing:{id:string;groupId:string;unit:string;variants:unknown[]},
   next:{groupId:string;unit:string},variantCount:number){
   if(!await hasPackSchema(tx))return;
@@ -64,7 +121,7 @@ export async function listPacks(tx:Tx,baseProductId:string,admin:boolean){
     return {productId:c.id,variantId:null,baseProductId:p.baseProductId,baseVariantId:p.baseVariantId,
       baseSku:b?.sku??p.baseProduct.sku,sku:c.sku,name:c.name,unit:c.unit,baseUnit:p.baseProduct.unit,
       unitsPerCarton:p.unitsPerCarton,priceVnd:Number(c.priceVnd),active:c.active,available:packAvailable(p),
-      ...(admin?{imageKey:b?.imageKey??p.baseProduct.imageKey}: {})};
+      imageKey:packImage(p)};
   });
 }
 
@@ -131,6 +188,24 @@ export async function editPack(tx:Tx,baseProductId:string,cartonProductId:string
     data:{priceVnd:BigInt(input.priceVnd),active:input.active}});
   if(changed.count!==1)throw new ApiError(409,"pack_changed");
   return {productId:c.id,sku:c.sku,priceVnd:input.priceVnd,active:input.active};
+}
+
+// Internal LOT 04 primitive, NOT an HTTP route. The operator must first
+// verify the deployed API, PWA and both APKs and explicitly reconcile the
+// private source records. The caller runs this inside its import transaction.
+// An inactive pack with a changed identity or price never activates implicitly.
+export async function activateStagedPack(tx:Tx,input:{baseProductId:string;cartonProductId:string;
+  baseVariantId:string|null;sku:string;unit:string;unitsPerCarton:number;priceVnd:number}){
+  const pack=await ownedPack(tx,input.baseProductId,input.cartonProductId),c=pack.cartonProduct;
+  if(c.active||c.sku!==input.sku||c.unit!==input.unit||pack.baseVariantId!==input.baseVariantId||
+     pack.unitsPerCarton!==input.unitsPerCarton||!Number.isSafeInteger(input.priceVnd)||
+     input.priceVnd<=0||input.priceVnd>maxPrice||c.priceVnd!==BigInt(input.priceVnd)||
+     !packAvailable({...pack,cartonProduct:{...c,active:true}}))
+    throw new ApiError(409,"pack_activation_conflict");
+  const result=await tx.product.updateMany({where:{id:c.id,active:false,sku:c.sku,priceVnd:c.priceVnd,unit:c.unit},
+    data:{active:true}});
+  if(result.count!==1)throw new ApiError(409,"pack_activation_conflict");
+  return {productId:c.id,sku:c.sku,active:true};
 }
 
 // Explicitly discard an unused inactive staging mistake. Never relink a

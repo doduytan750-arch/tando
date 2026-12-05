@@ -293,6 +293,15 @@ class CustomerHomeSnapshot {
         result.addAll({'unit': _text(item['unit'], 40), 'minPriceVnd': min,
           'maxPriceVnd': _integer(item['maxPriceVnd'], min, 1000000000000),
           'imageKey': item['imageKey'] == null ? null : _image(item['imageKey'])});
+        if(item['packPrices']!=null){
+          final raw=_map(item['packPrices']), prices=<String,dynamic>{};
+          for(final e in raw.entries){
+            if(!const ['Thùng','Cây','Bao'].contains(e.key))return _invalid('Đơn vị không hợp lệ.');
+            final range=_map(e.value),min=_integer(range['min'],1,1000000000000);
+            prices[e.key]={'min':min,'max':_integer(range['max'],min,1000000000000)};
+          }
+          result['packPrices']=prices;
+        }
       }
       return result;
     }).toList(), (v) => v['id'] as String);

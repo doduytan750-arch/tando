@@ -159,12 +159,13 @@ class _PackEditorState extends State<_PackEditor>{
   late bool _active=widget.pack?['active']==true;
   bool _busy=false;
   String? _error;
+  bool _reloadRequired=false;
   bool get _editing=>widget.pack!=null;
   List<Map<String,dynamic>> get _variants=>rows(widget.product['variants']??[]);
   @override
   void dispose(){_sku.dispose();_factor.dispose();_price.dispose();super.dispose();}
   Future<void> _save()async{
-    if(_busy)return;
+    if(_busy||_reloadRequired)return;
     final price=int.tryParse(_price.text.trim());
     final factor=int.tryParse(_factor.text.trim());
     final sku=_sku.text.trim().toUpperCase();
@@ -188,7 +189,12 @@ class _PackEditorState extends State<_PackEditor>{
       }
       if(mounted)Navigator.pop(context,true);
     }catch(e){
-      if(mounted)setState(()=>_error=authMessage(e));
+      if(mounted){
+        setState((){
+          _reloadRequired=!_editing;
+          _error=_reloadRequired?'${authMessage(e)}. Đóng để tải lại danh sách trước khi gửi lại.':authMessage(e);
+        });
+      }
       if(e is AuthFailure&&e.invalidSession)widget.sessionError(e);
     }finally{if(mounted)setState(()=>_busy=false);}
   }
@@ -236,7 +242,7 @@ class _PackEditorState extends State<_PackEditor>{
     ))),
     actions:[
       TextButton(onPressed:_busy?null:()=>Navigator.pop(context,false),child:const Text('Hủy')),
-      FilledButton(onPressed:_busy?null:_save,child:const Text('Lưu SKU thùng')),
+      FilledButton(onPressed:_busy||_reloadRequired?null:_save,child:const Text('Lưu SKU thùng')),
     ],
   ));
 }

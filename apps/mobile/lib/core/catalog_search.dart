@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'auth_api.dart';
+import 'catalog_packs.dart';
 
 typedef CatalogSearchCall = Future<AuthReply> Function(String path,
     {String method, Map<String, Object?>? body});
@@ -51,7 +52,7 @@ bool _internalSku(Object? raw) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(raw?
 /// Match all tokens in the base fields plus *one* real variant. Do not
 /// accidentally match tokens across two mutually exclusive flavors.
 (int, String?, int?)? _rank(SearchProduct p, String term, List<String> tokens,
-    {required bool sellableOnly}) {
+    {required bool sellableOnly,required bool groupPacks}) {
   final name = foldCatalogText(p['name']);
   final sku = foldCatalogText(p['sku']);
   final base = [name, sku, foldCatalogText(p['unit']), foldCatalogText(p['groupName'])];
@@ -73,6 +74,20 @@ bool _internalSku(Object? raw) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(raw?
       best = (rank, null, null);
     }
   }
+  if(groupPacks){
+    for(final pck in catalogPackRows(p)){
+      final variantId=pck['baseVariantId'];
+      SearchProduct? linked;
+      for(final v in variants){if(v['id']==variantId){linked=v;break;}}
+      if(variantId!=null&&linked==null)continue;
+      final code=foldCatalogText(pck['sku']);
+      final label=foldCatalogText([linked?['value1'],linked?['value2']].whereType<String>().join(' '));
+      if(!matches([...base,code,foldCatalogText(pck['unit']),label,foldCatalogText(linked?['sku'])]))continue;
+      final rank=code==term?0:6;
+      if(best==null||rank<best.$1){best=(rank,pck['sku'] as String,null);}
+      else if(rank==best.$1&&best.$2!=null&&best.$2!=pck['sku']){best=(rank,null,null);}
+    }
+  }
   return best;
 }
 
@@ -80,18 +95,19 @@ bool _internalSku(Object? raw) => RegExp(r'^TD-FAM-[A-F0-9]{12}$').hasMatch(raw?
 /// Customer role eligibility is enforced on the server before sending rows;
 /// direct sales additionally excludes disabled groups/products/variants.
 AuthReply filterCatalogIndex(List<SearchProduct> index, {required String query,
-    String? groupId, required int offset, bool sellableOnly = false}) {
+    String? groupId, required int offset, bool sellableOnly = false,bool groupPacks=true}) {
   final term = foldCatalogText(query);
   final tokens = term.isEmpty ? <String>[] : term.split(' ');
   final matches = <(SearchProduct, int)>[];
   for (final p in index) {
     if (groupId != null && p['groupId'] != groupId) continue;
+    if (groupPacks&&p['packBaseProductId']!=null)continue;
     final variants = _rows(p['searchVariants']);
     if (sellableOnly && (p['active'] != true || p['groupActive'] != true ||
         (p['hasVariants'] == true && !variants.any((v) => v['active'] == true)))) {
       continue;
     }
-    final match = term.isEmpty ? (6, null as String?, null as int?) : _rank(p, term, tokens, sellableOnly: sellableOnly);
+    final match = term.isEmpty ? (6, null as String?, null as int?) : _rank(p, term, tokens, sellableOnly: sellableOnly,groupPacks:groupPacks);
     if (match == null) continue;
     final summary = <String,dynamic>{...p}..remove('searchVariants');
     if (match.$2 != null) {
@@ -265,6 +281,8 @@ class CatalogSearch {
             v['priceVnd'] is! int || (v['priceVnd'] as int) < 0)) {
           throw const AuthFailure('invalid_response');
         }
+        catalogPackRows(product);
+        if(product['packBaseProductId']!=null)_id(product['packBaseProductId']);
         entries.add(product);
       }
       if (manager != null && (manager.invalidated || manager.readRevision(ReadDomain.products) != revision)) {
@@ -347,7 +365,7 @@ class CatalogSearch {
     _indexDeadline=deadline;
     if(_expired)throw const AuthFailure('data_changed');
     _localIndex=index;
-    return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly);
+    return filterCatalogIndex(index, query:query,groupId:groupId,offset:offset,sellableOnly:sellableOnly,groupPacks:allowOffline||sellableOnly);
   }
 }
 

@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
-import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema} from "./product-packs";
+import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,groupedSearchPageIds,loadPackLinks,packImage} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -94,6 +94,15 @@ function present(product:Item,admin:boolean,detail:boolean) {
       }))}:{})};
 }
 export const visible:Prisma.ProductWhereInput={active:true,group:{active:true},OR:[{variants:{none:{}}},{variants:{some:{active:true}}}]};
+// Do not reference the additive relation until the schema has been migrated.
+export function retailVisible(schema:boolean):Prisma.ProductWhereInput{
+  return schema?{AND:[visible,{cartonPack:{is:null}}]}:visible;
+}
+type CatalogPack=Awaited<ReturnType<typeof catalogPacks>> extends Map<string,infer P>?P:never;
+export function withCatalogPacks<T extends {id:string}>(p:T,packs:Map<string,CatalogPack>){
+  const list=packs.get(p.id);
+  return {...p,...(list?.length?{packs:list}:{})};
+}
 
 function parseProduct(body:Record<string,unknown>, editing:boolean) {
   keys(body,["groupId","sku","name","unit","priceVnd","active","description","optionName1","optionName2","variants","imageKey"]);
@@ -283,14 +292,20 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       // private descriptions or inactive variants in the customer response.
       const body=await json(req);keys(body,["cursor"]);
       const cursor=body.cursor===null?undefined:id(body,"cursor");
+      const schema=await hasPackSchema(db);
       const candidates=await db.product.findMany({
-        where:{AND:[admin?{}:visible,...(cursor?[{id:{gt:cursor}}]:[])]},
+        where:{AND:[admin?{}:retailVisible(schema),...(cursor?[{id:{gt:cursor}}]:[])]},
         select:searchIndexSelect,orderBy:{id:"asc"},take:searchIndexPageSize+1});
+      const ids=candidates.slice(0,searchIndexPageSize).map(p=>p.id);
+      const packs=await catalogPacks(db,ids,schema);
+      const links=admin&&schema?await loadPackLinks(db,ids):new Map();
       const products:Record<string,unknown>[]=[];
       let bytes=256;
       for(const p of candidates.slice(0,searchIndexPageSize)){
         const sellable=presentSummary(p,false);
-        const item={...presentSummary(p,admin),groupActive:p.group.active,
+        const link=links.get(p.id);
+        const item={...withCatalogPacks(presentSummary(p,admin),packs),groupActive:p.group.active,
+          ...(link?{packBaseProductId:link.baseProductId,imageKey:publicImage(packImage(link))}:{}),
           sellableMinPriceVnd:sellable.minPriceVnd,sellableMaxPriceVnd:sellable.maxPriceVnd,
           searchVariants:(admin?p.variants:p.variants.filter(v=>v.active)).map(v=>({
             id:v.id,sku:v.sku,value1:v.value1,value2:v.value2,active:v.active,
@@ -310,20 +325,41 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
       const query=field(body,"query",100,0);
       const filter=body.groupId===null?undefined:id(body,"groupId");
       const offset=integer(body.offset,0,100000);
+      const schema=await hasPackSchema(db);
       const search:Prisma.ProductWhereInput=query?{OR:[
         {name:{contains:query}},{sku:{contains:query.toUpperCase()}},
         {variants:{some:{...(selling?{active:true}:{}),OR:[{sku:{contains:query.toUpperCase()}},{value1:{contains:query}},{value2:{contains:query}}]}}}
       ]}:{};
-      const products=await db.product.findMany({where:{AND:[selling?visible:{},search,...(filter?[{groupId:filter}]:[])]},
+      const candidates=selling&&schema&&query?await db.$transaction(async tx=>{
+        const page=await groupedSearchPageIds(tx,query,filter,offset);
+        return tx.product.findMany({where:{id:{in:page}},select:summarySelect,
+          orderBy:[{name:"asc"},{id:"asc"}]});
+      }):await db.product.findMany({where:{AND:[selling?retailVisible(schema):{},search,...(filter?[{groupId:filter}]:[])]},
         select:summarySelect,orderBy:[{name:"asc"},{id:"asc"}],skip:offset,take:31});
-      send(res,200,{products:products.slice(0,30).map(p=>presentSummary(p,!selling)),nextOffset:products.length>30?offset+30:null});
+      const ids=candidates.slice(0,30).map(p=>p.id);
+      const packs=await catalogPacks(db,ids,schema);
+      const links=admin&&!selling&&schema?await loadPackLinks(db,ids):new Map();
+      const products:Record<string,unknown>[]=[];
+      let bytes=256;
+      for(const p of candidates.slice(0,30)){
+        const link=links.get(p.id);
+        const item={...withCatalogPacks(presentSummary(p,!selling),packs),
+          ...(link?{packBaseProductId:link.baseProductId,imageKey:publicImage(packImage(link))}:{})};
+        const size=Buffer.byteLength(JSON.stringify(item),"utf8")+1;
+        if(bytes+size>searchIndexBudget)break;
+        bytes+=size;products.push(item);
+      }
+      if(candidates.length&&!products.length)throw new ApiError(503,"catalog_search_limit");
+      send(res,200,{products,nextOffset:products.length<candidates.length?offset+products.length:null});
     } else if(productId&&method==="GET") {
-      const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
+      const schema=await hasPackSchema(db);
+      const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:retailVisible(schema)]},include:includes});
       if(!product) throw new ApiError(404,"not_found");
       // Admin search can return an independent carton by its exact SKU.
       // Direct it to the base management screen instead of the legacy editor.
-      const pack=admin&&await hasPackSchema(db)?await db.productPack.findUnique({where:{cartonProductId:product.id},select:{baseProductId:true}}):null;
-      send(res,200,{product:{...present(product,admin,true),...(pack?{packBaseProductId:pack.baseProductId}:{})}});
+      const pack=admin&&schema?(await loadPackLinks(db,[product.id])).get(product.id):undefined;
+      const packs=await catalogPacks(db,[product.id],schema);
+      send(res,200,{product:{...withCatalogPacks(present(product,admin,true),packs),...(pack?{packBaseProductId:pack.baseProductId,imageKey:publicImage(packImage(pack))}:{})}});
     } else {
       const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});

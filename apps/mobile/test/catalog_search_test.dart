@@ -24,6 +24,20 @@ List<String> results(List<Map<String,dynamic>> items,String query,{String? group
     .map((p)=>p['id'] as String).toList();
 
 void main(){
+  test('pack SKU search stays grouped and never joins two different variants',(){
+    final base=product('base','Siro','FAMILY',variants:[
+      {...variant('A','Dâu'),'id':'a'},{...variant('B','Đào'),'id':'b'},
+    ]);
+    base['packs']=[{'productId':'pack','baseVariantId':'a','sku':'CARTON-A','unit':'Thùng',
+      'unitsPerCarton':6,'priceVnd':70000}];
+    final carton={...product('pack','Siro Dâu','CARTON-A'),'packBaseProductId':'base'};
+    final items=[base,carton];
+    expect(results(items,'CARTON-A',sellable:true),['base']);
+    expect(results(items,'CARTON-A đào',sellable:true),isEmpty);
+    expect(results(items,'CARTON-A dâu',sellable:true),['base']);
+    final reply=filterCatalogIndex(items,query:'CARTON-A',offset:0,groupPacks:false);
+    expect(reply.data['products'].single['id'],'pack');
+  });
   test('forced refresh never joins an ordinary pending cache read',()async{
     final flight=CatalogIndexFlight();
     final cached=Completer<CatalogIndexSnapshot>();

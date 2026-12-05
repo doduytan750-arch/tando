@@ -13,6 +13,7 @@ import 'order_share.dart';
 import 'ui_feedback.dart';
 import 'catalog_panel.dart';
 import 'catalog_search.dart';
+import 'catalog_packs.dart';
 import 'catalog_panel.dart' as catalog show itemId;
 import 'ordering_panel.dart';
 export 'admin_client.dart';
@@ -704,10 +705,16 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
       v==null?asText(p['name']):'${p['name']} · ${[v['value1'],v['value2']].whereType<String>().where((x)=>x.isNotEmpty).join(' · ')}',
       asText(p['unit']),1,(v?['priceVnd']??p['priceVnd']) as int));
   }
+  void selectPack(Map<String,dynamic> p,Map<String,dynamic> pack,Map<String,dynamic>? v){
+    final name=[p['name'],v?['value1'],v?['value2']].whereType<String>().where((s)=>s.isNotEmpty).join(' · ');
+    Navigator.pop(context,_LineDraft(null,itemId({'id':pack['productId']}),null,asText(pack['sku']),
+      name,asText(pack['unit']),1,pack['priceVnd'] as int));
+  }
   @override
   Widget build(BuildContext context){
     final p=detail;
     final variants=p==null? <Map<String,dynamic>>[]:rows(p['variants']??[]);
+    final packs=p==null?<Map<String,dynamic>>[]:catalogPackRows(p);
     return AlertDialog(
       insetPadding:const EdgeInsets.symmetric(horizontal:12,vertical:16),
       titlePadding:const EdgeInsets.fromLTRB(16,16,16,8),
@@ -745,16 +752,24 @@ class _OrderProductPickerState extends State<_OrderProductPicker>{
                 subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                   Text(x['legacyVariantPriceUnknown']==true?'Chọn phân loại để xem giá':
                     '${x['matchedPriceVnd'] is int ? money(x['matchedPriceVnd']) : priceRange(x)} / ${asText(x['unit'])}',style:catalogPriceStyle(context)),
+                  if(packPriceLabel(x).isNotEmpty)Text(packPriceLabel(x),style:catalogPriceStyle(context)),
                   if(quickSkuLabel(x).isNotEmpty)Text(quickSkuLabel(x)),
                   if(x['hasVariants']==true)const Text('Có phân loại'),
                 ]),
                 trailing:const Icon(Icons.chevron_right),onTap:blocked?null:()=>open(x)),
               if(next!=null)TextButton(onPressed:blocked?null:()=>load(more:true),child:const Text('Xem thêm')),
-            ]else if(variants.isEmpty&&p['active']==true)
-              ListTile(title:Text(asText(p['name'])),trailing:Text(money(p['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>select(p,null))
-            else for(final v in variants.where((x)=>x['active']==true&&p['active']==true))
+            ]else if(variants.isEmpty&&p['active']==true)...[
+              ListTile(title:Text(asText(p['name'])),trailing:Text(money(p['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>select(p,null)),
+              for(final pack in packs)ListTile(title:Text('${pack['unit']} · ${pack['sku']}'),
+                trailing:Text(money(pack['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>selectPack(p,pack,null)),
+            ]else for(final v in variants.where((x)=>x['active']==true&&p['active']==true))...[
               ListTile(title:Text('${v['value1']} ${asText(v['value2'])}'),subtitle:Text(asText(v['sku'])),
                 trailing:Text(money(v['priceVnd']??p['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>select(p,v)),
+              for(final pack in packs.where((x)=>x['baseVariantId']==v['id']))
+                ListTile(title:Text('${pack['unit']} · ${pack['sku']}'),
+                  subtitle:Text('${v['value1']} ${asText(v['value2'])}'),
+                  trailing:Text(money(pack['priceVnd']),style:catalogPriceStyle(context)),onTap:()=>selectPack(p,pack,v)),
+            ],
             if(p!=null)TextButton(onPressed:busy?null:()=>setState(()=>detail=null),child:const Text('Chọn sản phẩm khác')),
           ])),
         ])),

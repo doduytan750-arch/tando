@@ -4,6 +4,7 @@ import 'auth_api.dart';
 import 'retained_tabs.dart';
 import 'catalog_images.dart';
 import 'catalog_search.dart';
+import 'catalog_packs.dart';
 import 'price_import.dart';
 import 'ui_feedback.dart';
 import 'compact_ui.dart';
@@ -42,6 +43,26 @@ String priceRange(Map<String, dynamic> product) =>
   product['minPriceVnd'] == product['maxPriceVnd']
     ? money(product['minPriceVnd'])
     : '${money(product['minPriceVnd'])} – ${money(product['maxPriceVnd'])}';
+
+String packPriceLabel(Map<String,dynamic> product){
+  final prices=<String,(int,int)>{};
+  for(final pack in catalogPackRows(product)){
+    final unit=pack['unit'] as String,price=pack['priceVnd'] as int;
+    final old=prices[unit];
+    prices[unit]=(old==null||price<old.$1?price:old.$1,old==null||price>old.$2?price:old.$2);
+  }
+  final home=product['packPrices'];
+  if(home is Map){
+    for(final unit in const ['Thùng','Cây','Bao']){
+      final value=home[unit];
+      if(value is Map&&value['min'] is int&&value['max'] is int){
+        prices[unit]=(value['min'] as int,value['max'] as int);
+      }
+    }
+  }
+  return [for(final unit in const ['Thùng','Cây','Bao'])if(prices.containsKey(unit))
+    '$unit: ${money(prices[unit]!.$1)}${prices[unit]!.$1==prices[unit]!.$2?'':' – ${money(prices[unit]!.$2)}'}'].join('\n');
+}
 
 TextStyle catalogPriceStyle(BuildContext context, {TextStyle? base}) =>
   (base ?? Theme.of(context).textTheme.titleSmall ?? const TextStyle(fontSize: 14)).copyWith(
@@ -301,6 +322,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             const SizedBox(height: 12),
             if (catalogPackNote(detail).isNotEmpty) catalogPackHint(ctx, catalogPackNote(detail)),
             if (catalogDescription(detail).isNotEmpty) Text(catalogDescription(detail)),
+            if(packPriceLabel(detail).isNotEmpty)Text(packPriceLabel(detail),style:catalogPriceStyle(ctx)),
             if (detail['hasVariants'] == true) ...[
               const Divider(),
               Text([detail['optionName1'], detail['optionName2']].whereType<String>().join(' / ')),
@@ -359,7 +381,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if (_blocked || widget.onAdd == null) {
       return;
     }
-    if (product['hasVariants'] == true) {
+    if (product['hasVariants'] == true || catalogPackRows(product).isNotEmpty) {
       await _open(product);
       return;
     }
@@ -407,7 +429,8 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     double detailsHeight(Map<String,dynamic> p) =>
       textHeight(asText(p['name']), nameStyle, 2) +
       textHeight(priceRange(p), priceStyle, 2) +
-      textHeight(asText(p['unit']), unitStyle, 1) + 24;
+      textHeight(asText(p['unit']), unitStyle, 1) + 24 +
+      (packPriceLabel(p).isEmpty?0:textHeight(packPriceLabel(p),priceStyle,6)+4);
     Widget card(Map<String,dynamic> p) => Card(
       key: ValueKey('catalog-card-${itemId(p)}'), margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias, elevation: 0,
@@ -424,6 +447,10 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
               Text(priceRange(p), style: priceStyle, maxLines: 2, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 2),
               Text(asText(p['unit']), style: unitStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+              if(packPriceLabel(p).isNotEmpty)...[
+                const SizedBox(height:4),
+                Text(packPriceLabel(p),style:priceStyle,maxLines:6,overflow:TextOverflow.ellipsis),
+              ],
             ]))),
         ])));
     return CustomScrollView(
@@ -519,6 +546,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
           title: Text(asText(p['name'])),
           subtitle: widget.quick ? Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text('${p['matchedPriceVnd'] is int ? money(p['matchedPriceVnd']) : priceRange(p)} / ${asText(p['unit'])}',style:catalogPriceStyle(context)),
+            if(packPriceLabel(p).isNotEmpty)Text(packPriceLabel(p),style:catalogPriceStyle(context)),
             Text([if(quickSkuLabel(p).isNotEmpty) quickSkuLabel(p),
               if(p['hasVariants']==true) 'Có phân loại'].join(' · ')),
           ]) : Text('${priceRange(p)} / ${asText(p['unit'])}\n'
@@ -829,10 +857,10 @@ class ProductCartDialog extends StatefulWidget {
   State<ProductCartDialog> createState() => _ProductCartDialogState();
 }
 class _ProductCartDialogState extends State<ProductCartDialog> {
-  final Map<String?,int> quantities = {};
+  final Map<(String,String?),int> quantities = {};
   bool busy = false;
   bool get variants => widget.product['hasVariants'] == true;
-  void change(String? id, int delta) {
+  void change((String,String?) id, int delta) {
     setState(() {
       final next = (quantities[id] ?? 0) + delta;
       if (next >= 0 && next <= 999) quantities[id] = next;
@@ -844,8 +872,8 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
     try {
       await (draft?widget.onDraft!:widget.onAdd)([
         for (final entry in quantities.entries)
-          if (entry.value > 0) {'productId': itemId(widget.product),
-            'variantId': entry.key, 'quantity': entry.value},
+          if (entry.value > 0) {'productId': entry.key.$1,
+            'variantId': entry.key.$2, 'quantity': entry.value},
       ]);
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -858,12 +886,12 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       }
     }
   }
-  Widget quantity(String? id, String label, Object? price, {String packNote = ''}) => Column(
+  Widget quantity((String,String?) id, String label, Object? price, {String packNote = '',String? unit}) => Column(
     crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label, style: Theme.of(context).textTheme.titleSmall),
       if (packNote.isNotEmpty) catalogPackHint(context, packNote),
       Row(children: [
-        Expanded(child: Text(money(price), style: catalogPriceStyle(context))),
+        Expanded(child: Text(unit==null?money(price):'${money(price)} / $unit', style: catalogPriceStyle(context))),
         IconButton(tooltip: 'Giảm số lượng', onPressed: busy || (quantities[id] ?? 0) == 0 ? null : () => change(id,-1),
           icon: const Icon(Icons.remove_circle_outline)),
         Text('${quantities[id] ?? 0}'),
@@ -871,10 +899,15 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
           icon: const Icon(Icons.add_circle_outline)),
       ]),
     ]);
+  Widget packQuantity(Map<String,dynamic> pack)=>quantity(
+    (itemId({'id':pack['productId']}),null),
+    '${pack['unit']} · ${pack['sku']}',pack['priceVnd'],unit:asText(pack['unit']),
+    packNote:'1 ${pack['unit']} = ${pack['unitsPerCarton']} ${widget.product['unit']}');
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
     final options = variants ? rows(p['variants']) : <Map<String,dynamic>>[];
+    final packs=catalogPackRows(p);
     return PopScope(canPop: !busy, child: AlertDialog(
     insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
     titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -896,13 +929,20 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 CatalogImage(imageKey: v['imageKey'] ?? p['imageKey'], size: 48),
                 const SizedBox(width: 8),
-                Expanded(child: quantity(itemId(v), [v['value1'],v['value2'],v['sku']]
-                  .map(asText).where((s) => s.isNotEmpty).join(' · '),v['priceVnd'],
-                  packNote: catalogPackNote(p, v['sku']))),
+                Expanded(child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  quantity((itemId(p),itemId(v)), [v['value1'],v['value2'],v['sku']]
+                    .map(asText).where((s) => s.isNotEmpty).join(' · '),v['priceVnd'],unit:asText(p['unit']),
+                    packNote: catalogPackNote(p, v['sku'])),
+                  for(final pack in packs.where((x)=>x['baseVariantId']==v['id']))
+                    packQuantity(pack),
+                ])),
               ]),
               const Divider(),
             ],
-          ] else quantity(null, 'Mã sản phẩm: ${asText(p['sku'])}', p['priceVnd']),
+          ] else ...[
+            quantity((itemId(p),null), 'Mã sản phẩm: ${asText(p['sku'])}', p['priceVnd'],unit:asText(p['unit'])),
+            for(final pack in packs)packQuantity(pack),
+          ],
           if (busy) const LinearProgressIndicator(),
         ],
       ))),

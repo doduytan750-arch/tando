@@ -6,6 +6,7 @@ import {readConfig} from "../src/config";
 import {createApi} from "../src/server";
 import {createAuthRoutes} from "../src/auth-routes";
 import {NeonAuth} from "../src/neon-auth";
+import {stagePack,activateStagedPack} from "../src/product-packs";
 
 test("customer cart, server pricing, checkout snapshots, retry and reorder are isolated",async()=>{
   const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
@@ -129,6 +130,32 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.deepEqual((await call(purchased,"a","POST",{offset:30})).data.products,[]);
     await db.order.update({where:{id:order.id},data:{status:"CANCELLED",completedAt:null}});
     assert.deepEqual((await call(purchased,"a","POST",{offset:0})).data.products,[]);
+    const pack=await db.$transaction(tx=>stagePack(tx,parent.id,{sku:prefix+"PACK",baseVariantId:v1.id,
+      unitsPerCarton:6,priceVnd:950,unit:"Bao"}));
+    const packRefs=[{productId:parent.id,variantId:v1.id,quantity:2},
+      {productId:pack.productId,variantId:null,quantity:3}];
+    assert.equal((await call("cart","b","PUT",{version:null,items:packRefs})).data.error,"product_unavailable");
+    await db.$transaction(tx=>activateStagedPack(tx,{baseProductId:parent.id,cartonProductId:pack.productId,
+      baseVariantId:v1.id,sku:pack.sku,unit:"Bao",unitsPerCarton:6,priceVnd:950}));
+    const mixed=await call("cart","b","PUT",{version:null,items:packRefs});
+    assert.equal(mixed.status,200);assert.equal(mixed.data.cart.totalVnd,3250);
+    const mixedOrder=await call("cart/checkout","b","POST",{version:mixed.data.cart.version,
+      addressId:addressB.data.address.id,invoice:false});
+    assert.equal(mixedOrder.status,200);
+    const savedPack=mixedOrder.data.order.items.find((i:{sku:string})=>i.sku===pack.sku);
+    assert.deepEqual([savedPack.productId,savedPack.variantId,savedPack.unit,savedPack.quantity,savedPack.unitPriceVnd,savedPack.lineTotalVnd],
+      [pack.productId,null,"Bao",3,950,2850]);
+    await db.order.update({where:{id:mixedOrder.data.order.id},data:{status:"COMPLETED",completedAt:new Date()}});
+    const history=(await call(purchased,"b","POST",{offset:0})).data.products.find((i:{sku:string})=>i.sku===pack.sku);
+    assert.deepEqual([history.productId,history.unit,history.quantity,history.priceVnd],[pack.productId,"Bao",3,950]);
+    await db.product.update({where:{id:pack.productId},data:{priceVnd:0n}});
+    const afterCheckout=(await call("cart","b")).data.cart;
+    assert.equal(afterCheckout.lines.length,0);
+    const retry=await call("orders/"+mixedOrder.data.order.id+"/reorder","b","POST",{version:afterCheckout.version});
+    assert.equal(retry.status,200);assert.equal(retry.data.skipped.length,1);
+    assert.equal(retry.data.cart.lines.length,1);
+    const oldPack=(await call("orders/"+mixedOrder.data.order.id,"b")).data.order.items.find((i:{sku:string})=>i.sku===pack.sku);
+    assert.equal(oldPack.unitPriceVnd,950);
   } finally {
     await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
     await db.$disconnect();
