@@ -76,3 +76,29 @@ test('renewal is returned only after admin authorization, never on public reads'
    assert.equal(fixture.objects.size,0);
  }
 });
+
+test('production PWA can decode public JPEGs without granting browser uploads',async()=>{
+ const {upload,call,calls,objects}=setup();
+ const saved=await upload();
+ const {imageKey}=await saved.json();
+ const path='/v1/images/'+imageKey;
+ const origin='https://tando-web-4kk.pages.dev';
+ for(const method of ['GET','HEAD']){
+   const res=await call(path,method,undefined,{origin});
+   assert.equal(res.status,200);
+   assert.equal(res.headers.get('access-control-allow-origin'),origin);
+   assert.equal(res.headers.get('access-control-allow-credentials'),null);
+   assert.equal(res.headers.get('content-type'),'image/jpeg');
+   assert.equal(res.headers.get('cache-control'),'public, max-age=31536000, immutable');
+   if(method==='GET')assert.deepEqual(new Uint8Array(await res.arrayBuffer()),jpeg);
+ }
+ const other=await call(path,'GET',undefined,{origin:'https://other.invalid'});
+ assert.notEqual(other.headers.get('access-control-allow-origin'),'https://other.invalid');
+ const rejected=await upload(jpeg,{origin});
+ assert.equal(rejected.status,403);
+ assert.equal(rejected.headers.get('access-control-allow-origin'),null);
+ assert.equal(calls.length,1);
+ assert.equal(objects.size,1);
+ const health=await call('/health','GET',undefined,{origin});
+ assert.equal(health.headers.get('access-control-allow-origin'),null);
+});
