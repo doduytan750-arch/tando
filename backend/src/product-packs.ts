@@ -76,11 +76,27 @@ export async function stagePack(tx:Tx,baseProductId:string,input:StageInput){
   if(!base||base.cartonPack)throw new ApiError(400,"invalid_pack_base");
   const variant=base.variants.find(v=>v.id===input.baseVariantId);
   if(base.variants.length>0?!variant:input.baseVariantId!==null)throw new ApiError(400,"invalid_pack_base");
-  if(await tx.productPack.count({where:{baseProductId}})>=200)throw new ApiError(400,"catalog_pack_limit");
   const conflicts=await tx.$queryRaw<{conflict:number}[]>(Prisma.sql`
     SELECT 1 AS conflict FROM products WHERE UPPER(TRIM(sku,char(9,10,11,12,13,32)))=${input.sku}
     UNION ALL SELECT 1 AS conflict FROM product_variants WHERE UPPER(TRIM(sku,char(9,10,11,12,13,32)))=${input.sku} LIMIT 1`);
-  if(conflicts.length)throw new ApiError(400,"duplicate_sku");
+  if(conflicts.length){
+    // A lost response to an identical stage request is safe to retry; never
+    // change a reserved SKU, an activated carton, or a different base link.
+    const prior=await tx.product.findUnique({where:{sku:input.sku},include:{cartonPack:true,variants:true}});
+    const link=prior?.cartonPack;
+    if(conflicts.length===1&&prior&&!prior.active&&prior.variants.length===0&&prior.groupId===base.groupId&&
+      prior.unit==="Thùng"&&prior.priceVnd===BigInt(input.priceVnd)&&link?.baseProductId===baseProductId&&
+      link.baseVariantId===input.baseVariantId&&link.unitsPerCarton===input.unitsPerCarton){
+      const aliases=await tx.$queryRaw<{n:bigint}[]>(Prisma.sql`
+        SELECT COUNT(*) AS n FROM (
+          SELECT sku FROM products WHERE UPPER(TRIM(sku,char(9,10,11,12,13,32)))=${input.sku}
+          UNION ALL SELECT sku FROM product_variants WHERE UPPER(TRIM(sku,char(9,10,11,12,13,32)))=${input.sku}
+        )`);
+      if(Number(aliases[0]?.n)===1)return {productId:prior.id,sku:prior.sku,active:prior.active};
+    }
+    throw new ApiError(400,"duplicate_sku");
+  }
+  if(await tx.productPack.count({where:{baseProductId}})>=200)throw new ApiError(400,"catalog_pack_limit");
   const name=[base.name,variant?.value1,variant?.value2].filter(Boolean).join(" · ");
   if(name.length>160)throw new ApiError(400,"invalid_pack_name");
   const c=await tx.product.create({data:{groupId:base.groupId,sku:input.sku,name,unit:"Thùng",priceVnd:BigInt(input.priceVnd),
