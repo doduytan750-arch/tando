@@ -31,9 +31,11 @@ permissions:
   contents: read
 jobs:
   gate:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository == 'doduytan750-arch/tando' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.comment.user.id == 362975011 && (startsWith(github.event.comment.body, '/apk publish customer ') || startsWith(github.event.comment.body, '/apk publish admin '))))
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository == 'doduytan750-arch/tando' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.comment.user.id == 362975011 && (startsWith(github.event.comment.body, '/apk publish customer ') || startsWith(github.event.comment.body, '/apk publish admin ') || startsWith(github.event.comment.body, '/release production '))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      full_release: ${{ steps.mode.outputs.full_release }}
     permissions:
       contents: read
       actions: read
@@ -49,6 +51,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 apps/mobile/scripts/check_release_approval.py preflight
+      - name: Select authorized release mode
+        id: mode
+        env:
+          FULL_RELEASE: ${{ github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/release production ') }}
+        run: printf 'full_release=%s\n' "$FULL_RELEASE" >> "$GITHUB_OUTPUT"
       - name: Verify exact main SHA and all CI jobs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,21 +64,117 @@ jobs:
           set -euo pipefail
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
       - name: Require exact-main production API and verified intake schema before publishing
-        if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
+        if: steps.mode.outputs.full_release != 'true' && (github.event_name == 'issue_comment' || inputs.operation == 'publish')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_intake_rollout(os.environ["GITHUB_SHA"])'
-  production:
+  deploy:
     needs: gate
+    if: needs.gate.outputs.full_release == 'true'
+    concurrency:
+      group: tando-api-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.13
+      - name: Build locked production bundle (no live DB)
+        working-directory: infra/compute
+        run: |
+          npm ci
+          npm run build
+      - name: Recheck owner, review and exact main before deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 apps/mobile/scripts/check_release_approval.py preflight
+      - name: Deploy production API via Prisma OIDC
+        id: prisma
+        uses: prisma/cloud-deploy-action@b1250b462c3005cd545493ee70723fa47127ca6f
+        with:
+          working-directory: infra/compute
+          module: module.mjs
+          environment: production
+          install-command: 'true'
+          build-command: none
+      - name: Require actual deployment and read-only smoke
+        env:
+          OUTCOME: ${{ steps.prisma.outputs.outcome }}
+          TANDO_DEPLOY_URL: ${{ steps.prisma.outputs.url }}
+        run: |
+          test "$OUTCOME" = succeeded
+          python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --search-index
+          printf 'Production API: %s\n' "$TANDO_DEPLOY_URL" >> "$GITHUB_STEP_SUMMARY"
+  database:
+    needs: [gate, deploy]
+    if: needs.gate.outputs.full_release == 'true'
+    concurrency:
+      group: tando-api-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - name: Install locked client without production credentials
+        working-directory: backend
+        run: npm ci
+      - name: Recheck owner, review and exact main before schema verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 apps/mobile/scripts/check_release_approval.py preflight
+      - name: Verify combined sales schema and receipts (read only)
+        working-directory: backend
+        env:
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+        run: node scripts/turso-production.mjs verify-sales-polish
+      - name: Verify deployed API after schema verification
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish
+  production:
+    needs: [gate, deploy, database]
+    # Full release consumes same-run job results; standalone commands keep the
+    # existing exact-main external receipts. No skipped/failed prerequisite passes.
+    if: >-
+      !cancelled() && needs.gate.result == 'success' &&
+      ((needs.gate.outputs.full_release == 'true' && needs.deploy.result == 'success' && needs.database.result == 'success') ||
+       (needs.gate.outputs.full_release == 'false' && needs.deploy.result == 'skipped' && needs.database.result == 'skipped'))
     # Only an authorized release reaches the shared production queue.
     # Ordinary issue comments must not replace a pending signed APK job.
     concurrency:
       group: tando-apk-production
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     environment: apk-production
     permissions:
       contents: read
@@ -95,7 +198,7 @@ jobs:
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
       - name: Recheck exact-main production API and verified intake schema after queue
-        if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
+        if: needs.gate.outputs.full_release == 'false' && (github.event_name == 'issue_comment' || inputs.operation == 'publish')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -173,6 +276,25 @@ jobs:
           BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
           PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/apk_release.py
+      - name: Publish signed Admin APK (full release only)
+        if: needs.gate.outputs.full_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: publish
+          CHANNEL: admin
+          CONFIRM: PUBLISH-admin
+          MIN_SUPPORTED_VERSION_CODE: '1'
+          RELEASE_NOTES: 'Cập nhật Tân Đô Sales'
+          TANDO_APK_RELEASE_URL: ${{ vars.TANDO_APK_RELEASE_URL }}
+          TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
+          TANDO_FIREBASE_ANDROID_CONFIG: ${{ vars.TANDO_FIREBASE_ANDROID_CONFIG }}
+          BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
+          PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
+        run: |
+          set -euo pipefail
+          python3 apps/mobile/scripts/check_release_approval.py authorized
+          PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
+          python3 apps/mobile/scripts/apk_release.py
       - name: Stop signing daemon
         if: always() && (github.event_name == 'issue_comment' || inputs.operation == 'publish')
         working-directory: apps/mobile
