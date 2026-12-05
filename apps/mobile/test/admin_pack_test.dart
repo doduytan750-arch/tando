@@ -45,6 +45,7 @@ void main(){
       product:product,call:call,sessionError:(_)=>fail('unexpected authentication failure')))));
     await tester.pumpAndSettle();
     expect(find.textContaining('chưa được triển khai dữ liệu'),findsOneWidget);
-    expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton,'Thêm SKU thùng')).onPressed,isNull);
+    final add=find.ancestor(of:find.text('Thêm SKU thùng'),matching:find.byWidgetPredicate((w)=>w is OutlinedButton));
+    expect(tester.widget<OutlinedButton>(add).onPressed,isNull);
   });
 }

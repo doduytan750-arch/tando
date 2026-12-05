@@ -274,8 +274,9 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if (!mounted || product == null) return;
     if (widget.admin) {
       if(cartonResult){
+        final detail=product;
         await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>AdminPackDialog(
-          product:product!,call:_call,sessionError:widget.sessionError));
+          product:detail,call:_call,sessionError:widget.sessionError));
         if(mounted)await _load(retain:true);
       }else{await _editProduct(product);}
     } else if (widget.onAdd != null) {
