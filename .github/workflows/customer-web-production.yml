@@ -2,11 +2,15 @@ name: Tân Đô Customer PWA production
 on:
   issue_comment:
     types: [created]
+  workflow_run:
+    workflows: [Tân Đô CI]
+    branches: [main]
+    types: [completed]
 permissions:
   contents: read
 jobs:
   publish:
-    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && (github.event.comment.body == format('/deploy web production {0}', github.sha) || github.event.comment.body == format('/deploy web production {0} paused', github.sha)) && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: (github.event_name == 'workflow_run' && github.repository == 'doduytan750-arch/tando' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha && github.actor_id == '362975011') || (github.event_name == 'issue_comment' && github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && (github.event.comment.body == format('/deploy web production {0}', github.sha) || github.event.comment.body == format('/deploy web production {0} paused', github.sha)) && github.ref == 'refs/heads/main' && github.run_attempt == '1')
     concurrency:
       group: tando-customer-web-production
       cancel-in-progress: false
@@ -23,19 +27,24 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Authorize owner, reviewed main and matching API receipt
+      - name: Authorize reviewed main and compatible live API
+        id: authorize
         env:
           GH_TOKEN: ${{ github.token }}
+          TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
         run: python3 infra/customer-web/production_gate.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: steps.authorize.outputs.publish == 'true'
         with:
           node-version: '22.22.0'
       - uses: subosito/flutter-action@v2
+        if: steps.authorize.outputs.publish == 'true'
         with:
           flutter-version: '3.35.7'
           channel: stable
           cache: true
       - name: Build only Customer PWA (no secrets, no deployment)
+        if: steps.authorize.outputs.publish == 'true'
         working-directory: apps/mobile
         run: |
           flutter pub get --enforce-lockfile
@@ -46,11 +55,13 @@ jobs:
           fi
           python3 ../../infra/customer-web/package_pwa.py --source build/web --output build/pwa --logo assets/branding/customer.webp
       - name: Verify rollback-compatible package and browser contracts
+        if: steps.authorize.outputs.publish == 'true'
         working-directory: infra/customer-web
         run: |
           python3 production_check.py package
           node --test *.test.mjs
       - name: Confirm exact main and target before production upload
+        if: steps.authorize.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -59,6 +70,7 @@ jobs:
           python3 infra/customer-web/production_gate.py
           python3 infra/customer-web/production_check.py project
       - name: Upload versioned package with Pages Functions (production only)
+        if: steps.authorize.outputs.publish == 'true'
         working-directory: infra/customer-web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -69,4 +81,5 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN"
           npx --yes wrangler@4.169.1 pages deploy ../../apps/mobile/build/pwa --project-name tando-web --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=false
       - name: Smoke exact production host, routing and asset bytes
+        if: steps.authorize.outputs.publish == 'true'
         run: python3 infra/customer-web/production_check.py smoke

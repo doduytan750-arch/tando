@@ -28,10 +28,10 @@ class ApprovalTests(unittest.TestCase):
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
         production = workflow.split("\n  production:\n", 1)[1]
         publish = production.index("run: python3 apps/mobile/scripts/apk_release.py")
-        for check in ("gate.verify_main_ci", "gate.verify_intake_rollout"):
+        for check in ("gate.verify_main_ci", "gate.verify_compatible_api"):
             self.assertLess(production.index(check), publish)
         self.assertIn("if: github.event_name == 'issue_comment' || inputs.operation == 'publish'",
-                      production.split("name: Recheck exact-main production API", 1)[1].split("      - uses:", 1)[0])
+                      production.split("name: Recheck compatible live API", 1)[1].split("      - uses:", 1)[0])
 
     def test_main_without_required_reviewers(self):
         self.assertEqual(protection(ENV, POLICIES),123)

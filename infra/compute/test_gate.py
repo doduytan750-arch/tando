@@ -102,7 +102,7 @@ class ProductionGateTests(unittest.TestCase):
             jobs + [jobs[0]],
             [{**j, "name": "unrelated"} if j["name"] == "customer-web" else j for j in jobs],
         ):
-            with self.subTest(jobs=invalid), self.assertRaisesRegex(RuntimeError, "all required main checks"):
+            with self.subTest(jobs=invalid), self.assertRaises(RuntimeError):
                 verify(invalid)
 
     def test_intake_release_requires_successful_exact_main_proof_jobs(self):

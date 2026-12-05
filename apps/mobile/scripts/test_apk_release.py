@@ -447,9 +447,9 @@ class TestPlayHandoff(unittest.TestCase):
                         release.main()
                 verify.assert_not_called()
                 with patch.dict(os.environ,{"RELEASE_PHASE":"apk"}):
-                    release.main()
-                publish.assert_called_once()
-                self.assertEqual(publish.call_args.args[0],"customer")
+                    with self.assertRaisesRegex(RuntimeError,"Google Play only"):
+                        release.main()
+                publish.assert_not_called()
 
     def test_direct_publish_rejects_play_scaffold(self):
         with tempfile.TemporaryDirectory() as tmp:

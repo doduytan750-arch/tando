@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime
 
 REPO = "doduytan750-arch/tando"
@@ -62,6 +63,26 @@ def api(path):
                             check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
+def verify_ci_jobs(jobs):
+    # Legacy receipts remain valid; new CI has one stable aggregate that
+    # explicitly rejects skipped selected jobs and unexpected build results.
+    names = {j.get("name") for j in jobs}
+    require(len(names) == len(jobs), "ambiguous main CI jobs")
+    if names == CHECKS:
+        require(all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
+                "all required main checks must pass")
+        return
+    required = {"scope", "ci-result", "release-policy", "backend", "flutter", "customer-web", "release-infra"}
+    require(required <= names and names <= required | CHECKS | {"android"},
+            "missing scoped main CI checks")
+    android = names & {"android", *(name for name in CHECKS if name.startswith("android ("))}
+    require(bool(android) and ("android" not in android or len(android) == 1),
+            "missing or ambiguous Android scope")
+    by_name = {j["name"]: j for j in jobs}
+    require(all(j.get("status") == "completed" and j.get("conclusion") in ("success", "skipped") for j in jobs)
+            and all(by_name[n]["conclusion"] == "success" for n in ("scope", "ci-result")),
+            "all required main checks must pass (scoped CI)")
+
 def verify_main_ci(sha, get=api):
     prefix = "repos/" + REPO
     require(re.fullmatch(r"[0-9a-f]{40}", sha) is not None, "invalid main SHA")
@@ -83,11 +104,96 @@ def verify_main_ci(sha, get=api):
         page += 1
     require(bool(valid), "exact main CI has not passed")
     jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
-    require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
-            and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
-            "all required main checks must pass (including customer-web)")
+    verify_ci_jobs(jobs)
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
+
+API_ORIGIN = "https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build"
+RUNTIME_COMPUTE = {"build.sh", "module.mjs", "package.json", "package-lock.json",
+                   "prisma.config.ts", "runtime.mjs", "service.mjs"}
+
+def tree_signature(sha, get=api, *, schema=False):
+    require(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha), "invalid API source revision")
+    data = get("repos/" + REPO + "/git/trees/" + sha + "?recursive=1")
+    require(isinstance(data, dict) and data.get("truncated") is False and isinstance(data.get("tree"), list),
+            "incomplete source tree")
+    def relevant(path):
+        if schema:
+            return path.startswith("backend/prisma/")
+        return path.startswith("backend/") or (
+            path.startswith("infra/compute/") and path.split("/", 2)[2] in RUNTIME_COMPUTE)
+    items = sorted((x["path"], x["mode"], x["sha"]) for x in data["tree"]
+                   if x.get("type") == "blob" and relevant(x["path"]))
+    require(bool(items), "missing API source inputs")
+    return items
+
+def live_api_revision(origin):
+    from smoke import NoRedirect
+    require(origin == API_ORIGIN, "incorrect production API origin")
+    opener = urllib.request.build_opener(NoRedirect())
+    revision = None
+    for path, expected in (("/healthz", {"status": "ok", "service": "tando-api"}),
+                           ("/readyz", {"status": "ready"})):
+        req = urllib.request.Request(origin + path, headers={"Cache-Control": "no-cache"})
+        with opener.open(req, timeout=20) as reply:
+            require(reply.status == 200 and json.loads(reply.read(4096)) == expected,
+                    "production API not ready")
+            if path == "/healthz":
+                revision = reply.headers.get("X-Tando-Revision")
+    require(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision),
+            "missing live API revision")
+    return revision
+
+def production_receipts(get=api):
+    prefix = "repos/" + REPO
+    required = {
+        ".github/workflows/api-production.yml": {"gate", "deploy", "api-release-proof"},
+        ".github/workflows/turso-production.yml": {"gate", "database", "sales-release-proof"},
+    }
+    page = 1
+    while True:
+        runs = get(prefix + "/actions/runs?branch=main&per_page=100&page=" + str(page)).get("workflow_runs", [])
+        for run in runs:
+            path = run.get("path")
+            if (path not in required or run.get("head_branch") != "main"
+                    or run.get("event") != "issue_comment" or run.get("run_attempt") != 1
+                    or run.get("status") != "completed" or run.get("conclusion") != "success"):
+                continue
+            yield run, required[path]
+        if len(runs) < 100:
+            break
+        page += 1
+
+def receipt_passed(run, required, get=api):
+    jobs = get("repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
+    return len(jobs) == len(required) and {j.get("name") for j in jobs} == required and all(
+        j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs)
+
+def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
+    """Reuse a proven live deployment only when its runtime inputs are identical."""
+    require(get("repos/" + REPO + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    live = live_api_revision(origin or os.environ.get("TANDO_API_ORIGIN"))
+    require(live == sha or tree_signature(live, get) == tree_signature(sha, get),
+            "Backend runtime changed; deploy Backend before this client release")
+    schema_signature = tree_signature(sha, get, schema=True) if schema else None
+    api_ok = False
+    schema_ok = not schema
+    for run, required in production_receipts(get):
+        revision = run.get("head_sha")
+        if not api_ok and run["path"] == ".github/workflows/api-production.yml" and revision == live:
+            api_ok = receipt_passed(run, required, get)
+        if not schema_ok and run["path"] == ".github/workflows/turso-production.yml":
+            # Reuse a genuine schema proof only for the identical migration tree.
+            if receipt_passed(run, required, get) and tree_signature(revision, get, schema=True) == schema_signature:
+                schema_ok = True
+        if api_ok and schema_ok:
+            break
+    require(api_ok and schema_ok, "live API or matching schema proof missing")
+    require(get("repos/" + REPO + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    print("Compatible production API:", live)
+    return live
 
 def verify_intake_rollout(sha, get=api):
     """Require exact-main deployment and schema receipts before APK publication."""

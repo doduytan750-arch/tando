@@ -91,6 +91,11 @@ def expected_revision():
     require(re.fullmatch(r"[a-f0-9]{40}", revision), "missing exact build SHA")
     return revision
 
+def expected_api_revision():
+    revision = os.environ.get("TANDO_API_REVISION", "")
+    require(re.fullmatch(r"[a-f0-9]{40}", revision), "missing verified live API revision")
+    return revision
+
 def verify_live_api(origin, revision):
     status, headers, body = request(origin + "/healthz", limit=65536)
     require(status == 200 and headers.get("X-Tando-Revision") == revision
@@ -100,7 +105,7 @@ def verify_live_api(origin, revision):
 def verify_project(expected_api):
     require(re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", expected_api or ""),
             "missing approved API origin")
-    verify_live_api(expected_api, expected_revision())
+    verify_live_api(expected_api, expected_api_revision())
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     require(bool(token), "missing Pages deployment token")
     status, _, body = request("https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT + "/pages/projects/" + PROJECT,
@@ -174,7 +179,7 @@ def smoke(directory, expected_state="ready"):
             and isinstance(json.loads(body).get("error"), str), "production auth proxy/upstream failed")
     # Actual Pages Functions must authenticate using the bound edge credential
     # and observe the same live Compute revision, not only a historic receipt.
-    verify_edge_proof(expected_revision(), expected_state)
+    verify_edge_proof(expected_api_revision(), expected_state)
     print("Production smoke passed:", prefix, "Web Push:", expected_state)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
