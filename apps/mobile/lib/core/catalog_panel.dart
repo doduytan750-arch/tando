@@ -7,6 +7,7 @@ import 'catalog_search.dart';
 import 'price_import.dart';
 import 'ui_feedback.dart';
 import 'compact_ui.dart';
+import 'admin_pack_dialog.dart';
 
 typedef CatalogCall = Future<AuthReply> Function(String path, {String method, Map<String, Object?>? body});
 
@@ -251,7 +252,17 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     setState(() { _busy = true; _error = null; });
     Map<String, dynamic>? product;
     var draftOnly=false;
-    try { product = row((await _call('products/${itemId(summary)}')).data['product']); }
+    var cartonResult=false;
+    try {
+      product = row((await _call('products/${itemId(summary)}')).data['product']);
+      final baseId=product['packBaseProductId'];
+      if(widget.admin&&baseId!=null){
+        cartonResult=true;
+        product=null;
+        final safeId=itemId({'id':baseId});
+        product=row((await _call('products/$safeId')).data['product']);
+      }
+    }
     catch (error) {
       if(_offline!=null&&offlineUnavailable(error)){
         product=_activeSearch?.localProduct(itemId(summary));
@@ -262,7 +273,11 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     finally { if (mounted) setState(() => _busy = false); }
     if (!mounted || product == null) return;
     if (widget.admin) {
-      await _editProduct(product);
+      if(cartonResult){
+        await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>AdminPackDialog(
+          product:product!,call:_call,sessionError:widget.sessionError));
+        if(mounted)await _load(retain:true);
+      }else{await _editProduct(product);}
     } else if (widget.onAdd != null) {
       final detail = product;
       await showDialog<void>(context: context, barrierDismissible: false,
@@ -749,6 +764,12 @@ class _ProductEditorState extends State<_ProductEditor> {
         if (_groups.isEmpty) const Text('Chưa có danh mục. Tạo danh mục mới để lưu sản phẩm.'),
         TextButton.icon(onPressed: _locked ? null : _createGroup, icon: const Icon(Icons.create_new_folder_outlined),
           label: const Text('Tạo danh mục mới')),
+        if(widget.product!=null) ...[
+          OutlinedButton.icon(onPressed:_locked?null:()=>showDialog<void>(context:context,barrierDismissible:false,
+            builder:(_)=>AdminPackDialog(product:widget.product!,call:widget.call,sessionError:widget.sessionError)),
+            icon:const Icon(Icons.inventory_2_outlined),label:const Text('Quy cách lẻ / thùng')),
+          const Text('Quản lý theo dữ liệu sản phẩm đã lưu.'),
+        ],
         const SizedBox(height: 8),
         _input(_sku, internalCatalogSku(widget.product?['sku']) ? 'Mã nhóm nội bộ' : 'Mã sản phẩm',
           64, fixed: widget.product != null),

@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
-import {assertLegacyProductEdit,listPacks,stagePack} from "./product-packs";
+import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -223,23 +223,37 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
     const groupId=/^groups\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const productId=/^products\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const packBaseId=/^products\/([A-Za-z0-9_-]{1,100})\/packs$/.exec(path)?.[1];
+    const packItem=/^products\/([A-Za-z0-9_-]{1,100})\/packs\/([A-Za-z0-9_-]{1,100})$/.exec(path);
     const priceImport=path==="prices/import";
     const searchIndex=path==="search-index";
-    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!packBaseId&&!priceImport&&!searchIndex) return false;
+    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!packBaseId&&!packItem&&!priceImport&&!searchIndex) return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
     await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
-    const allowed=packBaseId?(admin?["GET","POST"]:["GET"]):searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
+    const allowed=packItem?(admin?["PUT","DELETE"]:[]):packBaseId?(admin?["GET","POST"]:["GET"]):searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
     if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
-    if(packBaseId) {
+    if(packItem){
+      const b=await json(req);const baseId=packItem[1]!,cartonId=packItem[2]!;
+      const expectedPriceVnd=integer(b.expectedPriceVnd,0,1_000_000_000_000);
+      if(method==="PUT"){
+        keys(b,["priceVnd","expectedPriceVnd","active","expectedActive"]);
+        const input={expectedPriceVnd,priceVnd:integer(b.priceVnd,0,1_000_000_000_000),active:active(b),
+          expectedActive:active({active:b.expectedActive})};
+        send(res,200,{pack:await db.$transaction(tx=>editPack(tx,baseId,cartonId,input))});
+      }else{
+        keys(b,["expectedPriceVnd"]);
+        send(res,200,await db.$transaction(tx=>discardPack(tx,baseId,cartonId,expectedPriceVnd)));
+      }
+    } else if(packBaseId) {
       if(method==="GET")send(res,200,{packs:await db.$transaction(tx=>listPacks(tx,packBaseId,admin))});
       else{
-        const b=await json(req);keys(b,["sku","baseVariantId","unitsPerCarton","priceVnd"]);
+        const b=await json(req);keys(b,["sku","baseVariantId","unitsPerCarton","priceVnd","unit"]);
         const input={sku:sku(b),baseVariantId:b.baseVariantId===null?null:id(b,"baseVariantId"),
-          unitsPerCarton:integer(b.unitsPerCarton,1,1_000_000),priceVnd:integer(b.priceVnd,0,1_000_000_000_000)};
+          unitsPerCarton:integer(b.unitsPerCarton,1,1_000_000),priceVnd:integer(b.priceVnd,0,1_000_000_000_000),
+          unit:b.unit===undefined?"Thùng":field(b,"unit",40)};
         try{send(res,201,{pack:await db.$transaction(tx=>stagePack(tx,packBaseId,input))});}
         catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")throw new ApiError(400,"duplicate_sku");throw e;}
       }
@@ -306,7 +320,10 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
     } else if(productId&&method==="GET") {
       const product=await db.product.findFirst({where:{AND:[{id:productId},admin?{}:visible]},include:includes});
       if(!product) throw new ApiError(404,"not_found");
-      send(res,200,{product:present(product,admin,true)});
+      // Admin search can return an independent carton by its exact SKU.
+      // Direct it to the base management screen instead of the legacy editor.
+      const pack=admin&&await hasPackSchema(db)?await db.productPack.findUnique({where:{cartonProductId:product.id},select:{baseProductId:true}}):null;
+      send(res,200,{product:{...present(product,admin,true),...(pack?{packBaseProductId:pack.baseProductId}:{})}});
     } else {
       const saved=await saveProduct(db,productId,await json(req,65536));
       send(res,productId?200:201,{product:present(saved,true,true)});
