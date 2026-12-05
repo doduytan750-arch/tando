@@ -44,6 +44,33 @@ class ApprovalTests(unittest.TestCase):
             approval.verify_operation_enabled({"OPERATION": operation,
                 "BOOTSTRAP_ENABLED": boot, "PUBLISH_ENABLED": publish})
 
+    def test_dispatch_parameters_checked_before_queue(self):
+        workflow = (pathlib.Path(__file__).resolve().parents[3] /
+                    ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  production:\n", 1)[0]
+        for key, field in (("CHANNEL", "channel"), ("CONFIRM", "confirm"),
+                           ("MIN_SUPPORTED_VERSION_CODE", "min_supported_version_code"),
+                           ("RELEASE_NOTES", "notes")):
+            self.assertIn(key + ": ${{ inputs." + field + " }}", gate)
+        for operation in ("verify", "bootstrap", "publish"):
+            for channel in ("admin", "customer"):
+                env = {"OPERATION": operation, "CHANNEL": channel,
+                       "CONFIRM": operation.upper() + "-" + channel,
+                       "MIN_SUPPORTED_VERSION_CODE": "1", "RELEASE_NOTES": "Update"}
+                with patch("apk_release.version", return_value=("1.0.0", 10)):
+                    approval.verify_dispatch_inputs(env)
+                    for change in ({"CONFIRM": ""}, {"CONFIRM": "PUBLISH-other"},
+                                   {"CHANNEL": "other"}, {"OPERATION": "other"}):
+                        with self.subTest(operation=operation, channel=channel, change=change), self.assertRaises(RuntimeError):
+                            approval.verify_dispatch_inputs({**env, **change})
+                    if operation == "publish" and channel == "admin":
+                        for change in ({"MIN_SUPPORTED_VERSION_CODE": "0"},
+                                       {"MIN_SUPPORTED_VERSION_CODE": "11"},
+                                       {"MIN_SUPPORTED_VERSION_CODE": "invalid"},
+                                       {"RELEASE_NOTES": ""}, {"RELEASE_NOTES": "x" * 2001}):
+                            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                                approval.verify_dispatch_inputs({**env, **change})
+
     def test_production_rechecks_ci_and_rollout_after_queue(self):
         workflow = (pathlib.Path(__file__).resolve().parents[3] /
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")

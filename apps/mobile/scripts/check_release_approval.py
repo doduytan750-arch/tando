@@ -99,6 +99,29 @@ def verify_operation_enabled(env):
         require(env.get(enabled) == "true" and env.get(disabled) == "false",
                 "production operation disabled or conflicting GitHub gates")
 
+def verify_dispatch_inputs(env):
+    # Match the release runner's static request checks before taking the
+    # shared production lock. Issue commands already have exact SHA and
+    # channel authorization and supply fixed confirmation/notes.
+    operation = env.get("OPERATION")
+    channel = env.get("CHANNEL")
+    require(operation in ("verify", "bootstrap", "publish")
+            and channel in ("admin", "customer"), "invalid operation or channel")
+    require(env.get("CONFIRM") == operation.upper() + "-" + channel,
+            "explicit confirmation required")
+    if operation == "publish" and channel == "admin":
+        # Use the same source-version parser and constraints as the APK
+        # publisher. This imports only local Python; no OIDC or network.
+        from apk_release import version
+        _, code = version()
+        try:
+            minimum = int(env.get("MIN_SUPPORTED_VERSION_CODE", ""))
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("invalid release notes/min version") from exc
+        notes = env.get("RELEASE_NOTES", "")
+        require(0 < minimum <= code and 0 < len(notes) <= 2000,
+                "invalid release notes/min version")
+
 def main(mode):
     require(mode in ("preflight", "authorized"), "invalid production check")
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
@@ -113,6 +136,8 @@ def main(mode):
     protection(api(prefix), api(prefix + "/deployment-branch-policies?per_page=100"))
     if mode == "preflight":
         verify_operation_enabled(os.environ)
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            verify_dispatch_inputs(os.environ)
     print("Production main-only policy and authorized release verified")
 
 if __name__ == "__main__":

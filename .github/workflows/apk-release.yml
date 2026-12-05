@@ -49,6 +49,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ github.event_name == 'issue_comment' && 'publish' || inputs.operation }}
+          CHANNEL: ${{ inputs.channel }}
+          CONFIRM: ${{ inputs.confirm }}
+          MIN_SUPPORTED_VERSION_CODE: ${{ inputs.min_supported_version_code }}
+          RELEASE_NOTES: ${{ inputs.notes }}
           BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
           PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/check_release_approval.py preflight
