@@ -274,9 +274,8 @@ def play_bundle(directory, env, api, name, code, signer):
 def prepare_play(directory):
     """Build a verified AAB without mutating the R2 release channel.
 
-    The workflow must successfully upload this handoff before a paired APK
-    publication. A standalone Play build can recover a missing handoff without
-    trying to overwrite an already-promoted direct version.
+    The Play handoff is independently requested during closed testing;
+    existing direct customers continue to receive signed APKs through R2.
     """
     api=api_origin()
     name,code=version()
@@ -379,8 +378,6 @@ def main():
     require(phase=="apk" or (phase=="play" and ch=="customer" and operation=="publish"),
             "invalid release phase")
     require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
-    require(operation != "publish" or ch != "customer" or phase == "play",
-            "Customer production distribution is Google Play only")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"
@@ -388,7 +385,8 @@ def main():
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1","release context rejected")
     require(os.environ["CONFIRM"]==operation.upper()+"-"+ch,"explicit confirmation required")
     if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
-        require(operation == "publish" and ch == issue_channel(), "issue command channel/operation mismatch")
+        require(operation == "publish" and phase == "apk" and ch == issue_channel(),
+                "issue command channel/operation mismatch")
     if operation != "verify":
         enabled, disabled = ("BOOTSTRAP_ENABLED","PUBLISH_ENABLED") if operation=="bootstrap" else ("PUBLISH_ENABLED","BOOTSTRAP_ENABLED")
         require(os.environ.get(enabled)=="true" and os.environ.get(disabled)=="false",

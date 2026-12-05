@@ -28,11 +28,13 @@ Independent Android flavors may run in parallel. Do not skip failures in selecte
 | --- | --- | --- |
 | API | existing Prisma Compute + Turso | owner `/deploy production <main SHA>` on Issue #1 when runtime changed or explicit maintenance |
 | Customer PWA | existing Cloudflare Pages tando-web | auto after owner main push CI with customer-web success; owner `/deploy web production <main SHA>` for recovery |
-| Customer Android (Order) | Google Play only | owner `/apk publish customer <main SHA>`: durable signed AAB + receipt, submit to existing Play Console app |
+| Customer Android (Order) | existing private R2 updater until Play production is approved | owner `/apk publish customer <main SHA>`: signed APK; manual `publish`, `customer`, `distribution=play` for signed AAB and receipt |
 | Admin Android (Sales) | existing private R2 updater | owner `/apk publish admin <main SHA>`: signed APK, existing immutable manifest/promotion/readback |
 
-Do not publish a new Customer APK to R2; retain the existing legacy install
-channel and signing material for migration to Play. No Admin Play listing,
+Continue Customer APK updates through the existing R2 channel while Google Play
+closed testing is incomplete. Generate Play AABs separately for testing; do not
+switch customers to Play before owner confirmation of production eligibility.
+No Admin Play listing,
 no Admin PWA. Use the existing package IDs vn.tando.order and vn.tando.sales,
 same signing certificates, monotonic version codes. Before Play publication
 verify the existing Play app-signing/upload certificates and actual highest

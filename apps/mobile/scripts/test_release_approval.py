@@ -49,6 +49,7 @@ class ApprovalTests(unittest.TestCase):
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
         gate = workflow.split("\n  production:\n", 1)[0]
         for key, field in (("CHANNEL", "channel"), ("CONFIRM", "confirm"),
+                           ("DISTRIBUTION", "distribution"),
                            ("MIN_SUPPORTED_VERSION_CODE", "min_supported_version_code"),
                            ("RELEASE_NOTES", "notes")):
             self.assertIn(key + ": ${{ inputs." + field + " }}", gate)
@@ -56,14 +57,19 @@ class ApprovalTests(unittest.TestCase):
             for channel in ("admin", "customer"):
                 env = {"OPERATION": operation, "CHANNEL": channel,
                        "CONFIRM": operation.upper() + "-" + channel,
-                       "MIN_SUPPORTED_VERSION_CODE": "1", "RELEASE_NOTES": "Update"}
+                       "DISTRIBUTION": "r2", "MIN_SUPPORTED_VERSION_CODE": "1", "RELEASE_NOTES": "Update"}
                 with patch("apk_release.version", return_value=("1.0.0", 10)):
                     approval.verify_dispatch_inputs(env)
                     for change in ({"CONFIRM": ""}, {"CONFIRM": "PUBLISH-other"},
                                    {"CHANNEL": "other"}, {"OPERATION": "other"}):
                         with self.subTest(operation=operation, channel=channel, change=change), self.assertRaises(RuntimeError):
                             approval.verify_dispatch_inputs({**env, **change})
-                    if operation == "publish" and channel == "admin":
+                    if operation == "publish" and channel == "customer":
+                        approval.verify_dispatch_inputs({**env, "DISTRIBUTION": "play"})
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            approval.verify_dispatch_inputs({**env, "DISTRIBUTION": "play"})
+                    if operation == "publish":
                         for change in ({"MIN_SUPPORTED_VERSION_CODE": "0"},
                                        {"MIN_SUPPORTED_VERSION_CODE": "11"},
                                        {"MIN_SUPPORTED_VERSION_CODE": "invalid"},
