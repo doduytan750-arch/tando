@@ -53,10 +53,10 @@ jobs:
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
   production:
     needs: gate
-    # Only an authorized release reaches the shared production queue.
-    # Ordinary issue comments must not replace a pending signed APK job.
+    # Only gated releases enter the shared production queue. The read-only
+    # Worker diagnostic has its own queue; publish and bootstrap stay locked.
     concurrency:
-      group: tando-api-production
+      group: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'verify' && 'tando-apk-verify' || 'tando-api-production' }}
       queue: max
       cancel-in-progress: false
     runs-on: ubuntu-latest

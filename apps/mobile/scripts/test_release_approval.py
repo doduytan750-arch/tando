@@ -18,9 +18,9 @@ class ApprovalTests(unittest.TestCase):
         workflow = (pathlib.Path(__file__).resolve().parents[3] /
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
         self.assertNotIn("\nconcurrency:", workflow)
-        self.assertEqual(workflow.count("group: tando-api-production"), 1)
+        self.assertEqual(workflow.count("'tando-api-production'"), 1)
         self.assertIn("\n  production:\n    needs: gate\n", workflow)
-        self.assertIn("\n    concurrency:\n      group: tando-api-production\n      queue: max\n      cancel-in-progress: false\n",
+        self.assertIn("\n    concurrency:\n      group: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'verify' && 'tando-apk-verify' || 'tando-api-production' }}\n      queue: max\n      cancel-in-progress: false\n",
                       workflow.split("\n  production:\n", 1)[1])
 
     def test_production_rechecks_ci_and_rollout_after_queue(self):

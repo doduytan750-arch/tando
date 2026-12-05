@@ -51,7 +51,9 @@ still need explicit reviewed backup and maintenance command. Web and signed
 Android production share the API/Turso production queue (preserve pending
 operations with `queue: max`; unrelated or non-owner API/Turso comments stay
 outside that queue). APK checks schema and live API after entering the queue,
-so a preceding migration can finish before verification. Web reauthorizes
+so a preceding migration can finish before verification. The read-only Android
+Worker verify dispatch has a separate queue; bootstrap and publication
+remain in the shared production queue. Web reauthorizes
 before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
 publication and manual recovery both require a merged PR and trusted exact-head
