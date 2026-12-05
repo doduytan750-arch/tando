@@ -37,6 +37,7 @@ class AuthFailure implements Exception {
     'pack_changed' => 'Quy cách hoặc giá đã thay đổi. Tải lại trước khi lưu.',
     'pack_in_use' => 'SKU đang bán hoặc đã được sử dụng. Không thể bỏ; chỉ được ngừng bán.',
     'pack_activation_pending' => 'Chưa mở bán thùng. Sẽ bật sau khi app khách sẵn sàng.',
+    'pack_activation_unavailable' => 'Không thể mở bán thùng. Kiểm tra SKU lẻ, phân loại và danh mục đang kinh doanh.',
     'pack_price_required' => 'Giá SKU đang bán phải lớn hơn 0.',
     'invalid_pack_base' || 'invalid_pack_name' => 'Kiểm tra sản phẩm lẻ hoặc phân loại được liên kết.',
     'catalog_pack_limit' => 'Sản phẩm đã đạt giới hạn quy cách.',

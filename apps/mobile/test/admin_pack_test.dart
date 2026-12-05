@@ -31,6 +31,7 @@ void main(){
     final field=find.byWidgetPredicate((w)=>w is TextField&&w.decoration?.labelText=='Giá quy cách (đ)');
     await tester.enterText(field,'650');
     FocusManager.instance.primaryFocus?.unfocus();await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lưu SKU thùng'));
     await tester.tap(find.text('Lưu SKU thùng'));await tester.pumpAndSettle();
     expect(written,{'priceVnd':650,'expectedPriceVnd':550,'active':false,'expectedActive':false});
     expect(find.text('650đ / Thùng'),findsOneWidget);
@@ -56,11 +57,48 @@ void main(){
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Sửa giá'));
     await tester.tap(find.text('Sửa giá'));await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lưu SKU thùng'));
     await tester.tap(find.text('Lưu SKU thùng'));await tester.pumpAndSettle();
     expect(find.textContaining('Tải lại trước khi lưu'),findsOneWidget);
     await tester.tap(find.text('Hủy'));await tester.pumpAndSettle();
     expect(reads,2);
     expect(find.text('600đ / Thùng'),findsOneWidget);
+  });
+
+  testWidgets('Admin prices a zero-price draft and explicitly opens it for sale',(tester)async{
+    var price=0;
+    var active=false;
+    final writes=<Map<String,Object?>>[];
+    Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})async{
+      if(method=='GET')return AuthReply({'packs':[{'productId':'pack','baseProductId':'base','baseVariantId':null,'baseSku':'BASE',
+        'sku':'PACK','unit':'Thùng','baseUnit':'Chai','unitsPerCarton':6,'priceVnd':price,'active':active,'available':active}]});
+      expect(path,'products/base/packs/pack');expect(method,'PUT');
+      writes.add(Map<String,Object?>.of(body!));
+      price=body['priceVnd'] as int;active=body['active'] as bool;
+      return const AuthReply({'pack':{'productId':'pack'}});
+    }
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminPackDialog(
+      product:product,call:call,sessionError:(_)=>fail('unexpected authentication failure')))));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Sửa giá'));
+    await tester.tap(find.text('Sửa giá'));await tester.pumpAndSettle();
+    final toggle=find.byType(SwitchListTile);
+    await tester.ensureVisible(toggle);
+    expect(tester.widget<SwitchListTile>(toggle).value,isFalse);
+    await tester.tap(find.text('Mở bán'));await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lưu SKU thùng'));
+    await tester.tap(find.text('Lưu SKU thùng'));await tester.pumpAndSettle();
+    expect(writes,isEmpty);
+    expect(find.text('Nhập giá lớn hơn 0 trước khi mở bán.'),findsOneWidget);
+    final field=find.byWidgetPredicate((w)=>w is TextField&&w.decoration?.labelText=='Giá quy cách (đ)');
+    await tester.ensureVisible(field);
+    await tester.enterText(field,'650');
+    FocusManager.instance.primaryFocus?.unfocus();await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lưu SKU thùng'));
+    await tester.tap(find.text('Lưu SKU thùng'));await tester.pumpAndSettle();
+    expect(writes.single,{'priceVnd':650,'expectedPriceVnd':0,'active':true,'expectedActive':false});
+    expect(find.text('Đang bán'),findsOneWidget);
+    expect(find.text('650đ / Thùng'),findsOneWidget);
   });
 
   testWidgets('Before migration admin pack error does not permit writes',(tester)async{

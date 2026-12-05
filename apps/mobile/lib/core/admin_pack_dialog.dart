@@ -169,7 +169,11 @@ class _PackEditorState extends State<_PackEditor>{
     final price=int.tryParse(_price.text.trim());
     final factor=int.tryParse(_factor.text.trim());
     final sku=_sku.text.trim().toUpperCase();
-    if(price==null||price<0||price>1000000000000||(_active&&price==0)||
+    if(_active&&price==0){
+      setState(()=>_error='Nhập giá lớn hơn 0 trước khi mở bán.');
+      return;
+    }
+    if(price==null||price<0||price>1000000000000||
       (!_editing&&(!RegExp(r'^[A-Z0-9][A-Z0-9._-]{0,63}$').hasMatch(sku)||
         factor==null||factor<1||factor>1000000||(_variants.isNotEmpty&&_variant==null)))){
       setState(()=>_error='Kiểm tra mã SKU, SKU lẻ, số lượng quy đổi và giá (VND).');
@@ -233,9 +237,10 @@ class _PackEditorState extends State<_PackEditor>{
         ],
         _field(_price,'Giá quy cách (đ)',13,numeric:true),
         const Text('Giá 0: chưa có giá. Không tự nhân giá lẻ.'),
-        if(widget.pack?['active']==true)SwitchListTile(
-          title:const Text('Đang bán'),value:_active,onChanged:_busy?null:(v)=>setState(()=>_active=v)),
-        if(widget.pack?['active']!=true)const Text('Chưa mở bán.'),
+        if(_editing)SwitchListTile(
+          title:const Text('Mở bán'),subtitle:const Text('Bật để khách có thể đặt mua thùng.'),
+          value:_active,onChanged:_busy?null:(v)=>setState(()=>_active=v)),
+        if(!_editing)const Text('Lưu SKU trước, sau đó sửa giá và bật mở bán.'),
         if(_busy)const LinearProgressIndicator(),
         if(_error!=null)Text(_error!,style:TextStyle(color:Theme.of(context).colorScheme.error)),
       ],

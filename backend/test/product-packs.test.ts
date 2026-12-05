@@ -53,7 +53,7 @@ test("SKU-01 independent carton price/unit, exact base variant, staging and zero
 });
 
 
-test("SKU-02 admin changes price independently, cannot activate or overwrite stale state, and discards only unused inactive packs",async()=>{
+test("Admin explicitly opens and stops pack sale, rejects stale state, and discards only unused inactive packs",async()=>{
   const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
   const db=createDb(runtime);const prefix="TEST-PACK-ADMIN-"+randomUUID().slice(0,8).toUpperCase();
   try{
@@ -64,14 +64,24 @@ test("SKU-02 admin changes price independently, cannot activate or overwrite sta
     const pack=await db.$transaction(tx=>stagePack(tx,base.id,input));
     const edit={priceVnd:600,expectedPriceVnd:550,active:false,expectedActive:false};
     await assert.rejects(db.$transaction(tx=>editPack(tx,other.id,pack.productId,edit)));
-    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,{...edit,active:true})));
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,{...edit,priceVnd:0,active:true})));
     assert.equal((await db.$transaction(tx=>editPack(tx,base.id,pack.productId,edit))).priceVnd,600);
     await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,edit)));
     const stored=(await db.$transaction(tx=>listPacks(tx,base.id,true)))[0];
     assert.equal(stored?.unit,"Bao");assert.equal(stored?.priceVnd,600);assert.equal(stored?.unitsPerCarton,6);
     assert.equal((await db.product.findUniqueOrThrow({where:{id:base.id}})).priceVnd,100n);
     await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,550)));
-    await db.product.update({where:{id:pack.productId},data:{active:true}});
+    assert.deepEqual(await db.$transaction(tx=>listPacks(tx,base.id,false)),[]);
+    const open={priceVnd:600,expectedPriceVnd:600,active:true,expectedActive:false};
+    await db.product.update({where:{id:base.id},data:{active:false}});
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,open)));
+    await db.product.update({where:{id:base.id},data:{active:true}});
+    await db.productGroup.update({where:{id:g.id},data:{active:false}});
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,open)));
+    await db.productGroup.update({where:{id:g.id},data:{active:true}});
+    await db.$transaction(tx=>editPack(tx,base.id,pack.productId,open));
+    assert.equal((await db.$transaction(tx=>listPacks(tx,base.id,false)))[0]?.priceVnd,600);
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,open)));
     await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,600)));
     assert.equal((await db.$transaction(tx=>quote(tx,[{productId:pack.productId,variantId:null,quantity:1}])))[0]?.unit,"Bao");
     await db.$transaction(tx=>editPack(tx,base.id,pack.productId,{priceVnd:600,expectedPriceVnd:600,active:false,expectedActive:true}));
@@ -89,5 +99,29 @@ test("SKU-02 admin changes price independently, cannot activate or overwrite sta
     const corrected=await db.$transaction(tx=>stagePack(tx,other.id,{...input,sku:draft.sku}));
     assert.notEqual(corrected.productId,draft.productId);
     assert.equal((await db.$transaction(tx=>listPacks(tx,other.id,true)))[0]?.baseSku,other.sku);
+  }finally{await db.$disconnect();}
+});
+
+test("Admin can price and activate a staged variant carton in one write only when its linked variant is sellable",async()=>{
+  const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
+  const db=createDb(runtime);const prefix="TEST-PACK-OPEN-"+randomUUID().slice(0,8).toUpperCase();
+  try{
+    const g=await db.productGroup.create({data:{name:prefix}});
+    const base=await db.product.create({data:{groupId:g.id,sku:prefix+"-BASE",name:"Synthetic",unit:"Gói",priceVnd:100n}});
+    const variant=await db.productVariant.create({data:{productId:base.id,sku:prefix+"-V",value1:"A",priceVnd:120n,active:false}});
+    const pack=await db.$transaction(tx=>stagePack(tx,base.id,{sku:prefix+"-C",baseVariantId:variant.id,unitsPerCarton:6,priceVnd:0}));
+    const open={priceVnd:650,expectedPriceVnd:0,active:true,expectedActive:false};
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,open)));
+    const unchanged=await db.product.findUniqueOrThrow({where:{id:pack.productId}});
+    assert.equal(unchanged.priceVnd,0n);assert.equal(unchanged.active,false);
+    await db.productVariant.update({where:{id:variant.id},data:{active:true}});
+    await db.$transaction(tx=>editPack(tx,base.id,pack.productId,open));
+    const visible=await db.$transaction(tx=>listPacks(tx,base.id,false));
+    assert.equal(visible.length,1);assert.equal(visible[0]?.sku,pack.sku);assert.equal(visible[0]?.priceVnd,650);
+    assert.equal((await db.productVariant.findUniqueOrThrow({where:{id:variant.id}})).priceVnd,120n);
+    await db.$transaction(tx=>editPack(tx,base.id,pack.productId,{priceVnd:650,expectedPriceVnd:650,active:false,expectedActive:true}));
+    assert.deepEqual(await db.$transaction(tx=>listPacks(tx,base.id,false)),[]);
+    await db.$transaction(tx=>editPack(tx,base.id,pack.productId,{priceVnd:650,expectedPriceVnd:650,active:true,expectedActive:false}));
+    assert.equal((await db.$transaction(tx=>quote(tx,[{productId:pack.productId,variantId:null,quantity:1}])))[0]?.unitPriceVnd,650);
   }finally{await db.$disconnect();}
 });
