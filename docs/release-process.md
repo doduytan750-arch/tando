@@ -1,7 +1,10 @@
 # Tân Đô — current production release process (owner decision, 2026-12-05)
 
 This is the current process; it supersedes conflicting historic LOT release instructions.
-**PR → affected CI jobs + exact-head CodeRabbit/Codex clean → merge → main scoped CI → production.**
+**PR → affected CI jobs + trusted exact-head clean review → merge → main scoped CI → production.**
+Require a completed clean Codex result on the exact head, or a completed
+CodeRabbit check plus actual exact-head bot approval under the pinned policy.
+A completed Codex finding on that head cannot be bypassed by CodeRabbit.
 No preview deployments. Stable CI result: `ci-result`. Only the path-based
 scope and final result run for every change; uncertain/shared inputs run all
 affected builds. Web-only and release-policy-only changes do not build APKs.
@@ -27,11 +30,20 @@ publishing; do not create new secrets or change Worker signing policy.
 Client releases use the actual healthy live API revision and a successful
 production proof for that revision. A client-only commit can reuse it when
 all Backend and Compute runtime inputs are byte-identical. If those inputs
-changed, deploy Backend first. APK releases reuse a successful schema receipt
-only when the entire migration/schema tree is identical. Do not reapply
-migrations for UI changes. DB mutations still need explicit reviewed backup
-and maintenance command. For Web, pre-upload and smoke check the pinned actual
-API revision and exact static bytes, auth and push proof. Keep existing API
+changed, deploy Backend first. APK releases reuse only the latest actual
+Turso maintenance attempt's successful schema proof, with an identical
+migration/schema tree; later failed, unfinished or mismatched attempts block
+reuse. Entirely skipped unrelated issue-comment runs do not count. After any
+out-of-band database restore, obtain fresh read-only schema verification
+before authorizing an Android release: historical receipts cannot prove an
+external restore. Do not reapply migrations for UI changes. DB mutations
+still need explicit reviewed backup and maintenance command. For Web, share
+the API production queue and reauthorize before upload in a separate step so
+the refreshed verified API revision reaches the project check. Automatic
+publication requires the existing production edge's authenticated ready proof
+before upload; if the old edge is broken, use the explicit owner recovery
+command and require the authorized push state in post-upload smoke. No
+automatic paused publication. Verify exact static bytes, auth and push proof. Keep existing API
 contract, secrets, data, SKU stage/activation receipts and signing unchanged.
 
 This first transition also repairs the already-merged PWA release; a change

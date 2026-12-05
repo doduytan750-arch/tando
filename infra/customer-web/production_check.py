@@ -130,6 +130,11 @@ def verify_project(expected_api):
     }, b"{}", limit=65536)
     require(status == 400 and "application/json" in headers.get("Content-Type", ""), "upstream auth origin rejected")
     require(isinstance(json.loads(body).get("error"), str), "unexpected upstream auth response")
+    # Auto-release must not activate a new build without an authenticated
+    # ready-state proof from the existing production edge. An explicit owner
+    # command remains the recovery path if that old edge needs repair; the
+    # exact authorized push state is still mandatory in post-upload smoke.
+    verify_automatic_push_preflight(os.environ, expected_api_revision())
     print("Production Pages target and upstream auth contract verified")
 
 def verify_edge_proof(revision, expected_state="ready"):
@@ -141,6 +146,10 @@ def verify_edge_proof(revision, expected_state="ready"):
     require(proof.get("revision") == revision, "Pages is serving a different Compute revision")
     require(proof.get("webPush") == expected_state,
             "Web Push state differs from explicitly authorized " + expected_state + " mode")
+
+def verify_automatic_push_preflight(env, revision):
+    if env.get("GITHUB_EVENT_NAME") == "workflow_run":
+        verify_edge_proof(revision, "ready")
 
 def smoke(directory, expected_state="ready"):
     prefix = verify_package(directory)

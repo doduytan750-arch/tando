@@ -20,7 +20,7 @@ class ScopedReleaseTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 gate.verify_ci_jobs(invalid)
 
-    def get(self, path, *, changed=False, missing=False, bad_schema=False):
+    def get(self, path, *, changed=False, missing=False, bad_schema=False, newer=None):
         if "/git/ref/" in path:
             return {"object": {"sha": SHA}}
         if "/git/trees/" in path:
@@ -29,13 +29,19 @@ class ScopedReleaseTests(unittest.TestCase):
                 {"type": "blob", "path": "backend/src/server.ts", "mode": "100644",
                  "sha": "different" if changed and rev == LIVE else "same"},
                 {"type": "blob", "path": "backend/prisma/schema.prisma", "mode": "100644",
-                 "sha": "different" if bad_schema and rev == SCHEMA else "same-schema"},
+                 "sha": "different" if (bad_schema and rev == SCHEMA) or (newer == "different" and rev == "d" * 40) else "same-schema"},
                 {"type": "blob", "path": "infra/compute/runtime.mjs", "mode": "100644", "sha": "runtime"},
                 {"type": "blob", "path": "infra/compute/gate.py", "mode": "100644", "sha": rev},
             ]}
         if "/actions/runs?" in path:
             common = {"head_branch": "main", "event": "issue_comment", "run_attempt": 1, "status": "completed", "conclusion": "success"}
-            return {"workflow_runs": [
+            recent = []
+            if newer:
+                recent.append({**common, "id": 3, "path": ".github/workflows/turso-production.yml",
+                               "head_sha": "d" * 40 if newer == "different" else SCHEMA,
+                               "conclusion": "failure" if newer == "failure" else "success",
+                               "status": "in_progress" if newer == "running" else "completed"})
+            return {"workflow_runs": recent + [
                 {**common, "id": 1, "path": ".github/workflows/api-production.yml", "head_sha": LIVE},
                 {**common, "id": 2, "path": ".github/workflows/turso-production.yml", "head_sha": SCHEMA},
             ]}
@@ -43,6 +49,12 @@ class ScopedReleaseTests(unittest.TestCase):
             return {"jobs": [job("gate"), job("deploy"), job("api-release-proof", "skipped" if missing else "success")]}
         if "/actions/runs/2/jobs?" in path:
             return {"jobs": [job("gate"), job("database"), job("sales-release-proof")]}
+        if "/actions/runs/3/jobs?" in path:
+            if newer == "running":
+                return {"jobs": []}
+            conclusion = "skipped" if newer == "unrelated" else "success"
+            return {"jobs": [job("gate", conclusion), job("database", conclusion),
+                             job("sales-release-proof", "failure" if newer == "failure" else conclusion)]}
         raise AssertionError(path)
 
     @patch("gate.live_api_revision", return_value=LIVE)
@@ -52,3 +64,15 @@ class ScopedReleaseTests(unittest.TestCase):
         for kwargs in ({"changed": True}, {"missing": True}, {"bad_schema": True}):
             with self.assertRaises(RuntimeError):
                 gate.verify_compatible_api(SHA, lambda p: self.get(p, **kwargs), origin=gate.API_ORIGIN, schema=True)
+
+    @patch("gate.live_api_revision", return_value=LIVE)
+    def test_latest_actual_turso_attempt_controls_reuse(self, live):
+        self.assertEqual(gate.verify_compatible_api(
+            SHA, lambda p: self.get(p, newer="unrelated"), origin=gate.API_ORIGIN, schema=True), LIVE)
+        for newer in ("failure", "different", "running"):
+            with self.subTest(newer=newer), self.assertRaisesRegex(RuntimeError, "latest Turso"):
+                gate.verify_compatible_api(SHA, lambda p: self.get(p, newer=newer),
+                                           origin=gate.API_ORIGIN, schema=True)
+            # Web does not need a schema receipt.
+            self.assertEqual(gate.verify_compatible_api(
+                SHA, lambda p: self.get(p, newer=newer), origin=gate.API_ORIGIN), LIVE)

@@ -156,18 +156,31 @@ def production_receipts(get=api):
         for run in runs:
             path = run.get("path")
             if (path not in required or run.get("head_branch") != "main"
-                    or run.get("event") != "issue_comment" or run.get("run_attempt") != 1
-                    or run.get("status") != "completed" or run.get("conclusion") != "success"):
+                    or run.get("event") != "issue_comment"):
+                continue
+            # Keep failed, cancelled and unfinished Turso attempts visible.
+            # The run list is newest first; a later actual DB attempt must
+            # invalidate an older successful receipt, not be filtered out.
+            if path == ".github/workflows/api-production.yml" and (
+                    run.get("run_attempt") != 1 or run.get("status") != "completed"
+                    or run.get("conclusion") != "success"):
                 continue
             yield run, required[path]
         if len(runs) < 100:
             break
         page += 1
 
-def receipt_passed(run, required, get=api):
-    jobs = get("repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
-    return len(jobs) == len(required) and {j.get("name") for j in jobs} == required and all(
-        j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs)
+def receipt_jobs(run, get=api):
+    return get("repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
+
+def receipt_passed(run, required, get=api, *, jobs=None):
+    if jobs is None:
+        jobs = receipt_jobs(run, get)
+    return (run.get("run_attempt") == 1 and run.get("status") == "completed"
+            and run.get("conclusion") == "success"
+            and len(jobs) == len(required)
+            and {j.get("name") for j in jobs} == required and all(
+                j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs))
 
 def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
     """Reuse a proven live deployment only when its runtime inputs are identical."""
@@ -184,9 +197,18 @@ def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
         if not api_ok and run["path"] == ".github/workflows/api-production.yml" and revision == live:
             api_ok = receipt_passed(run, required, get)
         if not schema_ok and run["path"] == ".github/workflows/turso-production.yml":
-            # Reuse a genuine schema proof only for the identical migration tree.
-            if receipt_passed(run, required, get) and tree_signature(revision, get, schema=True) == schema_signature:
-                schema_ok = True
+            jobs = receipt_jobs(run, get)
+            # issue_comment starts this workflow even for unrelated comments.
+            # Only a completed, entirely skipped run proves no DB work was
+            # authorized. An ambiguous/incomplete attempt fails closed.
+            if (run.get("status") == "completed" and len(jobs) == len(required)
+                    and {j.get("name") for j in jobs} == required and all(
+                        j.get("status") == "completed" and j.get("conclusion") == "skipped" for j in jobs)):
+                continue
+            require(receipt_passed(run, required, get, jobs=jobs)
+                    and tree_signature(revision, get, schema=True) == schema_signature,
+                    "latest Turso attempt lacks matching successful schema proof; verify schema read-only")
+            schema_ok = True
         if api_ok and schema_ok:
             break
     require(api_ok and schema_ok, "live API or matching schema proof missing")

@@ -19,6 +19,12 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(outputs({"admin"})["matrix"], '{"include":[{"flavor":"admin","target":"lib/main_admin.dart","package":"vn.tando.sales"}]}')
         self.assertEqual(outputs({"web"})["android"], "false")
 
+    def test_shared_android_bootstrap(self):
+        selected = classify(["apps/mobile/scripts/bootstrap_android.sh"])
+        self.assertEqual(selected, {"admin", "customer", "release_infra"})
+        self.assertEqual(outputs(selected)["android"], "true")
+        self.assertEqual(classify(["apps/mobile/scripts/test_release_approval.py"]), {"policy"})
+
     def test_shared_and_unknown_fail_safe(self):
         self.assertEqual(classify(["apps/mobile/lib/core/app.dart"]), {"flutter", "web", "admin", "customer"})
         self.assertEqual(classify(["backend/src/server.ts"]), {"backend"})

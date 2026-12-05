@@ -42,6 +42,8 @@ def classify(paths):
             selected.update(("admin", "customer"))
         elif path in ("apps/mobile/scripts/check_release_approval.py", "apps/mobile/scripts/test_release_approval.py"):
             selected.add("policy")
+        elif path == "apps/mobile/scripts/bootstrap_android.sh":
+            selected.update(("admin", "customer", "release_infra"))
         elif path.startswith("apps/mobile/scripts/"):
             selected.add("release_infra")
         elif path == "apps/mobile/lib/main_admin.dart":

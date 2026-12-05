@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from production_check import verify_live_api, verify_edge_proof, request as http_request, ORIGIN, PAGE_USER_AGENT
+from production_check import verify_live_api, verify_edge_proof, verify_automatic_push_preflight, request as http_request, ORIGIN, PAGE_USER_AGENT
 
 SHA = "a" * 40
 
@@ -56,6 +56,18 @@ class ReleaseProofTests(unittest.TestCase):
             reply(revision, state, status)
             with self.assertRaisesRegex(RuntimeError, error):
                 verify_edge_proof(SHA)
+
+    @patch("production_check.verify_edge_proof")
+    def test_automatic_upload_requires_ready_before_activation(self, proof):
+        verify_automatic_push_preflight({"GITHUB_EVENT_NAME": "workflow_run"}, SHA)
+        proof.assert_called_once_with(SHA, "ready")
+        proof.side_effect = RuntimeError("paused or unavailable")
+        with self.assertRaisesRegex(RuntimeError, "paused"):
+            verify_automatic_push_preflight({"GITHUB_EVENT_NAME": "workflow_run"}, SHA)
+        proof.reset_mock()
+        # Explicit owner-authorized recovery can repair the old edge.
+        verify_automatic_push_preflight({"GITHUB_EVENT_NAME": "issue_comment"}, SHA)
+        proof.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

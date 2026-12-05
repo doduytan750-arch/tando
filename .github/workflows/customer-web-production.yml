@@ -12,7 +12,7 @@ jobs:
   publish:
     if: (github.event_name == 'workflow_run' && github.repository == 'doduytan750-arch/tando' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha && github.actor_id == '362975011') || (github.event_name == 'issue_comment' && github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && (github.event.comment.body == format('/deploy web production {0}', github.sha) || github.event.comment.body == format('/deploy web production {0} paused', github.sha)) && github.ref == 'refs/heads/main' && github.run_attempt == '1')
     concurrency:
-      group: tando-customer-web-production
+      group: tando-api-production
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -60,15 +60,18 @@ jobs:
         run: |
           python3 production_check.py package
           node --test *.test.mjs
-      - name: Confirm exact main and target before production upload
+      - name: Reauthorize exact main and live API before production upload
         if: steps.authorize.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
+        run: python3 infra/customer-web/production_gate.py
+      - name: Confirm exact main and target before production upload
+        if: steps.authorize.outputs.publish == 'true'
+        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
-        run: |
-          python3 infra/customer-web/production_gate.py
-          python3 infra/customer-web/production_check.py project
+        run: python3 infra/customer-web/production_check.py project
       - name: Upload versioned package with Pages Functions (production only)
         if: steps.authorize.outputs.publish == 'true'
         working-directory: infra/customer-web
