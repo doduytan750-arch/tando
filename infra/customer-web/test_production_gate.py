@@ -10,7 +10,7 @@ class ProductionGateTests(unittest.TestCase):
     @patch("production_gate.verify_compatible_api")
     @patch("production_gate.verify_release")
     @patch("production_gate.event_authorization")
-    def test_owner_and_review_mandatory(self, auth, release, receipt):
+    def test_owner_and_main_release_authorization(self, auth, release, receipt):
         auth.return_value = (SHA, "owner", "1")
         with self.assertRaises(RuntimeError):
             verify_web_release({}, {})
@@ -56,7 +56,7 @@ class ProductionGateTests(unittest.TestCase):
         self.assertEqual(verify_web_release(env,event,get), "b" * 40)
         release.assert_called_once_with(SHA, "owner", OWNER_ID, get)
         receipt.assert_called_once_with(SHA, get)
-        for reason in ("reviewed merged PR required", "exact PR head must have clean Codex review"):
+        for reason in ("merged PR required", "exact main CI has not passed"):
             release.side_effect = RuntimeError(reason)
             receipt.reset_mock()
             with self.assertRaisesRegex(RuntimeError, reason):

@@ -1,10 +1,12 @@
 # Tân Đô — current production release process (owner decision, 2026-12-05)
 
 This is the current process; it supersedes conflicting historic LOT release instructions.
-**PR → affected CI jobs + trusted exact-head clean review → merge → main scoped CI → production.**
-Require a completed clean Codex result on the exact head, or a completed
-CodeRabbit check plus actual exact-head bot approval under the pinned policy.
-A completed Codex finding on that head cannot be bypassed by CodeRabbit.
+**PR → affected CI green + review → owner decision to merge → main CI green → production.**
+CodeRabbit and Codex are advisory during PR review, not production authorization.
+The owner decides whether findings require correction; accepted non-blocking
+findings do not start another fix cycle. Deployment verifies the actual merged
+PR, authorized actor and exact-current-main CI, not any review provider's
+approval, check, comments, receipts or availability.
 No preview deployments. Stable CI result: `ci-result`. Only the path-based
 scope and final result run for every change; uncertain/shared inputs run all
 affected builds. Main CI additionally covers changes since the last green main
@@ -62,8 +64,8 @@ production environment variables without a deployment record or signing OIDC.
 Actual release still rechecks the flags. Web reauthorizes
 before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
-publication and manual recovery both require a merged PR and trusted exact-head
-review; an owner push with green CI is not sufficient. Automatic publication
+publication and manual recovery both require a merged PR and exact-current-main
+CI; no bot review or approval is queried at deployment. Automatic publication
 requires the existing production edge's authenticated ready proof
 before upload; if the old edge is broken, use the explicit owner recovery
 command and require the authorized push state in post-upload smoke. No
