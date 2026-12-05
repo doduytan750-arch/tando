@@ -52,14 +52,14 @@ class ScopedReleaseTests(unittest.TestCase):
         if "/actions/runs/2/jobs?" in path:
             return {"jobs": [job("gate"), job("database"), job("sales-release-proof")]}
         if "/actions/runs/3/jobs?" in path:
+            self.assertIn("filter=all", path)
             if newer in ("queued", "empty"):
                 return {"jobs": []}
             if newer == "rejected":
                 return {"jobs": [job("gate", "failure")]}
             if newer == "running":
                 return {"jobs": [job("gate"), {"name": "database", "status": "queued", "conclusion": None}]}
-            if newer == "rerun":
-                self.assertIn("filter=all", path)
+            if newer in ("rerun", "racing-rerun"):
                 return {"jobs": [job("gate"), job("database", "failure"), job("gate", "failure")]}
             if newer == "observed":
                 return {"jobs": [job("database", "failure")]}
@@ -82,10 +82,20 @@ class ScopedReleaseTests(unittest.TestCase):
             with self.subTest(newer=newer):
                 self.assertEqual(gate.verify_compatible_api(
                     SHA, lambda p: self.get(p, newer=newer), origin=gate.API_ORIGIN, schema=True), LIVE)
-        for newer in ("failure", "different", "running", "rerun", "observed"):
+        for newer in ("failure", "different", "running", "rerun", "racing-rerun", "observed"):
             with self.subTest(newer=newer), self.assertRaisesRegex(RuntimeError, "latest Turso"):
                 gate.verify_compatible_api(SHA, lambda p: self.get(p, newer=newer),
                                            origin=gate.API_ORIGIN, schema=True)
             # Web does not need a schema receipt.
             self.assertEqual(gate.verify_compatible_api(
                 SHA, lambda p: self.get(p, newer=newer), origin=gate.API_ORIGIN), LIVE)
+
+    def test_receipt_jobs_always_reads_every_attempt_and_page(self):
+        calls = []
+        def get(path):
+            calls.append(path)
+            return {"jobs": [job("gate")] * 100 if path.endswith("page=1") else [job("database")]}
+        jobs = gate.receipt_jobs({"id": 9, "run_attempt": 1}, get)
+        self.assertEqual(len(jobs), 101)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("filter=all" in path for path in calls))

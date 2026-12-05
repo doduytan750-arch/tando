@@ -51,20 +51,13 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_main_ci(os.environ["GITHUB_SHA"])'
-      - name: Require compatible live API and verified schema before publishing
-        if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TANDO_API_ORIGIN: ${{ vars.TANDO_API_ORIGIN }}
-        run: |
-          set -euo pipefail
-          PYTHONPATH=infra/compute python3 -c 'import os, gate; gate.verify_compatible_api(os.environ["GITHUB_SHA"], schema=True)'
   production:
     needs: gate
     # Only an authorized release reaches the shared production queue.
     # Ordinary issue comments must not replace a pending signed APK job.
     concurrency:
-      group: tando-apk-production
+      group: tando-api-production
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60

@@ -17,6 +17,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      smoke: ${{ steps.smoke.outcome }}
     permissions:
       contents: read
       actions: read
@@ -85,5 +87,17 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN"
           npx --yes wrangler@4.169.1 pages deploy ../../apps/mobile/build/pwa --project-name tando-web --branch main --commit-hash "$GITHUB_SHA" --commit-dirty=false
       - name: Smoke exact production host, routing and asset bytes
+        id: smoke
         if: steps.authorize.outputs.publish == 'true'
         run: python3 infra/customer-web/production_check.py smoke
+  publication-proof:
+    needs: publish
+    if: needs.publish.outputs.smoke == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Record actual successful production smoke
+        env:
+          SMOKE_OUTCOME: ${{ needs.publish.outputs.smoke }}
+        run: test "$SMOKE_OUTCOME" = success

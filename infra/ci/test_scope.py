@@ -1,5 +1,5 @@
 import unittest
-from scope import classify, outputs, KEYS
+from scope import classify, outputs, KEYS, carry_pending_web, last_proven_web_revision
 
 class ScopeTests(unittest.TestCase):
     def test_web_only(self):
@@ -31,3 +31,35 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(classify(["unclassified/new-input"]), set(KEYS))
         self.assertEqual(classify(["docs/release.md"]), set())
         self.assertEqual(classify(["infra/compute/runtime.mjs", "apps/mobile/web/index.html"]), {"backend", "web", "policy"})
+
+    def test_main_carries_unpublished_web_only(self):
+        sha = "a" * 40
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_REPOSITORY": "owner/repo"}
+        run = {"path": ".github/workflows/customer-web-production.yml", "head_branch": "main",
+               "event": "workflow_run", "run_attempt": 1, "status": "completed",
+               "conclusion": "success", "id": 1, "head_sha": sha}
+        def get(path):
+            if "/runs?" in path:
+                return {"workflow_runs": [run]}
+            return {"jobs": [{"name": name, "status": "completed", "conclusion": "success"}
+                             for name in ("publish", "publication-proof")]}
+        self.assertEqual(last_proven_web_revision("owner/repo", get), sha)
+        for changed, expected in ((["docs/note.md"], {"policy"}),
+                                  (["apps/mobile/web/index.html"], {"policy", "web"}),
+                                  (None, {"policy", "web"})):
+            self.assertEqual(carry_pending_web({"policy"}, env, get=get, diff=lambda _: changed), expected)
+        self.assertEqual(carry_pending_web(set(), env, get=lambda _: {"workflow_runs": []}), {"web"})
+        self.assertEqual(carry_pending_web(set(), {**env, "GITHUB_EVENT_NAME": "pull_request"},
+                                           get=lambda _: self.fail("PR should not query production")), set())
+
+    def test_skipped_web_run_is_not_production_proof(self):
+        run = {"path": ".github/workflows/customer-web-production.yml", "head_branch": "main",
+               "event": "workflow_run", "run_attempt": 1, "status": "completed",
+               "conclusion": "success", "id": 1, "head_sha": "a" * 40}
+        def get(path):
+            if "/runs?" in path:
+                return {"workflow_runs": [run]}
+            return {"jobs": [{"name": "publish", "status": "completed", "conclusion": "success"},
+                             {"name": "publication-proof", "status": "completed", "conclusion": "skipped"}]}
+        self.assertIsNone(last_proven_web_revision("owner/repo", get))

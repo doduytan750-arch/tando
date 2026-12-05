@@ -172,9 +172,8 @@ def production_receipts(get=api):
 
 def receipt_jobs(run, get=api):
     path = "repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100"
-    if run.get("run_attempt") == 1:
-        return get(path).get("jobs", [])
-    # A rejected rerun must not conceal an earlier admitted DB attempt.
+    # Always request all attempts: a rerun may start after the run list
+    # was read. Never let a stale run_attempt hide earlier admitted DB work.
     jobs = []
     page = 1
     while True:
@@ -205,7 +204,8 @@ def receipt_passed(run, required, get=api, *, jobs=None):
             and run.get("conclusion") == "success"
             and len(jobs) == len(required)
             and {j.get("name") for j in jobs} == required and all(
-                j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs))
+                j.get("status") == "completed" and j.get("conclusion") == "success"
+                and j.get("run_attempt", 1) == 1 for j in jobs))
 
 def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
     """Reuse a proven live deployment only when its runtime inputs are identical."""

@@ -7,12 +7,12 @@ permissions:
 concurrency:
   # Unrelated issue events never enter the production queue. Preserve the
   # existing gate predicate; the Python gate still authorizes the command.
-  group: ${{ (github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/deploy production') && github.ref == 'refs/heads/main' && github.run_attempt == '1') && 'tando-api-production' || format('tando-nonproduction-{0}', github.run_id) }}
+  group: ${{ (github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.actor_id == '362975011' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && startsWith(github.event.comment.body, '/deploy production') && github.ref == 'refs/heads/main' && github.run_attempt == '1') && 'tando-api-production' || format('tando-nonproduction-{0}', github.run_id) }}
   queue: max
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && startsWith(github.event.comment.body, '/deploy production') && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: github.repository == 'doduytan750-arch/tando' && github.event.issue.number == 1 && github.event.issue.pull_request == null && github.event.issue.state == 'open' && github.actor_id == '362975011' && github.event.comment.user.id == 362975011 && github.event.sender.id == 362975011 && github.event.comment.user.type == 'User' && startsWith(github.event.comment.body, '/deploy production') && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

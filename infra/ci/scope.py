@@ -64,12 +64,7 @@ def classify(paths):
             return set(KEYS)
     return selected
 
-def changed_paths(env):
-    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        return None
-    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
-        event = json.load(f)
-    base = (event.get("pull_request") or {}).get("base", {}).get("sha") if env.get("GITHUB_EVENT_NAME") == "pull_request" else event.get("before")
+def diff_paths(base):
     if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base) or base == "0" * 40:
         return None
     try:
@@ -78,6 +73,55 @@ def changed_paths(env):
         return [p.decode("utf-8") for p in raw.split(b"\0") if p]
     except (OSError, subprocess.CalledProcessError, UnicodeError):
         return None
+
+def changed_paths(env):
+    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        return None
+    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+        event = json.load(f)
+    base = (event.get("pull_request") or {}).get("base", {}).get("sha") if env.get("GITHUB_EVENT_NAME") == "pull_request" else event.get("before")
+    return diff_paths(base)
+
+def read_actions(path):
+    result = subprocess.run(["gh", "api", path], capture_output=True,
+                            check=True, text=True, timeout=10)
+    return json.loads(result.stdout)
+
+def last_proven_web_revision(repo, get=read_actions):
+    # Bounded read-only lookup; missing/ambiguous proof selects web CI,
+    # never authorizes a deployment or causes unrelated Android builds.
+    prefix = "repos/" + repo
+    runs = get(prefix + "/actions/workflows/customer-web-production.yml/runs?branch=main&status=success&per_page=20").get("workflow_runs", [])
+    for run in runs:
+        sha = run.get("head_sha")
+        if (run.get("path") != ".github/workflows/customer-web-production.yml"
+                or run.get("head_branch") != "main"
+                or run.get("event") not in ("workflow_run", "issue_comment")
+                or run.get("run_attempt") != 1
+                or run.get("status") != "completed" or run.get("conclusion") != "success"
+                or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or type(run.get("id")) is not int):
+            continue
+        jobs = get(prefix + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100&filter=all").get("jobs", [])
+        if (len(jobs) == 2 and {j.get("name") for j in jobs} == {"publish", "publication-proof"}
+                and all(j.get("status") == "completed" and j.get("conclusion") == "success"
+                        and j.get("run_attempt", 1) == 1 for j in jobs)):
+            return sha
+    return None
+
+def carry_pending_web(selected, env, *, get=read_actions, diff=diff_paths):
+    if ("web" in selected or env.get("GITHUB_EVENT_NAME") != "push"
+            or env.get("GITHUB_REF") != "refs/heads/main"):
+        return selected
+    try:
+        revision = last_proven_web_revision(env["GITHUB_REPOSITORY"], get)
+        paths = diff(revision) if revision else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        paths = None
+    if paths is None or "web" in classify(paths):
+        print("Customer PWA production proof missing or older than web inputs; carry web CI forward")
+        return selected | {"web"}
+    return selected
 
 def outputs(selected):
     result = {key: str(key in selected).lower() for key in KEYS}
@@ -88,6 +132,7 @@ def outputs(selected):
 if __name__ == "__main__":
     paths = changed_paths(os.environ)
     selected = set(KEYS) if paths is None else classify(paths)
+    selected = carry_pending_web(selected, os.environ)
     values = outputs(selected)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         for key, value in values.items():

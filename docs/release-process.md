@@ -8,8 +8,12 @@ A completed Codex finding on that head cannot be bypassed by CodeRabbit.
 No preview deployments. Stable CI result: `ci-result`. Only the path-based
 scope and final result run for every change; uncertain/shared inputs run all
 affected builds. Web-only and release-policy-only changes do not build APKs.
-Backend-only changes do not build mobile. Independent Android flavors may run
-in parallel. Do not skip failures in selected jobs.
+Backend-only changes do not build mobile unless an earlier Customer PWA change
+is still awaiting publication. On main, carry web CI forward when the latest
+actual successful Pages smoke proof is missing or differs in web inputs.
+A later non-web commit must not strand an unpublished web change. An unavailable
+proof lookup conservatively selects web only, not unrelated Android builds.
+Independent Android flavors may run in parallel. Do not skip failures in selected jobs.
 
 | Product | Production destination | Release |
 | --- | --- | --- |
@@ -39,9 +43,11 @@ including failed reruns. After any
 out-of-band database restore, obtain fresh read-only schema verification
 before authorizing an Android release: historical receipts cannot prove an
 external restore. Do not reapply migrations for UI changes. DB mutations
-still need explicit reviewed backup and maintenance command. For Web, share
-the API production queue (preserve pending operations with `queue: max`;
-unrelated API/Turso comment events stay outside that queue) and reauthorize
+still need explicit reviewed backup and maintenance command. Web and signed
+Android production share the API/Turso production queue (preserve pending
+operations with `queue: max`; unrelated or non-owner API/Turso comments stay
+outside that queue). APK checks schema and live API after entering the queue,
+so a preceding migration can finish before verification. Web reauthorizes
 before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
 publication requires the existing production edge's authenticated ready proof
