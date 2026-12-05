@@ -16,6 +16,10 @@ from production_gate import expected_push_state
 ORIGIN = "https://tando-web-4kk.pages.dev"
 ACCOUNT = "5ee87140bed4c1c37a2f66dfee6436eb"
 PROJECT = "tando-web"
+# Public Pages rejects the default Python-urllib user agent (HTTP 403),
+# whereas the ordinary Chrome client serves the exact reviewed bytes.
+# Scope these browser-compatible headers to the canonical public Pages host.
+PAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
 ROOT = Path(__file__).resolve().parents[2]
 
 def require(condition, message):
@@ -28,6 +32,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(url, headers=None, data=None, limit=MAX_FILE):
     req = urllib.request.Request(url, headers=headers or {}, data=data)
+    if url.startswith(ORIGIN + "/"):
+        req.add_header("User-Agent", PAGE_USER_AGENT)
+        req.add_header("Accept-Encoding", "identity")
+        req.add_header("Cache-Control", "no-cache")
     opener = urllib.request.build_opener(NoRedirect())
     try:
         response = opener.open(req, timeout=30)
@@ -145,7 +153,8 @@ def smoke(directory, expected_state="ready"):
     ]:
         local = directory / ("index.html" if path == "/" else path[1:])
         status, headers, body = request(ORIGIN + path)
-        require(status == 200 and body == local.read_bytes(), "production bytes differ: " + path)
+        require(status == 200, f"production HTTP {status}: {path}")
+        require(body == local.read_bytes(), "production bytes differ: " + path)
         require(mime in headers.get("Content-Type", "").lower(), "wrong production MIME: " + path)
         require(cache in headers.get("Cache-Control", "").lower(), "wrong cache policy: " + path)
     marker = {"X-Tando-Client": "web"}

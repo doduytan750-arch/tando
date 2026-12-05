@@ -10,6 +10,10 @@ const authPaths = new Set(["signup","login","verify-email","resend-verification"
   "forgot-password","reset-password","logout"]);
 const methods = new Set(["GET","POST","PATCH","PUT","DELETE"]);
 const MAX_REQUEST = 256 * 1024;
+// Pages compatibility dates before 2026-12-22 do not support redirect:error
+// without an opt-in flag. Manual mode never follows an upstream redirect;
+// reject every 3xx before consuming cookies or data.
+const isRedirect = status => status >= 300 && status < 400;
 
 function respond(status, data, cookie) {
   const headers = new Headers({"Content-Type":"application/json; charset=utf-8",
@@ -100,7 +104,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
       // headers, and return only the bounded deployment contract, not upstream data.
       const upstream=await fetcher(api+path,{method:"GET",headers:new Headers({
         Accept:"application/json",Origin:authOrigin,"X-Tando-Client":"web","X-Tando-Push-Edge":pushEdge
-      }),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000)});
+      }),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(5000)});
       if(upstream.status!==200){await upstream.body?.cancel();return fail(503,"release_check_failed");}
       const data=JSON.parse(await readLimited(upstream.body,4096));
       if(!isRecord(data)||typeof data.revision!=="string"||!/^[a-f0-9]{40}$/.test(data.revision)||
@@ -168,25 +172,25 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
       revokeHeaders.set("X-Tando-Push-Edge",pushEdge);
       revokeHeaders.set("Content-Type","application/json");
       try{
-        const revoked=await fetcher(api+"/api/v1/me/web-push/revoke",{method:"POST",headers:revokeHeaders,body:"{}",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5000)});
+        const revoked=await fetcher(api+"/api/v1/me/web-push/revoke",{method:"POST",headers:revokeHeaders,body:"{}",redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(5000)});
         // A successful authenticated revoke may renew the Neon cookie. Use
         // only its backend-issued credential for the following sign-out.
         try{
-          if(revoked.status!==401&&revoked.status!==403){
+          if(revoked.status>=200&&revoked.status<600&&!isRedirect(revoked.status)&&revoked.status!==401&&revoked.status!==403){
             const renewed=upstreamCookie(revoked.headers);
             if(renewed)headers.set("Cookie",COOKIE+"="+renewed);
           }
         }finally{await revoked.body?.cancel().catch(()=>{});}
       }catch{} // The existing sign-out must still proceed; lease bounds orphan alerts.
     }
-    const upstream = await fetcher(api + path,{method,headers,body,redirect:"error",
+    const upstream = await fetcher(api + path,{method,headers,body,redirect:"manual",
       cache:"no-store",signal:AbortSignal.timeout(18000)});
     if (auth === "logout") {
       // Browser logout succeeds locally even when Neon revocation failed.
       await upstream.body?.cancel().catch(() => {});
       return respond(200,{ok:true,outcome:"expired",revocationConfirmed:upstream.ok},EXPIRED);
     }
-    if (upstream.status < 200 || upstream.status >= 600 || (upstream.status >= 300 && upstream.status < 400) ||
+    if (upstream.status < 200 || upstream.status >= 600 || isRedirect(upstream.status) ||
         !upstream.headers.get("content-type")?.toLowerCase().startsWith("application/json") ||
         upstream.headers.has("x-tando-session")) {
       await upstream.body?.cancel().catch(() => {});
