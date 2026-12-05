@@ -354,3 +354,110 @@ class TestAdminIssueRelease(unittest.TestCase):
                     release.main()
                 publish.assert_called_once()
                 self.assertEqual(publish.call_args.args[0],"admin")
+
+
+class TestPlayHandoff(unittest.TestCase):
+    def test_prepare_exports_only_verified_bundle_and_public_receipt(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            play=root/"verified.aab"
+            play.write_bytes(b"verified signed bundle")
+            with patch.dict(os.environ,{"GITHUB_SHA":"b"*40},clear=True), \
+                 patch.object(release,"ROOT",root), \
+                 patch.object(release,"api_origin",return_value="https://api.example.invalid"), \
+                 patch.object(release,"version",return_value=("0.1.14",16)), \
+                 patch.object(release,"restore",return_value=(root/"key.p12","password","a"*64)), \
+                 patch.object(release.subprocess,"run"), \
+                 patch.object(release,"play_bundle",return_value=play), \
+                 patch.object(release,"verify_production",return_value={"gatesValid":True,"publishEnabled":True,
+                                 "bootstrapEnabled":False,"publishChannels":{"customer":True},
+                                 "signingInitialized":{"customer":True}}) as check, \
+                 patch.object(release,"request") as request:
+                release.prepare_play(root)
+                check.assert_called_once()
+                request.assert_not_called()
+                output=root/"build/play-release"
+                self.assertEqual({p.name for p in output.iterdir()},{"tando-order-play.aab","receipt.json"})
+                self.assertEqual((output/"tando-order-play.aab").read_bytes(),play.read_bytes())
+                self.assertEqual(json.loads((output/"receipt.json").read_text()),{
+                    "packageName":"vn.tando.order","versionName":"0.1.14","versionCode":17,
+                    "signerSha256":"a"*64,"sha256":release.digest(play),"sourceSha":"b"*40})
+
+    def test_failed_play_verification_creates_no_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            with patch.object(release,"ROOT",root), \
+                 patch.object(release,"api_origin",return_value="https://api.example.invalid"), \
+                 patch.object(release,"version",return_value=("0.1.14",16)), \
+                 patch.object(release,"restore",return_value=(root/"key.p12","password","a"*64)), \
+                 patch.object(release.subprocess,"run"), \
+                 patch.object(release,"play_bundle",side_effect=RuntimeError("verification failed")), \
+                 patch.object(release,"request") as request:
+                with self.assertRaisesRegex(RuntimeError,"verification failed"):
+                    release.prepare_play(root)
+                self.assertFalse((root/"build/play-release").exists())
+                request.assert_not_called()
+
+    def test_revoked_worker_publish_gate_blocks_play_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            play=root/"verified.aab"
+            play.write_bytes(b"verified signed bundle")
+            status={"gatesValid":True,"publishEnabled":True,
+                                 "bootstrapEnabled":False,"publishChannels":{"customer":True},
+                                 "signingInitialized":{"customer":True}}
+            for change in ({"publishEnabled":False},{"bootstrapEnabled":True},
+                           {"gatesValid":False},{"publishChannels":{"customer":False}},
+                           {"signingInitialized":{"customer":False}}):
+                with self.subTest(change=change), \
+                     patch.object(release,"ROOT",root), \
+                     patch.object(release,"api_origin",return_value="https://api.example.invalid"), \
+                     patch.object(release,"version",return_value=("0.1.14",16)), \
+                     patch.object(release,"restore",return_value=(root/"key.p12","password","a"*64)), \
+                     patch.object(release.subprocess,"run"), \
+                     patch.object(release,"play_bundle",return_value=play), \
+                     patch.object(release,"verify_production",return_value={**status,**change}), \
+                     patch.object(release,"request") as request:
+                    with self.assertRaisesRegex(RuntimeError,"Worker publish gate"):
+                        release.prepare_play(root)
+                    self.assertFalse((root/"build/play-release").exists())
+                    request.assert_not_called()
+
+    def test_play_phase_is_customer_publish_only_and_never_promotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env={"CHANNEL":"customer","OPERATION":"publish","CONFIRM":"PUBLISH-customer",
+                 "RELEASE_PHASE":"play","GITHUB_EVENT_NAME":"workflow_dispatch",
+                 "GITHUB_REPOSITORY":"doduytan750-arch/tando","GITHUB_REF":"refs/heads/main",
+                 "GITHUB_ACTOR_ID":"42","GITHUB_RUN_ATTEMPT":"1","PUBLISH_ENABLED":"true",
+                 "BOOTSTRAP_ENABLED":"false","RUNNER_TEMP":tmp}
+            status={"gatesValid":True,"bootstrapEnabled":False,"publishEnabled":True,
+                    "publishChannels":{"admin":True,"customer":True},
+                    "signingInitialized":{"admin":True,"customer":True}}
+            with patch.dict(os.environ,env,clear=True), patch.object(release,"origin"), \
+                 patch.object(release,"verify_production",return_value=status) as verify, \
+                 patch.object(release,"prepare_play") as prepare, \
+                 patch.object(release,"publish") as publish:
+                release.main()
+                prepare.assert_called_once()
+                publish.assert_not_called()
+                verify.reset_mock()
+                with patch.dict(os.environ,{"CHANNEL":"admin","CONFIRM":"PUBLISH-admin"}):
+                    with self.assertRaisesRegex(RuntimeError,"invalid release phase"):
+                        release.main()
+                verify.assert_not_called()
+                with patch.dict(os.environ,{"RELEASE_PHASE":"apk"}):
+                    release.main()
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[0],"customer")
+
+    def test_direct_publish_rejects_play_scaffold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            marker=root/"android/app/tando-play-build"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            with patch.object(release,"ROOT",root), patch.object(release,"request") as request:
+                with self.assertRaisesRegex(RuntimeError,"restore direct Android scaffold"):
+                    release.publish("customer",root)
+                request.assert_not_called()

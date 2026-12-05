@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import tempfile
 import sys
+import shutil
 import urllib.parse
 import urllib.request
 
@@ -240,7 +241,63 @@ def api_origin():
             "TANDO_API_ORIGIN must be a valid DNS host, not an IP literal")
     return "https://"+host
 
+def build_env(key,password):
+    env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
+    # Strip release credentials from the build subprocess.
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
+    env.pop("GH_TOKEN",None)
+    env.pop("GITHUB_TOKEN",None)
+    env.pop("TANDO_FIREBASE_ANDROID_CONFIG",None)
+    return env
+
+def play_bundle(directory, env, api, name, code, signer):
+    # Direct APK codes are even; reserve the next odd code for Play so direct
+    # customers can move to Play without downgrading or uninstalling.
+    require(code % 2 == 0 and code < 2100000000, "reserve adjacent Play version code")
+    subprocess.run(["bash","scripts/bootstrap_android.sh","--play"],cwd=ROOT,env=env,check=True)
+    bundle=ROOT/"build/app/outputs/bundle/customerRelease/app-customer-release.aab"
+    bundle.unlink(missing_ok=True)
+    subprocess.run(["flutter","build","appbundle","--release","--flavor","customer",
+                    "-t","lib/main_customer.dart","--build-number",str(code+1),
+                    "--dart-define=TANDO_PLAY_BUILD=true","--dart-define=TANDO_API_ORIGIN="+api],
+                   cwd=ROOT,env=env,check=True)
+    # Check the release bundle itself; never export signing material.
+    safe_env={k:v for k,v in env.items() if k not in ("TANDO_SIGNING_STORE","TANDO_SIGNING_PASSWORD")}
+    subprocess.run([sys.executable,str(ROOT/"scripts/verify_play_bundle.py"),str(bundle)],cwd=ROOT,env=safe_env,check=True)
+    subprocess.run(["java",str(ROOT/"scripts/VerifyBundleSigner.java"),str(bundle),signer],
+                   cwd=ROOT,env=safe_env,check=True)
+    target=directory/"tando-order-play.aab"
+    shutil.copyfile(bundle,target)
+    return target
+
+def prepare_play(directory):
+    """Build a verified AAB without mutating the R2 release channel.
+
+    The workflow must successfully upload this handoff before a paired APK
+    publication. A standalone Play build can recover a missing handoff without
+    trying to overwrite an already-promoted direct version.
+    """
+    api=api_origin()
+    name,code=version()
+    require(code % 2 == 0 and code < 2100000000, "reserve adjacent Play version code")
+    subprocess.run([sys.executable,str(ROOT/"scripts/configure_firebase.py"),"customer"],cwd=ROOT,check=True)
+    key,password,signer=restore("customer",directory)
+    play=play_bundle(directory,build_env(key,password),api,name,code,signer)
+    # The authenticated readiness request rechecks actor and exact main.
+    # Recheck Worker publish gates after the long build, before exporting.
+    require_publish_ready(verify_production(),"customer")
+    output=ROOT/"build"/"play-release"
+    output.mkdir(parents=True,exist_ok=False)
+    shutil.copyfile(play,output/"tando-order-play.aab")
+    require(digest(output/"tando-order-play.aab")==digest(play),"Play handoff copy mismatch")
+    (output/"receipt.json").write_text(json.dumps({
+        "packageName":PACKAGES["customer"],"versionName":name,"versionCode":code+1,
+        "signerSha256":signer,"sha256":digest(play),"sourceSha":os.environ["GITHUB_SHA"]}))
+    print("Verified Play bundle ready for artifact upload")
+
 def publish(ch,directory):
+    require(not (ROOT/"android/app/tando-play-build").exists(),"restore direct Android scaffold before APK release")
     api=api_origin()
     name,code=version()
     if code >= 5:
@@ -249,13 +306,7 @@ def publish(ch,directory):
     notes=os.environ["RELEASE_NOTES"]
     require(0<minimum<=code and 0<len(notes)<=2000,"invalid release notes/min version")
     key,password,signer=restore(ch,directory)
-    env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
-    # Strip release credentials from the build subprocess.
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
-    env.pop("GH_TOKEN",None)
-    env.pop("GITHUB_TOKEN",None)
-    env.pop("TANDO_FIREBASE_ANDROID_CONFIG",None)
+    env=build_env(key,password)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
                     "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
@@ -316,8 +367,17 @@ def verify_production():
           + " customer=" + str(publish_channels["customer"]).lower())
     return result
 
+def require_publish_ready(status,ch):
+    require(status["gatesValid"] and status["publishEnabled"] and
+            not status["bootstrapEnabled"] and status["publishChannels"][ch] and
+            status["signingInitialized"][ch],
+            "Worker publish gate, channel scope or signing not ready")
+
 def main():
     ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
+    phase=os.environ.get("RELEASE_PHASE","apk")
+    require(phase=="apk" or (phase=="play" and ch=="customer" and operation=="publish"),
+            "invalid release phase")
     require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
@@ -340,14 +400,14 @@ def main():
         require(status["bootstrapEnabled"] and not status["publishEnabled"], "Worker bootstrap gate disabled or publish enabled")
         require(not status["signingInitialized"][ch], "signing already initialized; do not regenerate")
     else:
-        require(status["publishEnabled"] and not status["bootstrapEnabled"] and
-                status["publishChannels"][ch] and status["signingInitialized"][ch],
-                "Worker publish gate, channel scope or signing not ready")
+        require_publish_ready(status,ch)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
         directory=pathlib.Path(tmp)
         if operation=="bootstrap":
             bootstrap(ch,directory)
+        elif phase=="play":
+            prepare_play(directory)
         else:
             publish(ch,directory)
 
