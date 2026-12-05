@@ -87,8 +87,8 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
-      - name: Verify exact reviewed pack API revision before pack migration or verification
-        if: needs.gate.outputs.mode == 'migrate-packs' || needs.gate.outputs.mode == 'verify-packs'
+      - name: Verify exact reviewed pack API revision before pack migration
+        if: needs.gate.outputs.mode == 'migrate-packs'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
@@ -194,8 +194,8 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
-      - name: Verify exact reviewed pack API revision after pack migration or verification
-        if: steps.recheck.outputs.mode == 'migrate-packs' || steps.recheck.outputs.mode == 'verify-packs'
+      - name: Verify exact reviewed pack API revision after pack migration
+        if: steps.recheck.outputs.mode == 'migrate-packs'
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"

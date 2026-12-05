@@ -938,6 +938,7 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   if(mode==="verify-packs"){
     if(before.state!=="INITIALIZED"||!before.packs)throw new Refusal("Verified pack schema and receipts required.");
     if((await client.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Pack foreign key check failed.");
+    console.log("Pack schema, receipts and foreign keys verified (read-only)");
     return before;
   }
   if(mode==="migrate-packs")return migratePacks(client,plan);
