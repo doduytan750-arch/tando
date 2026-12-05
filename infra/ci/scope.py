@@ -91,22 +91,36 @@ def last_proven_web_revision(repo, get=read_actions):
     # Bounded read-only lookup; missing/ambiguous proof selects web CI,
     # never authorizes a deployment or causes unrelated Android builds.
     prefix = "repos/" + repo
-    runs = get(prefix + "/actions/workflows/customer-web-production.yml/runs?branch=main&status=success&per_page=20").get("workflow_runs", [])
+    runs = get(prefix + "/actions/workflows/customer-web-production.yml/runs?branch=main&per_page=20").get("workflow_runs", [])
     for run in runs:
-        sha = run.get("head_sha")
         if (run.get("path") != ".github/workflows/customer-web-production.yml"
                 or run.get("head_branch") != "main"
-                or run.get("event") not in ("workflow_run", "issue_comment")
-                or run.get("run_attempt") != 1
-                or run.get("status") != "completed" or run.get("conclusion") != "success"
+                or run.get("event") not in ("workflow_run", "issue_comment")):
+            continue
+        sha = run.get("head_sha")
+        if (run.get("run_attempt") != 1 or run.get("status") != "completed"
                 or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
                 or type(run.get("id")) is not int):
-            continue
+            return None
         jobs = get(prefix + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100&filter=all").get("jobs", [])
-        if (len(jobs) == 2 and {j.get("name") for j in jobs} == {"publish", "publication-proof"}
-                and all(j.get("status") == "completed" and j.get("conclusion") == "success"
-                        and j.get("run_attempt", 1) == 1 for j in jobs)):
+        if (len(jobs) != 2 or {j.get("name") for j in jobs} != {"publish", "publication-proof"}
+                or not all(j.get("status") == "completed" and j.get("run_attempt", 1) == 1 for j in jobs)):
+            return None
+        by_name = {j["name"]: j for j in jobs}
+        publish = by_name["publish"]
+        proof = by_name["publication-proof"]
+        if run.get("conclusion") == "success" and all(j.get("conclusion") == "success" for j in jobs):
             return sha
+        # Only skip a run that demonstrably did not upload. A failed/cancelled
+        # smoke may leave its build live, so an older success is not a baseline.
+        if proof.get("conclusion") == "skipped" and (
+                publish.get("conclusion") == "skipped" or (
+                    publish.get("conclusion") == "success" and
+                    any(step.get("name") == "Upload versioned package with Pages Functions (production only)"
+                        and step.get("status") == "completed" and step.get("conclusion") == "skipped"
+                        for step in (publish.get("steps") or [])))):
+            continue
+        return None
     return None
 
 def carry_pending_web(selected, env, *, get=read_actions, diff=diff_paths):

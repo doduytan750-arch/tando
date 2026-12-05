@@ -54,7 +54,15 @@ class ProductionGateTests(unittest.TestCase):
         def get(path):
             return {"jobs":[{"name":"customer-web","conclusion":"success"}]}
         self.assertEqual(verify_web_release(env,event,get), "b" * 40)
-        release.assert_called_once()
+        release.assert_called_once_with(SHA, "owner", OWNER_ID, get)
+        receipt.assert_called_once_with(SHA, get)
+        for reason in ("reviewed merged PR required", "exact PR head must have clean Codex review"):
+            release.side_effect = RuntimeError(reason)
+            receipt.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, reason):
+                verify_web_release(env, event, get)
+            receipt.assert_not_called()
+        release.side_effect = None
         self.assertIsNone(verify_web_release(env,event,lambda p: {"jobs":[{"name":"customer-web","conclusion":"skipped"}]}))
         for change in ({"head_sha":"c"*40}, {"event":"pull_request"}, {"conclusion":"failure"}):
             with patch.dict(event["workflow_run"], change), self.assertRaises(RuntimeError):

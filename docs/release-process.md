@@ -11,8 +11,12 @@ affected builds. Web-only and release-policy-only changes do not build APKs.
 Backend-only changes do not build mobile unless an earlier Customer PWA change
 is still awaiting publication. On main, carry web CI forward when the latest
 actual successful Pages smoke proof is missing or differs in web inputs.
-A later non-web commit must not strand an unpublished web change. An unavailable
-proof lookup conservatively selects web only, not unrelated Android builds.
+A newer failed, cancelled, unfinished or otherwise uncertain publication
+invalidates the older baseline: it may have activated without passing smoke.
+Only demonstrably skipped uploads can be ignored. A later non-web commit
+must not strand an unpublished web change or a compatible forward revert.
+An unavailable proof lookup conservatively selects web only, not unrelated
+Android builds.
 Independent Android flavors may run in parallel. Do not skip failures in selected jobs.
 
 | Product | Production destination | Release |
@@ -50,7 +54,9 @@ outside that queue). APK checks schema and live API after entering the queue,
 so a preceding migration can finish before verification. Web reauthorizes
 before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
-publication requires the existing production edge's authenticated ready proof
+publication and manual recovery both require a merged PR and trusted exact-head
+review; an owner push with green CI is not sufficient. Automatic publication
+requires the existing production edge's authenticated ready proof
 before upload; if the old edge is broken, use the explicit owner recovery
 command and require the authorized push state in post-upload smoke. No
 automatic paused publication. Verify exact static bytes, auth and push proof. Keep existing API

@@ -63,3 +63,36 @@ class ScopeTests(unittest.TestCase):
             return {"jobs": [{"name": "publish", "status": "completed", "conclusion": "success"},
                              {"name": "publication-proof", "status": "completed", "conclusion": "skipped"}]}
         self.assertIsNone(last_proven_web_revision("owner/repo", get))
+
+    def test_newer_uncertain_publication_invalidates_older_success(self):
+        base = {"path": ".github/workflows/customer-web-production.yml", "head_branch": "main",
+                "event": "workflow_run", "run_attempt": 1, "status": "completed",
+                "conclusion": "success", "id": 1, "head_sha": "a" * 40}
+        success = [{"name": name, "status": "completed", "conclusion": "success"}
+                   for name in ("publish", "publication-proof")]
+        newer = {**base, "id": 2, "head_sha": "b" * 40}
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_REPOSITORY": "owner/repo"}
+        def check(run, jobs, expected):
+            def get(path):
+                if "/runs?" in path:
+                    self.assertNotIn("status=success", path)
+                    return {"workflow_runs": [run, base]}
+                return {"jobs": jobs if "/runs/2/jobs?" in path else success}
+            self.assertEqual(last_proven_web_revision("owner/repo", get), expected)
+            # The revert is byte-identical to the older smoke baseline.
+            self.assertEqual(carry_pending_web(set(), env, get=get, diff=lambda _: []),
+                             {"web"} if expected is None else set())
+        failed = [{**success[0], "conclusion": "failure"},
+                  {**success[1], "conclusion": "skipped"}]
+        check({**newer, "conclusion": "failure"}, failed, None)
+        check({**newer, "conclusion": "cancelled"}, [], None)
+        check({**newer, "status": "in_progress", "conclusion": None}, [], None)
+        check({**newer, "run_attempt": 2}, success, None)
+        check(newer, [{**j, "conclusion": "skipped"} for j in success], base["head_sha"])
+        skipped_upload = [{**success[0], "steps": [{
+            "name": "Upload versioned package with Pages Functions (production only)",
+            "status": "completed", "conclusion": "skipped"}]},
+            {**success[1], "conclusion": "skipped"}]
+        check(newer, skipped_upload, base["head_sha"])
+        check(newer, success, newer["head_sha"])

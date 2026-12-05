@@ -38,6 +38,9 @@ def verify_web_release(env, event, get=api):
     else:
         sha, actor, actor_id = event_authorization(env, event, command="/deploy web production", require_sha=True, suffix=suffix)
     require(actor_id == OWNER_ID, "Pages production requires repository owner")
+    # Both automatic publication and manual recovery require the same merged
+    # PR and exact-head trusted review. A green owner main push alone is not
+    # production authorization, even if branch protection permits a bypass.
     verify_release(sha, actor, actor_id, get)
     revision = verify_compatible_api(sha, get)
     return revision
