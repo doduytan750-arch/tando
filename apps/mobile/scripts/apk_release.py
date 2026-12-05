@@ -284,7 +284,9 @@ def prepare_play(directory):
     subprocess.run([sys.executable,str(ROOT/"scripts/configure_firebase.py"),"customer"],cwd=ROOT,check=True)
     key,password,signer=restore("customer",directory)
     play=play_bundle(directory,build_env(key,password),api,name,code,signer)
-    require_current_release_access()
+    # The authenticated readiness request rechecks actor and exact main.
+    # Recheck Worker publish gates after the long build, before exporting.
+    require_publish_ready(verify_production(),"customer")
     output=ROOT/"build"/"play-release"
     output.mkdir(parents=True,exist_ok=False)
     shutil.copyfile(play,output/"tando-order-play.aab")
@@ -365,6 +367,12 @@ def verify_production():
           + " customer=" + str(publish_channels["customer"]).lower())
     return result
 
+def require_publish_ready(status,ch):
+    require(status["gatesValid"] and status["publishEnabled"] and
+            not status["bootstrapEnabled"] and status["publishChannels"][ch] and
+            status["signingInitialized"][ch],
+            "Worker publish gate, channel scope or signing not ready")
+
 def main():
     ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
     phase=os.environ.get("RELEASE_PHASE","apk")
@@ -392,9 +400,7 @@ def main():
         require(status["bootstrapEnabled"] and not status["publishEnabled"], "Worker bootstrap gate disabled or publish enabled")
         require(not status["signingInitialized"][ch], "signing already initialized; do not regenerate")
     else:
-        require(status["publishEnabled"] and not status["bootstrapEnabled"] and
-                status["publishChannels"][ch] and status["signingInitialized"][ch],
-                "Worker publish gate, channel scope or signing not ready")
+        require_publish_ready(status,ch)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="tando-apk-",dir=os.environ["RUNNER_TEMP"]) as tmp:
         directory=pathlib.Path(tmp)

@@ -31,6 +31,16 @@ version, signer, backend readiness and Play Console configuration are verified.
 If main has advanced, use the next reviewed release version rather than trying
 to re-release stale code. The owner issue command remains paired.
 
+Direct-only skips Play tooling in production, not the exact-main CI gate. The
+Play build check remains mandatory as part of the reviewed customer Android
+job; no failed CI job is bypassed for recovery. Repair CI on reviewed main
+before dispatch. After building the AAB, the runner also rechecks Worker
+publish readiness through the authenticated verification request (including
+current actor and exact main). This narrows but cannot eliminate the interval
+between approval and Actions artifact upload. To stop an in-flight release,
+disable publishing and cancel the run; withhold any previously exported AAB
+from Play submission. The artifact itself is not a Play release.
+
 ## Required one-time Play Console setup before publishing
 
 - If creating this app on Play, select custom **existing app signing key** before

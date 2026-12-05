@@ -370,10 +370,12 @@ class TestPlayHandoff(unittest.TestCase):
                  patch.object(release,"restore",return_value=(root/"key.p12","password","a"*64)), \
                  patch.object(release.subprocess,"run"), \
                  patch.object(release,"play_bundle",return_value=play), \
-                 patch.object(release,"require_current_release_access") as access, \
+                 patch.object(release,"verify_production",return_value={"gatesValid":True,"publishEnabled":True,
+                                 "bootstrapEnabled":False,"publishChannels":{"customer":True},
+                                 "signingInitialized":{"customer":True}}) as check, \
                  patch.object(release,"request") as request:
                 release.prepare_play(root)
-                access.assert_called_once()
+                check.assert_called_once()
                 request.assert_not_called()
                 output=root/"build/play-release"
                 self.assertEqual({p.name for p in output.iterdir()},{"tando-order-play.aab","receipt.json"})
@@ -396,6 +398,31 @@ class TestPlayHandoff(unittest.TestCase):
                     release.prepare_play(root)
                 self.assertFalse((root/"build/play-release").exists())
                 request.assert_not_called()
+
+    def test_revoked_worker_publish_gate_blocks_play_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            play=root/"verified.aab"
+            play.write_bytes(b"verified signed bundle")
+            status={"gatesValid":True,"publishEnabled":True,
+                                 "bootstrapEnabled":False,"publishChannels":{"customer":True},
+                                 "signingInitialized":{"customer":True}}
+            for change in ({"publishEnabled":False},{"bootstrapEnabled":True},
+                           {"gatesValid":False},{"publishChannels":{"customer":False}},
+                           {"signingInitialized":{"customer":False}}):
+                with self.subTest(change=change), \
+                     patch.object(release,"ROOT",root), \
+                     patch.object(release,"api_origin",return_value="https://api.example.invalid"), \
+                     patch.object(release,"version",return_value=("0.1.14",16)), \
+                     patch.object(release,"restore",return_value=(root/"key.p12","password","a"*64)), \
+                     patch.object(release.subprocess,"run"), \
+                     patch.object(release,"play_bundle",return_value=play), \
+                     patch.object(release,"verify_production",return_value={**status,**change}), \
+                     patch.object(release,"request") as request:
+                    with self.assertRaisesRegex(RuntimeError,"Worker publish gate"):
+                        release.prepare_play(root)
+                    self.assertFalse((root/"build/play-release").exists())
+                    request.assert_not_called()
 
     def test_play_phase_is_customer_publish_only_and_never_promotes(self):
         with tempfile.TemporaryDirectory() as tmp:
