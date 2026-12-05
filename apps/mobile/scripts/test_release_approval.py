@@ -18,20 +18,68 @@ class ApprovalTests(unittest.TestCase):
         workflow = (pathlib.Path(__file__).resolve().parents[3] /
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
         self.assertNotIn("\nconcurrency:", workflow)
-        self.assertEqual(workflow.count("group: tando-apk-production"), 1)
+        self.assertEqual(workflow.count("'tando-api-production'"), 1)
         self.assertIn("\n  production:\n    needs: gate\n", workflow)
-        self.assertIn("\n    concurrency:\n      group: tando-apk-production\n      cancel-in-progress: false\n",
+        self.assertIn("\n    concurrency:\n      group: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'verify' && 'tando-apk-verify' || 'tando-api-production' }}\n      queue: max\n      cancel-in-progress: false\n",
                       workflow.split("\n  production:\n", 1)[1])
+
+    def test_disabled_operation_cannot_enter_production_queue(self):
+        workflow = (pathlib.Path(__file__).resolve().parents[3] /
+                    ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  production:\n", 1)[0]
+        self.assertIn("deployment: false", gate)
+        self.assertNotIn("id-token: write", gate)
+        self.assertIn("BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}", gate)
+        self.assertIn("PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}", gate)
+        for operation in ("bootstrap", "publish"):
+            for boot, publish in (("false", "false"), ("true", "true"), ("", "")):
+                with self.subTest(operation=operation, boot=boot, publish=publish), self.assertRaises(RuntimeError):
+                    approval.verify_operation_enabled({"OPERATION": operation,
+                        "BOOTSTRAP_ENABLED": boot, "PUBLISH_ENABLED": publish})
+        with self.assertRaises(RuntimeError):
+            approval.verify_operation_enabled({"OPERATION": "bootstrap",
+                "BOOTSTRAP_ENABLED": "false", "PUBLISH_ENABLED": "true"})
+        for operation, boot, publish in (("bootstrap", "true", "false"),
+                                         ("publish", "false", "true"), ("verify", "", "")):
+            approval.verify_operation_enabled({"OPERATION": operation,
+                "BOOTSTRAP_ENABLED": boot, "PUBLISH_ENABLED": publish})
+
+    def test_dispatch_parameters_checked_before_queue(self):
+        workflow = (pathlib.Path(__file__).resolve().parents[3] /
+                    ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
+        gate = workflow.split("\n  production:\n", 1)[0]
+        for key, field in (("CHANNEL", "channel"), ("CONFIRM", "confirm"),
+                           ("MIN_SUPPORTED_VERSION_CODE", "min_supported_version_code"),
+                           ("RELEASE_NOTES", "notes")):
+            self.assertIn(key + ": ${{ inputs." + field + " }}", gate)
+        for operation in ("verify", "bootstrap", "publish"):
+            for channel in ("admin", "customer"):
+                env = {"OPERATION": operation, "CHANNEL": channel,
+                       "CONFIRM": operation.upper() + "-" + channel,
+                       "MIN_SUPPORTED_VERSION_CODE": "1", "RELEASE_NOTES": "Update"}
+                with patch("apk_release.version", return_value=("1.0.0", 10)):
+                    approval.verify_dispatch_inputs(env)
+                    for change in ({"CONFIRM": ""}, {"CONFIRM": "PUBLISH-other"},
+                                   {"CHANNEL": "other"}, {"OPERATION": "other"}):
+                        with self.subTest(operation=operation, channel=channel, change=change), self.assertRaises(RuntimeError):
+                            approval.verify_dispatch_inputs({**env, **change})
+                    if operation == "publish" and channel == "admin":
+                        for change in ({"MIN_SUPPORTED_VERSION_CODE": "0"},
+                                       {"MIN_SUPPORTED_VERSION_CODE": "11"},
+                                       {"MIN_SUPPORTED_VERSION_CODE": "invalid"},
+                                       {"RELEASE_NOTES": ""}, {"RELEASE_NOTES": "x" * 2001}):
+                            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                                approval.verify_dispatch_inputs({**env, **change})
 
     def test_production_rechecks_ci_and_rollout_after_queue(self):
         workflow = (pathlib.Path(__file__).resolve().parents[3] /
                     ".github/workflows/apk-release.yml").read_text(encoding="utf-8")
         production = workflow.split("\n  production:\n", 1)[1]
         publish = production.index("run: python3 apps/mobile/scripts/apk_release.py")
-        for check in ("gate.verify_main_ci", "gate.verify_intake_rollout"):
+        for check in ("gate.verify_main_ci", "gate.verify_compatible_api"):
             self.assertLess(production.index(check), publish)
         self.assertIn("if: github.event_name == 'issue_comment' || inputs.operation == 'publish'",
-                      production.split("name: Recheck exact-main production API", 1)[1].split("      - uses:", 1)[0])
+                      production.split("name: Recheck compatible live API", 1)[1].split("      - uses:", 1)[0])
 
     def test_main_without_required_reviewers(self):
         self.assertEqual(protection(ENV, POLICIES),123)

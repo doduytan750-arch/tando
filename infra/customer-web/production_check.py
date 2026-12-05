@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES
+from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES, PUBLIC_FILES
 from production_gate import expected_push_state
 
 ORIGIN = "https://tando-web-4kk.pages.dev"
@@ -46,6 +46,25 @@ def request(url, headers=None, data=None, limit=MAX_FILE):
         require(len(body) <= limit, "response exceeds limit")
         return response.status, response.headers, body
 
+def verify_public_pages(directory):
+    directory = Path(directory)
+    for name, _ in PUBLIC_FILES.values():
+        local = directory / name
+        source = ROOT / "infra/customer-web/public" / name
+        require(local.is_file() and not local.is_symlink()
+                and 0 < local.stat().st_size <= 64 * 1024
+                and local.read_bytes() == source.read_bytes(),
+                "missing or modified public legal resource: " + name)
+
+def verify_live_public_pages(directory):
+    for path, (name, mime) in PUBLIC_FILES.items():
+        status, headers, body = request(ORIGIN + path, limit=64 * 1024)
+        require(status == 200 and body == (Path(directory) / name).read_bytes(),
+                "production public legal resource differs: " + path)
+        require(mime in headers.get("Content-Type", "").lower()
+                and "no-store" in headers.get("Cache-Control", "").lower(),
+                "incorrect public legal resource headers: " + path)
+
 def verify_package(directory):
     directory = Path(directory).resolve()
     worker = (directory / "tando-sw.js").read_text(encoding="utf-8")
@@ -75,7 +94,9 @@ def verify_package(directory):
     require(expected <= paths, "required offline/auth/PWA assets missing")
     actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
     require(actual == {("index.html" if p == "/" else p[1:]) for p in paths}
-            | {"tando-sw.js", "_routes.json", "_headers"}, "unexpected packaged files")
+            | {"tando-sw.js", "_routes.json", "_headers"}
+            | {name for name, _ in PUBLIC_FILES.values()}, "unexpected packaged files")
+    verify_public_pages(directory)
     html = (directory / "index.html").read_text(encoding="utf-8")
     require('<meta name="tando-asset-base" content="' + prefix + '">' in html
             and all('src="' + prefix + name + '"' in html for name in (
@@ -91,6 +112,11 @@ def expected_revision():
     require(re.fullmatch(r"[a-f0-9]{40}", revision), "missing exact build SHA")
     return revision
 
+def expected_api_revision():
+    revision = os.environ.get("TANDO_API_REVISION", "")
+    require(re.fullmatch(r"[a-f0-9]{40}", revision), "missing verified live API revision")
+    return revision
+
 def verify_live_api(origin, revision):
     status, headers, body = request(origin + "/healthz", limit=65536)
     require(status == 200 and headers.get("X-Tando-Revision") == revision
@@ -100,7 +126,7 @@ def verify_live_api(origin, revision):
 def verify_project(expected_api):
     require(re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", expected_api or ""),
             "missing approved API origin")
-    verify_live_api(expected_api, expected_revision())
+    verify_live_api(expected_api, expected_api_revision())
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     require(bool(token), "missing Pages deployment token")
     status, _, body = request("https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT + "/pages/projects/" + PROJECT,
@@ -125,6 +151,11 @@ def verify_project(expected_api):
     }, b"{}", limit=65536)
     require(status == 400 and "application/json" in headers.get("Content-Type", ""), "upstream auth origin rejected")
     require(isinstance(json.loads(body).get("error"), str), "unexpected upstream auth response")
+    # Auto-release must not activate a new build without an authenticated
+    # ready-state proof from the existing production edge. An explicit owner
+    # command remains the recovery path if that old edge needs repair; the
+    # exact authorized push state is still mandatory in post-upload smoke.
+    verify_automatic_push_preflight(os.environ, expected_api_revision())
     print("Production Pages target and upstream auth contract verified")
 
 def verify_edge_proof(revision, expected_state="ready"):
@@ -136,6 +167,10 @@ def verify_edge_proof(revision, expected_state="ready"):
     require(proof.get("revision") == revision, "Pages is serving a different Compute revision")
     require(proof.get("webPush") == expected_state,
             "Web Push state differs from explicitly authorized " + expected_state + " mode")
+
+def verify_automatic_push_preflight(env, revision):
+    if env.get("GITHUB_EVENT_NAME") == "workflow_run":
+        verify_edge_proof(revision, "ready")
 
 def smoke(directory, expected_state="ready"):
     prefix = verify_package(directory)
@@ -157,6 +192,7 @@ def smoke(directory, expected_state="ready"):
         require(body == local.read_bytes(), "production bytes differ: " + path)
         require(mime in headers.get("Content-Type", "").lower(), "wrong production MIME: " + path)
         require(cache in headers.get("Cache-Control", "").lower(), "wrong cache policy: " + path)
+    verify_live_public_pages(directory)
     marker = {"X-Tando-Client": "web"}
     status, headers, body = request(ORIGIN + "/api/v1/auth/session", marker, limit=65536)
     require(status == 200 and json.loads(body) == {"session": None}, "Pages session proxy missing")
@@ -174,7 +210,7 @@ def smoke(directory, expected_state="ready"):
             and isinstance(json.loads(body).get("error"), str), "production auth proxy/upstream failed")
     # Actual Pages Functions must authenticate using the bound edge credential
     # and observe the same live Compute revision, not only a historic receipt.
-    verify_edge_proof(expected_revision(), expected_state)
+    verify_edge_proof(expected_api_revision(), expected_state)
     print("Production smoke passed:", prefix, "Web Push:", expected_state)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

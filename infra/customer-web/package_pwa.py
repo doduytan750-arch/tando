@@ -14,6 +14,10 @@ HERE = Path(__file__).resolve().parent
 MAX_FILE = 25 * 1024 * 1024
 MAX_TOTAL = 96 * 1024 * 1024
 MAX_FILES = 512
+# Stable, public legal documents: never serve these from an old offline cache.
+PUBLIC_FILES = {"/privacy": ("privacy.html", "text/html"),
+                "/delete-account": ("delete-account.html", "text/html"),
+                "/privacy.css": ("privacy.css", "text/css")}
 REQUIRED = {
     "index.html", "flutter_bootstrap.js", "main.dart.js", "tando_auth.js",
     "tando_offline.js", "tando_capabilities.js", "tando_pwa.js", "tando_pwa.css", "manifest.webmanifest",
@@ -103,11 +107,23 @@ def package(source, output, logo):
                                                      or "application/octet-stream")}])
         worker = template.replace("__TANDO_VERSION__", version).replace(
             "__TANDO_PRECACHE__", json.dumps(receipt, separators=(",", ":")))
+        # Copy only explicitly reviewed public files; they are not part of
+        # the service worker's versioned asset map or authenticated API.
+        for name, _ in PUBLIC_FILES.values():
+            data = (HERE / "public" / name).read_bytes()
+            if not 0 < len(data) <= 64 * 1024:
+                raise ValueError("invalid public legal resource: " + name)
+            (output / name).write_bytes(data)
         (output / "tando-sw.js").write_text(worker, encoding="utf-8")
         (output / "_routes.json").write_text(json.dumps(routes) + "\n", encoding="utf-8")
         (output / "_headers").write_text(
             "/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n"
             "/tando-sw.js\n  Cache-Control: no-cache\n"
+            "/privacy\n  Cache-Control: no-store\n"
+            "/delete-account\n  Cache-Control: no-store\n"
+            "/privacy.html\n  Cache-Control: no-store\n"
+            "/delete-account.html\n  Cache-Control: no-store\n"
+            "/privacy.css\n  Cache-Control: no-store\n"
             "/_tando/*\n  Cache-Control: public, max-age=31536000, immutable\n",
             encoding="utf-8")
         print(f"PWA {version}: {len(entries)} assets, {sum(map(len, entries.values()))} bytes")

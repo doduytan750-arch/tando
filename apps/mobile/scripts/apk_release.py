@@ -379,6 +379,8 @@ def main():
     require(phase=="apk" or (phase=="play" and ch=="customer" and operation=="publish"),
             "invalid release phase")
     require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
+    require(operation != "publish" or ch != "customer" or phase == "play",
+            "Customer production distribution is Google Play only")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
             and os.environ.get("GITHUB_REPOSITORY")=="doduytan750-arch/tando"

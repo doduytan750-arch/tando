@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime
 
 REPO = "doduytan750-arch/tando"
@@ -62,6 +63,26 @@ def api(path):
                             check=True, text=True, timeout=30)
     return json.loads(result.stdout)
 
+def verify_ci_jobs(jobs):
+    # Legacy receipts remain valid; new CI has one stable aggregate that
+    # explicitly rejects skipped selected jobs and unexpected build results.
+    names = {j.get("name") for j in jobs}
+    require(len(names) == len(jobs), "ambiguous main CI jobs")
+    if names == CHECKS:
+        require(all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
+                "all required main checks must pass")
+        return
+    required = {"scope", "ci-result", "release-policy", "backend", "flutter", "customer-web", "release-infra"}
+    require(required <= names and names <= required | CHECKS | {"android"},
+            "missing scoped main CI checks")
+    android = names & {"android", *(name for name in CHECKS if name.startswith("android ("))}
+    require(bool(android) and ("android" not in android or len(android) == 1),
+            "missing or ambiguous Android scope")
+    by_name = {j["name"]: j for j in jobs}
+    require(all(j.get("status") == "completed" and j.get("conclusion") in ("success", "skipped") for j in jobs)
+            and all(by_name[n]["conclusion"] == "success" for n in ("scope", "ci-result")),
+            "all required main checks must pass (scoped CI)")
+
 def verify_main_ci(sha, get=api):
     prefix = "repos/" + REPO
     require(re.fullmatch(r"[0-9a-f]{40}", sha) is not None, "invalid main SHA")
@@ -83,11 +104,140 @@ def verify_main_ci(sha, get=api):
         page += 1
     require(bool(valid), "exact main CI has not passed")
     jobs = get(prefix + "/actions/runs/" + str(valid[0]["id"]) + "/jobs?per_page=100").get("jobs", [])
-    require(len(jobs) == len(CHECKS) and {j.get("name") for j in jobs} == CHECKS
-            and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs),
-            "all required main checks must pass (including customer-web)")
+    verify_ci_jobs(jobs)
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
+
+API_ORIGIN = "https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build"
+RUNTIME_COMPUTE = {"build.sh", "module.mjs", "package.json", "package-lock.json",
+                   "prisma.config.ts", "runtime.mjs", "service.mjs"}
+
+def tree_signature(sha, get=api, *, schema=False):
+    require(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha), "invalid API source revision")
+    data = get("repos/" + REPO + "/git/trees/" + sha + "?recursive=1")
+    require(isinstance(data, dict) and data.get("truncated") is False and isinstance(data.get("tree"), list),
+            "incomplete source tree")
+    def relevant(path):
+        if schema:
+            return path.startswith("backend/prisma/")
+        return path.startswith("backend/") or (
+            path.startswith("infra/compute/") and path.split("/", 2)[2] in RUNTIME_COMPUTE)
+    items = sorted((x["path"], x["mode"], x["sha"]) for x in data["tree"]
+                   if x.get("type") == "blob" and relevant(x["path"]))
+    require(bool(items), "missing API source inputs")
+    return items
+
+def live_api_revision(origin):
+    from smoke import NoRedirect
+    require(origin == API_ORIGIN, "incorrect production API origin")
+    opener = urllib.request.build_opener(NoRedirect())
+    revision = None
+    for path, expected in (("/healthz", {"status": "ok", "service": "tando-api"}),
+                           ("/readyz", {"status": "ready"})):
+        req = urllib.request.Request(origin + path, headers={"Cache-Control": "no-cache"})
+        with opener.open(req, timeout=20) as reply:
+            require(reply.status == 200 and json.loads(reply.read(4096)) == expected,
+                    "production API not ready")
+            if path == "/healthz":
+                revision = reply.headers.get("X-Tando-Revision")
+    require(isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision),
+            "missing live API revision")
+    return revision
+
+def production_receipts(get=api):
+    prefix = "repos/" + REPO
+    required = {
+        ".github/workflows/api-production.yml": {"gate", "deploy", "api-release-proof"},
+        ".github/workflows/turso-production.yml": {"gate", "database", "sales-release-proof"},
+    }
+    page = 1
+    while True:
+        runs = get(prefix + "/actions/runs?branch=main&per_page=100&page=" + str(page)).get("workflow_runs", [])
+        for run in runs:
+            path = run.get("path")
+            if (path not in required or run.get("head_branch") != "main"
+                    or run.get("event") != "issue_comment"):
+                continue
+            # Keep failed, cancelled and unfinished Turso attempts visible.
+            # The run list is newest first; a later actual DB attempt must
+            # invalidate an older successful receipt, not be filtered out.
+            if path == ".github/workflows/api-production.yml" and (
+                    run.get("run_attempt") != 1 or run.get("status") != "completed"
+                    or run.get("conclusion") != "success"):
+                continue
+            yield run, required[path]
+        if len(runs) < 100:
+            break
+        page += 1
+
+def receipt_jobs(run, get=api):
+    path = "repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100"
+    # Always request all attempts: a rerun may start after the run list
+    # was read. Never let a stale run_attempt hide earlier admitted DB work.
+    jobs = []
+    page = 1
+    while True:
+        batch = get(path + "&filter=all&page=" + str(page)).get("jobs", [])
+        jobs.extend(batch)
+        if len(batch) < 100:
+            return jobs
+        page += 1
+
+def turso_attempt_admitted(jobs):
+    # The database job depends on the gate's success. Ordinary issue comments,
+    # queued events and rejected gates cannot execute production DB work.
+    # Once admitted (or any DB work is observed), missing/failed proof blocks
+    # reuse, including an admitted job cancelled before its DB step starts.
+    return any(
+        (j.get("name") == "gate" and j.get("status") == "completed"
+         and j.get("conclusion") == "success")
+        or (j.get("name") == "database" and (
+            j.get("status") == "in_progress"
+            or (j.get("status") == "completed"
+                and j.get("conclusion") not in (None, "skipped"))))
+        for j in jobs)
+
+def receipt_passed(run, required, get=api, *, jobs=None):
+    if jobs is None:
+        jobs = receipt_jobs(run, get)
+    return (run.get("run_attempt") == 1 and run.get("status") == "completed"
+            and run.get("conclusion") == "success"
+            and len(jobs) == len(required)
+            and {j.get("name") for j in jobs} == required and all(
+                j.get("status") == "completed" and j.get("conclusion") == "success"
+                and j.get("run_attempt", 1) == 1 for j in jobs))
+
+def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
+    """Reuse a proven live deployment only when its runtime inputs are identical."""
+    require(get("repos/" + REPO + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    live = live_api_revision(origin or os.environ.get("TANDO_API_ORIGIN"))
+    require(live == sha or tree_signature(live, get) == tree_signature(sha, get),
+            "Backend runtime changed; deploy Backend before this client release")
+    schema_signature = tree_signature(sha, get, schema=True) if schema else None
+    api_ok = False
+    schema_ok = not schema
+    for run, required in production_receipts(get):
+        revision = run.get("head_sha")
+        if not api_ok and run["path"] == ".github/workflows/api-production.yml" and revision == live:
+            api_ok = receipt_passed(run, required, get)
+        if not schema_ok and run["path"] == ".github/workflows/turso-production.yml":
+            jobs = receipt_jobs(run, get)
+            # Ignore unadmitted events, including queued ordinary comments.
+            # Never fall back past a newer admitted or observed DB attempt.
+            if not turso_attempt_admitted(jobs):
+                continue
+            require(receipt_passed(run, required, get, jobs=jobs)
+                    and tree_signature(revision, get, schema=True) == schema_signature,
+                    "latest Turso attempt lacks matching successful schema proof; verify schema read-only")
+            schema_ok = True
+        if api_ok and schema_ok:
+            break
+    require(api_ok and schema_ok, "live API or matching schema proof missing")
+    require(get("repos/" + REPO + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
+            "main advanced; send a new command")
+    print("Compatible production API:", live)
+    return live
 
 def verify_intake_rollout(sha, get=api):
     """Require exact-main deployment and schema receipts before APK publication."""
@@ -251,18 +401,33 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
                 break
             page += 1
         by_id = {c["id"]: c for c in inline}
-        earlier = {r["id"] for r in reviews if r["id"] < verdict["id"]}
+        earlier = {r["id"]: r for r in reviews if r["id"] < verdict["id"]}
         for followup in followups:
             replies = [c for c in inline if c.get("pull_request_review_id") == followup["id"]]
             require(bool(replies), "CodeRabbit follow-up must identify earlier inline replies")
             for reply in replies:
                 original = by_id.get(reply.get("in_reply_to_id"), {})
                 author = reply.get("user") or {}
-                require(reply.get("commit_id") == head
+                parent_review = earlier.get(original.get("pull_request_review_id"), {})
+                # The review itself must still belong to the approved head.
+                # GitHub may anchor its inline reply to the earlier thread's
+                # commit instead (observed PR #87). Accept only that exact
+                # verified parent anchor or the current approved head.
+                parent_commit = original.get("original_commit_id")
+                require((reply.get("commit_id") == head or (
+                            isinstance(parent_commit, str)
+                            and re.fullmatch(r"[0-9a-f]{40}", parent_commit) is not None
+                            and parent_commit == parent_review.get("commit_id")
+                            and reply.get("commit_id") == parent_commit))
                         and author.get("login") == "coderabbitai[bot]"
                         and author.get("id") == CODERABBIT_BOT_ID
                         and author.get("type") == "Bot"
                         and original.get("pull_request_review_id") in earlier
+                        and (original.get("user") or {}).get("login") == "coderabbitai[bot]"
+                        and (original.get("user") or {}).get("id") == CODERABBIT_BOT_ID
+                        and (original.get("user") or {}).get("type") == "Bot"
+                        and original.get("path") == reply.get("path")
+                        and isinstance(original.get("path"), str) and bool(original["path"])
                         and not original.get("in_reply_to_id"),
                         "CodeRabbit follow-up contains a new or unverified inline finding")
         review = verdict

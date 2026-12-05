@@ -10,7 +10,46 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      flutter: ${{ steps.scope.outputs.flutter }}
+      web: ${{ steps.scope.outputs.web }}
+      admin: ${{ steps.scope.outputs.admin }}
+      customer: ${{ steps.scope.outputs.customer }}
+      release_infra: ${{ steps.scope.outputs.release_infra }}
+      policy: ${{ steps.scope.outputs.policy }}
+      android: ${{ steps.scope.outputs.android }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -m unittest discover -s infra/ci -p 'test_*.py'
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
+        run: python3 infra/ci/scope.py
+  release-policy:
+    needs: scope
+    if: needs.scope.outputs.policy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release gates and scoped CI without Android SDK
+        run: |
+          (cd infra/compute && python3 -m unittest test_gate test_turso_gate test_smoke test_compatible_release)
+          (cd infra/customer-web && python3 -m unittest discover -s . -p 'test_production*.py')
+          (cd apps/mobile/scripts && python3 -m unittest test_release_approval)
   backend:
+    needs: scope
+    if: needs.scope.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -39,11 +78,12 @@ jobs:
       - name: Verify Compute deployment build and issue command gates (local only)
         working-directory: infra/compute
         run: |
-          python3 -m unittest test_gate test_turso_gate test_smoke
           npm ci
           npm run build
           bash test_runtime.sh
   flutter:
+    needs: scope
+    if: needs.scope.outputs.flutter == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     defaults:
@@ -60,6 +100,8 @@ jobs:
       - run: flutter analyze
       - run: flutter test
   customer-web:
+    needs: scope
+    if: needs.scope.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -94,19 +136,13 @@ jobs:
           python3 production_check.py package
           python3 -m unittest discover -s . -p 'test_production*.py'
   android:
+    needs: scope
+    if: needs.scope.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - flavor: admin
-            target: lib/main_admin.dart
-            package: vn.tando.sales
-          - flavor: customer
-            target: lib/main_customer.dart
-            package: vn.tando.order
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
     defaults:
       run:
         working-directory: apps/mobile
@@ -195,6 +231,8 @@ jobs:
         if: matrix.flavor == 'customer'
         run: python3 scripts/verify_play_bundle.py build/app/outputs/bundle/customerRelease/app-customer-release.aab
   release-infra:
+    needs: scope
+    if: needs.scope.outputs.release_infra == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -216,3 +254,32 @@ jobs:
         run: |
           python3 -m py_compile apps/mobile/scripts/apk_release.py
           python3 -m unittest discover -s apps/mobile/scripts -p 'test_*.py'
+
+  ci-result:
+    if: always()
+    needs: [scope, release-policy, backend, flutter, customer-web, android, release-infra]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected job and no unrelated builds
+        env:
+          SCOPE: ${{ toJSON(needs.scope) }}
+          POLICY: ${{ needs.release-policy.result }}
+          BACKEND: ${{ needs.backend.result }}
+          FLUTTER: ${{ needs.flutter.result }}
+          WEB: ${{ needs.customer-web.result }}
+          ANDROID: ${{ needs.android.result }}
+          RELEASE_INFRA: ${{ needs.release-infra.result }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          scope = json.loads(os.environ["SCOPE"])
+          assert scope["result"] == "success", "scope failed"
+          outputs = scope["outputs"]
+          for key in ("policy", "backend", "flutter", "web", "android", "release_infra"):
+              flag = outputs[key]
+              assert flag in ("true", "false"), "missing scope: " + key
+              expected = "success" if flag == "true" else "skipped"
+              assert os.environ[key.upper()] == expected, "unexpected CI result: " + key
+          print("All required scoped CI jobs passed")
+          PY
