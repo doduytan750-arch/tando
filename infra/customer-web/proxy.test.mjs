@@ -197,10 +197,7 @@ test("manual redirect mode works without a Pages opt-in flag and never consumes 
   const bindings={...env,TANDO_WEB_PUSH_EDGE_KEY:"a".repeat(64)};
   const seen=[];
   const provider=async(url,init)=>{
-    assert.equal(init.redirect,"manual");
-    assert.ok(url.startsWith(env.TANDO_API_ORIGIN+"/api/v1/"));
-    seen.push(url);
-    if(url.endsWith("/auth/logout"))assert.equal(init.headers.get("cookie"),cookie+"=original.signed");
+    seen.push({url,redirect:init.redirect,cookie:init.headers.get("cookie")});
     return new Response(null,{status:302,headers:{Location:"https://elsewhere.invalid","Set-Cookie":cookie+"=redirect.signed"+flags}});
   };
   const proof=await handleRequest(request("/api/v1/release-check"),bindings,provider);
@@ -208,5 +205,11 @@ test("manual redirect mode works without a Pages opt-in flag and never consumes 
   const logout=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers}),bindings,provider);
   assert.deepEqual(await logout.json(),{ok:true,outcome:"expired",revocationConfirmed:false});
   assert.match(logout.headers.get("set-cookie"),/Max-Age=0/);
-  assert.equal(seen.length,3);
+  assert.deepEqual(seen.map(call=>call.url),[
+    env.TANDO_API_ORIGIN+"/api/v1/release-check",
+    env.TANDO_API_ORIGIN+"/api/v1/me/web-push/revoke",
+    env.TANDO_API_ORIGIN+"/api/v1/auth/logout"
+  ]);
+  assert.ok(seen.every(call=>call.redirect==="manual"));
+  assert.equal(seen[2].cookie,cookie+"=original.signed");
 });
