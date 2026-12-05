@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditCatalogRows, resolveCatalogAuditToken } from "./catalog-audit.mjs";
-import { TARGET } from "./turso-production.mjs";
+import { auditCatalogRows } from "./catalog-audit.mjs";
+import { launchCatalogAudit, TARGET } from "./turso-production.mjs";
 
 const group={id:"g",name:"Synthetic group",active:1n,sortOrder:0n};
 const product={id:"p",groupId:"g",sku:"P",name:"Synthetic product",unit:"Bag",priceVnd:12000n,active:1n,imageKey:null};
@@ -67,17 +67,40 @@ test("malformed stored image keys are counted, but GET sanitizes them to null",(
   assert.equal(result.problems.imageKeyInvalid,2);
   assert.equal(result.appOrApiBlockedProducts,0);
 });
-test("catalog audit reuses the existing database JWT without platform exchange",async()=>{
+test("Dart whitespace cannot silently change an existing option or variant identity",()=>{
+  const result=auditCatalogRows([group],[product],[{...detail,optionName2:"\u0085"}],[variant]);
+  assert.equal(result.problems.optionsWouldChange,1);
+  assert.equal(result.appBlockedProducts,0);
+  assert.equal(result.appOrApiBlockedProducts,1);
+  const padded=auditCatalogRows([group],[product],[detail],[{...variant,value1:"\u0085A"}]);
+  assert.equal(padded.problems.variantLabelsWouldChange,1);
+  assert.equal(padded.appOrApiBlockedProducts,1);
+});
+function expectChild(expected){
+  return (exe,args,opts)=>{
+    assert.equal(exe,process.execPath);
+    assert.equal(args.length,1);
+    assert.ok(args[0].endsWith("/catalog-audit.mjs")||args[0].endsWith("\\catalog-audit.mjs"));
+    assert.deepEqual(opts.env,{});
+    assert.equal(opts.input,expected);
+    assert.deepEqual(opts.stdio,["pipe","inherit","inherit"]);
+    return {status:0};
+  };
+}
+test("catalog launcher reuses existing database JWT without platform exchange",async()=>{
   const jwt="header.payload.signature";
   let closed=0;
-  const result=await resolveCatalogAuditToken(jwt,async()=>{throw new Error("Unexpected platform call");},opts=>{
-    assert.deepEqual(opts,{url:TARGET,authToken:jwt});
-    return {execute:async sql=>{assert.equal(sql,"SELECT 1 AS probe");return {rows:[{probe:1}]};},close:()=>{closed++;}};
+  await launchCatalogAudit(jwt,{
+    request:async()=>{throw new Error("Unexpected platform call");},
+    clientFactory:opts=>{
+      assert.deepEqual(opts,{url:TARGET,authToken:jwt});
+      return {execute:async sql=>{assert.equal(sql,"SELECT 1 AS probe");return {rows:[{probe:1}]};},close:()=>{closed++;}};
+    },
+    spawn:expectChild(jwt),
   });
-  assert.equal(result,jwt);
   assert.equal(closed,1);
 });
-test("both platform token forms mint only a short-lived read-only audit JWT",async()=>{
+test("both platform token forms mint read-only; child receives only the database JWT",async()=>{
   const paths=[];
   const base="https://api.turso.tech/v1/organizations/tando/databases/tan-do";
   const request=async (url,opts)=>{
@@ -88,15 +111,19 @@ test("both platform token forms mint only a short-lived read-only audit JWT",asy
   };
   for(const raw of ["turso_pat_"+"a".repeat(32),"header.payload.signature"]){
     paths.length=0;
-    assert.equal(await resolveCatalogAuditToken(raw,request,()=>({
+    await launchCatalogAudit(raw,{request,clientFactory:()=>({
       execute:async()=>{throw Object.assign(new Error("Server returned HTTP status 400"),{code:"SERVER_ERROR"});},
       close:()=>{}
-    })),"new.header.signature");
+    }),spawn:expectChild("new.header.signature")});
     assert.deepEqual(paths,[[base,"GET"],[base+"/auth/tokens?expiration=1h&authorization=read-only","POST"]]);
   }
 });
-test("audit rejects missing credentials without requesting a token",async()=>{
+test("missing credentials never launch audit; nonzero child status fails",async()=>{
   let called=0;
-  await assert.rejects(resolveCatalogAuditToken("",async()=>{called++;}));
+  await assert.rejects(launchCatalogAudit("",{request:async()=>{called++;},spawn:()=>{called++;}}));
   assert.equal(called,0);
+  await assert.rejects(launchCatalogAudit("header.payload.signature",{
+    clientFactory:()=>({execute:async()=>({rows:[{probe:1}]}),close:()=>{}}),
+    spawn:()=>({status:1}),
+  }),/audit did not complete/);
 });

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { createClient } from "@libsql/client";
 
 // Fixed production database; no caller-supplied URL, SQL, or migration filename.
@@ -915,8 +916,22 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   return initialize(client, plan);
 }
 
+// Keep the original maintenance secret in the existing credential launcher.
+// This is process/environment separation, not an OS sandbox.
+export async function launchCatalogAudit(raw, {request=fetch,clientFactory=createClient,spawn=spawnSync}={}){
+  const token=await resolveMigrationToken(raw,request,clientFactory,{readOnly:true});
+  const result=spawn(process.execPath,[fileURLToPath(new URL("./catalog-audit.mjs",import.meta.url))],{
+    env:{}, input:token, stdio:["pipe","inherit","inherit"], timeout:90000,
+  });
+  if(result.error||result.status!==0)throw new Refusal("Read-only catalog audit did not complete.");
+}
+
 async function main() {
   const mode = process.argv[2];
+  if(process.argv.length===3&&mode==="audit-catalog"){
+    await launchCatalogAudit(process.env.TURSO_MIGRATION_TOKEN);
+    return;
+  }
   if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();

@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 import { createClient } from "@libsql/client";
-import { inspect, reviewedPlan, resolveMigrationToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
+import { inspect, reviewedPlan, databaseToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
 
 // This diagnostic uses the existing owner-authorized production connection.
 // The only catalog operations are fixed SELECTs inside a read transaction.
@@ -54,7 +55,7 @@ export function auditCatalogRows(groups, products, details, variants) {
     const pid=p.id, children=byParent.get(pid)??[], d=detailById.get(pid);
     const group=groupById.get(p.groupId), selling=enabled(p.active)&&!!group&&enabled(group.active);
     const first=d?.optionName1??null, second=d?.optionName2??null;
-    const normalizedFirst=trim(first)||null, normalizedSecond=trim(second)||null;
+    const normalizedFirst=trim(dartTrim(first))||null, normalizedSecond=trim(dartTrim(second))||null;
     const two=dartTrim(second)!=="";
     add(skuRows,canon(p.sku),pid);
     if(!group)fail("productGroupMissing",pid,"api");
@@ -71,6 +72,8 @@ export function auditCatalogRows(groups, products, details, variants) {
     if((children.length>0&&!dartTrim(first))||(!!normalizedFirst)!==(children.length>0)||(first!==null&&!field(first,40,0))||
        (second!==null&&!field(second,40,0))||(normalizedSecond&&(!normalizedFirst||normalizedFirst===normalizedSecond)))
       fail("optionsInvalid",pid,children.length&&!dartTrim(first)?"app":"api");
+    // The editor can silently drop a stored NEL-only second option; the API then
+    // rejects the immutable identity change, rather than the local variant guard.
     if(children.length&&(first!==normalizedFirst||second!==normalizedSecond))
       fail("optionsWouldChange",pid,"api");
     if(children.length>40)fail("variantCountExceeded",pid,"api");
@@ -93,14 +96,16 @@ export function auditCatalogRows(groups, products, details, variants) {
       if(two&&!dartTrim(v.value2))fail("variantSecondMissing",pid,"app");
       if(v.priceVnd!==null&&(!integer(v.priceVnd)||v.priceVnd<0))fail("variantPriceInvalid",pid,"app");
       if(v.priceVnd!==null&&!price(v.priceVnd))fail("variantPriceOutOfRange",pid,"api");
-      if(!skuPattern.test(trim(v.sku)))fail("variantSkuInvalid",pid,"api");
-      else if(v.sku!==canon(trim(v.sku)))fail("variantSkuWouldChange",pid,"api");
-      if(!field(v.value1,60)||!field(v.value2,60,two?1:0)||(!two&&trim(v.value2)))
+      const sentSku=trim(dartTrim(v.sku));
+      const sentFirst=trim(dartTrim(v.value1)), sentSecond=two?trim(dartTrim(v.value2)):"";
+      if(!skuPattern.test(sentSku))fail("variantSkuInvalid",pid,"api");
+      else if(v.sku!==canon(sentSku))fail("variantSkuWouldChange",pid,"api");
+      if(!field(sentFirst,60)||!field(sentSecond,60,two?1:0))
         fail("variantLabelsInvalid",pid,"api");
-      if(v.value1!==trim(v.value1)||v.value2!==(two?trim(v.value2):""))
+      if(v.value1!==sentFirst||v.value2!==sentSecond)
         fail("variantLabelsWouldChange",pid,"api");
       if(!image(v.imageKey))fail("imageKeyInvalid",pid);
-      add(combinations,JSON.stringify([trim(v.value1).toLowerCase(),(two?trim(v.value2):"").toLowerCase()]),v.id);
+      add(combinations,JSON.stringify([sentFirst.toLowerCase(),sentSecond.toLowerCase()]),v.id);
     }
     for(const ids of combinations.values())if(ids.length>1){
       problems.duplicateVariantRows+=ids.length;apiBlocked.add(pid);
@@ -135,16 +140,11 @@ export async function auditCatalog(client,plan=reviewedPlan()) {
   } finally {tx.close();}
 }
 
-// Reuse the owner-authorized maintenance credential already in Actions.
-// Database JWTs are not downgraded by the client; audit SQL remains fixed
-// and runs inside a read transaction. Platform exchange mints read-only only.
-export function resolveCatalogAuditToken(raw,request=fetch,clientFactory=createClient){
-  return resolveMigrationToken(raw,request,clientFactory,{readOnly:true});
-}
-
 async function main(){
   if(process.argv.length!==2)throw new Error("Unexpected arguments.");
-  const token=await resolveCatalogAuditToken(process.env.TURSO_MIGRATION_TOKEN);
+  // The existing maintenance launcher supplies only the resolved database JWT
+  // via a private stdin pipe, never the original platform credential or argv.
+  const token=databaseToken(readFileSync(0,"utf8"));
   const client=createClient({url:TARGET,authToken:token,intMode:"bigint"});
   try{
     console.log("Catalog audit counts only: "+JSON.stringify(await auditCatalog(client)));

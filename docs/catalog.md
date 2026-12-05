@@ -73,8 +73,13 @@ production deployment. Per owner request, reuse the existing repository Actions 
 is a platform token, the fixed-target exchange requests a one-hour read-only JWT,
 never a full-access JWT for audit. If it is already a database JWT, it is reused as-is
 and may retain write privileges; a read transaction is not a credential downgrade.
-This residual privilege is accepted for the owner-gated, reviewed audit using fixed
-SELECTs and no caller-supplied SQL. Never print or export the credential.
+The existing maintenance launcher performs the credential exchange and starts the
+catalog reader with an empty inherited environment and only the database JWT via
+stdin. The platform credential is not passed to catalog code. This is process
+separation, not a security sandbox: the launcher still has the original credential
+and a compromised runner could access it. The owner-requested reuse retains this
+residual privilege; the reviewed audit uses only fixed SELECTs, no caller SQL.
+Never print, persist, or expose either credential.
 It keeps the existing shared maintenance concurrency gate to avoid overlapping a schema
 operation, and its credentialed step is bounded to two minutes.
 It reports only aggregate counts: app validation blockers,

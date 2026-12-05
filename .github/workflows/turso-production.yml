@@ -106,7 +106,7 @@ jobs:
         working-directory: backend
         env:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
-        run: node scripts/catalog-audit.mjs
+        run: node scripts/turso-production.mjs audit-catalog
       - name: Inspect or apply a pinned migration to the fixed Turso database
         id: migration
         if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog' && steps.recheck.outputs.mode != 'audit-catalog'
