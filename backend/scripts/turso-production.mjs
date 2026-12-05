@@ -28,6 +28,10 @@ const HOME_MIGRATION = "20261202040000_home_content";
 const HOME_BLOB = "88734a4da8dea023b3bfe13902a2192ec92bb2ce";
 const PACK_MIGRATION = "20261205000000_product_packs";
 const PACK_BLOB = "c86e31602bdb4af0ef6e58babf7413d4cac6aa7d";
+// Reviewed one-time private data-operation receipts, not schema changes.
+export const PACK_CATALOG_DIGEST = "a70e8d859478ac9958dd11dd0c54dcb90e69a3d2ff806eff4d107242c6b2937c";
+export const PACK_CATALOG_STAGE = "20261205_pack_catalog_stage";
+export const PACK_CATALOG_ACTIVATE = "20261205_pack_catalog_activate";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -223,8 +227,11 @@ export async function inspect(client, plan = reviewedPlan()) {
   const polishReceipt=receipt.rows.find(row=>row.migration===POLISH_MIGRATION);
   const homeReceipt=receipt.rows.find(row=>row.migration===HOME_MIGRATION);
   const packReceipt=receipt.rows.find(row=>row.migration===PACK_MIGRATION);
+  const stageReceipt=receipt.rows.find(row=>row.migration===PACK_CATALOG_STAGE);
+  const activationReceipt=receipt.rows.find(row=>row.migration===PACK_CATALOG_ACTIVATE);
+  const packDigest=plan.packCatalogDigest??PACK_CATALOG_DIGEST;
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) + Number(hasPacks) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) + Number(hasPacks) + Number(!!stageReceipt) + Number(!!activationReceipt) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
     (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
     (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt) &&
@@ -233,7 +240,9 @@ export async function inspect(client, plan = reviewedPlan()) {
     (hasDirect ? directReceipt?.sha256===direct.sha256 : !directReceipt) &&
     (hasPolish ? polishReceipt?.sha256===polish.sha256 : !polishReceipt) &&
     (hasHome ? homeReceipt?.sha256===home.sha256 : !homeReceipt) &&
-    (hasPacks ? packReceipt?.sha256===pack.sha256 : !packReceipt);
+    (hasPacks ? packReceipt?.sha256===pack.sha256 : !packReceipt) &&
+    (!stageReceipt || (hasPacks && stageReceipt.sha256===packDigest)) &&
+    (!activationReceipt || (!!stageReceipt && activationReceipt.sha256===packDigest));
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
     ...(hasCatalog && applied ? {catalog:true} : {}),
     ...(hasOrdering && applied ? {ordering:true} : {}),
@@ -242,7 +251,9 @@ export async function inspect(client, plan = reviewedPlan()) {
     ...(hasDirect && applied ? {directSales:true} : {}),
     ...(hasPolish && applied ? {salesPolish:true} : {}),
     ...(hasHome && applied ? {home:true} : {}),
-    ...(hasPacks && applied ? {packs:true} : {}) };
+    ...(hasPacks && applied ? {packs:true} : {}),
+    ...(stageReceipt && applied ? {packCatalogStaged:true} : {}),
+    ...(activationReceipt && applied ? {packCatalogActivated:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The

@@ -79,3 +79,35 @@ reconciled active-source positive-price packs after the clients are ready; never
 infer prices. Verify representative retail/carton checkout and real-device
 update. No migration, private import, production deployment or Play publication
 is performed by this PR.
+
+
+## LOT 04B — private catalog handoff
+
+The 647 source carton rows (638 source-active, 185 source-active with positive
+price) have been transferred to the encrypted production-only Compute variable
+`TANDO_PACK_CATALOG_20261205`. The source contains no category changes. Only its
+reviewed digest and aggregate counts are in Git. The unarmed compressed payload
+does not authorize a database write.
+
+After the current main CI/review and verified pack migration/backup, the operator
+arms the secret as `stage:<exact reviewed main SHA>:<compressed payload>` and
+deploys production through the existing owner command. The runner uses the fixed
+Turso database, verifies migration receipts, matches the exact sellable product
+or variant SKU and matching live retail unit, and inherits the existing local
+category/name/image. It inserts only new inactive carton products and links in
+one transaction; missing, ambiguous, conflicting, or unit-mismatched rows are
+skipped and counted, not guessed. Missing prices remain zero and inactive.
+No retail record, category, or existing pack is overwritten. Logs contain
+aggregate counts only.
+
+After verifying the real staged counts, production PWA and both signed direct
+APK releases, the owner may explicitly arm `activate:<same reviewed SHA>:<payload>`
+and redeploy. Only unchanged imported IDs with exact live base links, matching
+prices, active source/base/group/variant, and positive prices can activate.
+The stage and activation receipts are one-time data-operation receipts, so
+cold starts, lost responses, and future deploys cannot reactivate an admin's
+withdrawn pack or recreate a deleted one. Stale SHA commands are no-ops.
+Set the variable to `disabled` after verification; retain the binding until a
+later reviewed cleanup. Do not activate before both client releases or infer
+a price from the retail price. Google Play handoff remains customer-only;
+Admin remains R2-only.

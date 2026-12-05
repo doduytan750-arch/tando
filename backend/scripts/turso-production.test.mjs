@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { decodeInitialCatalog, initialCatalogOperation } from "./initial-catalog.mjs";
+import { decodePackCommand, importPackCatalog } from "./pack-catalog.mjs";
 import { packPlan, migratePacks, homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
@@ -642,4 +643,67 @@ test("SKU-01 migration is additive, idempotent, and requires verified receipts",
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261205000000_product_packs'");
   await assert.rejects(runMaintenance(db,"verify-packs",plan));
   await assert.rejects(migratePacks(db,plan));
+}));
+
+
+test("private SKU pack import stages exact retail/variant links once, keeps local catalog, and activates only unchanged eligible source rows",async()=>local(async db=>{
+  const fixture={format:1,rows:[
+    ["BASE-A","BOX-A","Chai","Thùng",6,550,true],
+    ["VAR-B","BOX-B","Chai","Thùng",12,1250,true],
+    ["BASE-C","BOX-C","Chai","Thùng",6,null,true],
+    ["BASE-D","BOX-D","Chai","Thùng",6,900,false],
+    ["BASE-E","BOX-E","Hộp","Thùng",6,700,true],
+    ["MISSING","BOX-F","Chai","Thùng",6,800,true],
+    ["BASE-G","BOX-G","Chai","Thùng",6,800,true],
+    ["BASE-H","BOX-H","Chai","Thùng",6,800,true],
+  ]};
+  const bytes=Buffer.from(JSON.stringify(fixture));
+  const expected={sha256:createHash("sha256").update(bytes).digest("hex"),count:8,active:7,positiveActive:6};
+  const plan={...grantPlan(),packCatalogDigest:expected.sha256};
+  const revision="a".repeat(40),encoded=gzipSync(bytes).toString("base64");
+  const command=mode=>decodePackCommand(mode+":"+revision+":"+encoded,revision,expected);
+  assert.equal(decodePackCommand(encoded,revision,expected),null);
+  assert.equal(decodePackCommand("disabled",revision,expected),null);
+  assert.equal(decodePackCommand("stage:"+"b".repeat(40)+":"+encoded,revision,expected),null);
+  assert.throws(()=>decodePackCommand("stage:"+revision+":"+encoded,revision),/digest/);
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await migrateContact(db,plan);await migrateSalesPolish(db,plan);await migrateHome(db,plan);
+  await assert.rejects(importPackCatalog(db,command("stage"),plan),/migration receipt/);
+  await migratePacks(db,plan);
+  await assert.rejects(importPackCatalog(db,command("activate"),plan),/Stage receipt/);
+  const stamp="2026-12-05T00:00:00Z";
+  await db.execute({sql:"INSERT INTO product_groups(id,name,updatedAt) VALUES ('local-group','Local category',?)",args:[stamp]});
+  for(const code of ["BASE-A","FAMILY","BASE-C","BASE-D","BASE-E","BASE-G","BASE-H","BOX-G"]){
+    await db.execute({sql:"INSERT INTO products(id,groupId,sku,name,unit,priceVnd,active,updatedAt) VALUES (?,'local-group',?,'Local name','Chai',100,?,?)",
+      args:[code,code,code==="BASE-H"?0:1,stamp]});
+  }
+  await db.execute("INSERT INTO product_variants(id,productId,sku,value1,priceVnd) VALUES ('variant-b','FAMILY','VAR-B','Local variant',125)");
+  const groups=(await db.execute("SELECT * FROM product_groups")).rows;
+  const base=(await db.execute("SELECT * FROM products ORDER BY id")).rows;
+  const variants=(await db.execute("SELECT * FROM product_variants")).rows;
+  const stage=await importPackCatalog(db,command("stage"),plan);
+  assert.equal(stage.staged,5);assert.equal(stage.eligible,2);assert.equal(stage.conflict,1);
+  assert.equal(stage.missingBase,1);assert.equal(stage.unitMismatch,1);
+  assert.equal((await inspect(db,plan)).packCatalogStaged,true);
+  assert.deepEqual((await db.execute("SELECT * FROM product_groups")).rows,groups);
+  assert.deepEqual((await db.execute("SELECT * FROM products WHERE id NOT LIKE 'td-pack-%' ORDER BY id")).rows,base);
+  assert.deepEqual((await db.execute("SELECT * FROM product_variants")).rows,variants);
+  assert.equal((await db.execute("SELECT count(*) n FROM products WHERE id LIKE 'td-pack-%' AND active=1")).rows[0].n,0);
+  assert.equal((await db.execute("SELECT baseVariantId FROM product_packs l JOIN products c ON c.id=l.cartonProductId WHERE c.sku='BOX-B'")).rows[0].baseVariantId,"variant-b");
+  assert.deepEqual(await importPackCatalog(db,command("stage"),plan),{alreadyApplied:true});
+  // An admin price edit must not be overwritten or silently activated.
+  await db.execute("UPDATE products SET priceVnd=999 WHERE sku='BOX-B'");
+  const activated=await importPackCatalog(db,command("activate"),plan);
+  assert.equal(activated.activated,1);
+  assert.equal((await db.execute("SELECT active FROM products WHERE sku='BOX-A'")).rows[0].active,1);
+  assert.equal((await db.execute("SELECT active FROM products WHERE sku='BOX-B'")).rows[0].active,0);
+  assert.equal((await db.execute("SELECT priceVnd FROM products WHERE sku='BOX-B'")).rows[0].priceVnd,999);
+  assert.equal((await inspect(db,plan)).packCatalogActivated,true);
+  await db.execute("UPDATE products SET active=0 WHERE sku='BOX-A'");
+  assert.deepEqual(await importPackCatalog(db,command("activate"),plan),{alreadyApplied:true});
+  assert.equal((await db.execute("SELECT active FROM products WHERE sku='BOX-A'")).rows[0].active,0);
+  assert.deepEqual(await importPackCatalog(db,command("stage"),plan),{alreadyApplied:true});
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261205_pack_catalog_stage'");
+  assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
 }));

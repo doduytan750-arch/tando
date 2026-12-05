@@ -3,6 +3,7 @@ import bootstrap from "./src/bootstrap.js";
 import revision from "./revision.mjs";
 import { createClient } from "@libsql/client";
 import { TARGET, startAfterAdminGrant } from "./scripts/turso-production.mjs";
+import { decodePackCommand, importPackCatalog } from "./scripts/pack-catalog.mjs";
 
 try {
   const input = service.input();
@@ -18,7 +19,16 @@ try {
   await startAfterAdminGrant(
     maintenance,
     () => input.initialAdminGrant.expose(),
-    () => bootstrap.startApi({
+    async () => {
+      const command = decodePackCommand(input.packCatalog.expose(), revision);
+      if (command) {
+        const db = createClient({url:TARGET,authToken:token});
+        try {
+          const counts = await importPackCatalog(db,command);
+          console.log("Pack catalog " + command.mode + " verified (counts only): " + JSON.stringify(counts));
+        } finally {db.close();}
+      }
+      return bootstrap.startApi({
       NODE_ENV: "production",
       TANDO_BUILD_SHA: revision,
       PORT: String(service.port()),
@@ -29,10 +39,11 @@ try {
       TANDO_FCM_SERVICE_ACCOUNT: input.fcmServiceAccount.expose(),
       TANDO_WEB_PUSH_VAPID_JWK: input.webPushVapid.expose(),
       TANDO_WEB_PUSH_EDGE_KEY: input.webPushEdge.expose(),
-    }),
+      });
+    },
   );
 } catch {
   // Do not include raw errors, identity values or credentials.
-  console.error("API production startup or administrator grant failed; inspect before retry");
+  console.error("API production startup, administrator grant or pack import failed; inspect before retry");
   process.exitCode = 1;
 }
