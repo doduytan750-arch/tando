@@ -75,10 +75,12 @@ void main() {
     final data=File(Platform.environment['SCREENSHOT_FONT']!).readAsBytesSync();
     final font=FontLoader('Roboto')..addFont(Future.value(ByteData.sublistView(data)));
     await font.load();
+    final icons=FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(File(Platform.environment['SCREENSHOT_ICONS']!).readAsBytesSync())));
+    await icons.load();
   });
-  testWidgets('capture all five actual customer tabs at 1080 x 2160', (tester) async {
+  testWidgets('capture all five actual customer tabs at 1200 x 2400', (tester) async {
     tester.view.devicePixelRatio=3;
-    tester.view.physicalSize=const Size(1080,2160);
+    tester.view.physicalSize=const Size(1200,2400);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final key=GlobalKey();

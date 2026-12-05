@@ -25,6 +25,8 @@ jobs:
           mkdir -p build/store-screenshots
           export SCREENSHOT_FONT="$(fc-match -f '%{file}' 'Roboto:style=Regular')"
           test -s "$SCREENSHOT_FONT"
+          export SCREENSHOT_ICONS="$(dirname "$(realpath "$(command -v flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          test -s "$SCREENSHOT_ICONS"
           flutter pub get --enforce-lockfile
           flutter test qa/store_screenshots_test.dart
           python3 - <<'PY'
@@ -35,7 +37,7 @@ jobs:
           for image in images:
               data = image.read_bytes()
               assert data.startswith(b"\x89PNG\r\n\x1a\n")
-              assert struct.unpack(">II", data[16:24]) == (1080,2160), image
+              assert struct.unpack(">II", data[16:24]) == (1200,2400), image
               print(image.name)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
