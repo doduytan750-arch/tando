@@ -40,7 +40,9 @@ class ScopedReleaseTests(unittest.TestCase):
                 recent.append({**common, "id": 3, "path": ".github/workflows/turso-production.yml",
                                "head_sha": "d" * 40 if newer == "different" else SCHEMA,
                                "conclusion": "failure" if newer == "failure" else "success",
-                               "status": "in_progress" if newer == "running" else "completed"})
+                               "run_attempt": 2 if newer == "rerun" else 1,
+                               "status": "in_progress" if newer == "running" else
+                                         "queued" if newer == "queued" else "completed"})
             return {"workflow_runs": recent + [
                 {**common, "id": 1, "path": ".github/workflows/api-production.yml", "head_sha": LIVE},
                 {**common, "id": 2, "path": ".github/workflows/turso-production.yml", "head_sha": SCHEMA},
@@ -50,8 +52,17 @@ class ScopedReleaseTests(unittest.TestCase):
         if "/actions/runs/2/jobs?" in path:
             return {"jobs": [job("gate"), job("database"), job("sales-release-proof")]}
         if "/actions/runs/3/jobs?" in path:
-            if newer == "running":
+            if newer in ("queued", "empty"):
                 return {"jobs": []}
+            if newer == "rejected":
+                return {"jobs": [job("gate", "failure")]}
+            if newer == "running":
+                return {"jobs": [job("gate"), {"name": "database", "status": "queued", "conclusion": None}]}
+            if newer == "rerun":
+                self.assertIn("filter=all", path)
+                return {"jobs": [job("gate"), job("database", "failure"), job("gate", "failure")]}
+            if newer == "observed":
+                return {"jobs": [job("database", "failure")]}
             conclusion = "skipped" if newer == "unrelated" else "success"
             return {"jobs": [job("gate", conclusion), job("database", conclusion),
                              job("sales-release-proof", "failure" if newer == "failure" else conclusion)]}
@@ -67,9 +78,11 @@ class ScopedReleaseTests(unittest.TestCase):
 
     @patch("gate.live_api_revision", return_value=LIVE)
     def test_latest_actual_turso_attempt_controls_reuse(self, live):
-        self.assertEqual(gate.verify_compatible_api(
-            SHA, lambda p: self.get(p, newer="unrelated"), origin=gate.API_ORIGIN, schema=True), LIVE)
-        for newer in ("failure", "different", "running"):
+        for newer in ("unrelated", "queued", "empty", "rejected"):
+            with self.subTest(newer=newer):
+                self.assertEqual(gate.verify_compatible_api(
+                    SHA, lambda p: self.get(p, newer=newer), origin=gate.API_ORIGIN, schema=True), LIVE)
+        for newer in ("failure", "different", "running", "rerun", "observed"):
             with self.subTest(newer=newer), self.assertRaisesRegex(RuntimeError, "latest Turso"):
                 gate.verify_compatible_api(SHA, lambda p: self.get(p, newer=newer),
                                            origin=gate.API_ORIGIN, schema=True)

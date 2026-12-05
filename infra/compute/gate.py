@@ -171,7 +171,32 @@ def production_receipts(get=api):
         page += 1
 
 def receipt_jobs(run, get=api):
-    return get("repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100").get("jobs", [])
+    path = "repos/" + REPO + "/actions/runs/" + str(run["id"]) + "/jobs?per_page=100"
+    if run.get("run_attempt") == 1:
+        return get(path).get("jobs", [])
+    # A rejected rerun must not conceal an earlier admitted DB attempt.
+    jobs = []
+    page = 1
+    while True:
+        batch = get(path + "&filter=all&page=" + str(page)).get("jobs", [])
+        jobs.extend(batch)
+        if len(batch) < 100:
+            return jobs
+        page += 1
+
+def turso_attempt_admitted(jobs):
+    # The database job depends on the gate's success. Ordinary issue comments,
+    # queued events and rejected gates cannot execute production DB work.
+    # Once admitted (or any DB work is observed), missing/failed proof blocks
+    # reuse, including an admitted job cancelled before its DB step starts.
+    return any(
+        (j.get("name") == "gate" and j.get("status") == "completed"
+         and j.get("conclusion") == "success")
+        or (j.get("name") == "database" and (
+            j.get("status") == "in_progress"
+            or (j.get("status") == "completed"
+                and j.get("conclusion") not in (None, "skipped"))))
+        for j in jobs)
 
 def receipt_passed(run, required, get=api, *, jobs=None):
     if jobs is None:
@@ -198,12 +223,9 @@ def verify_compatible_api(sha, get=api, *, origin=None, schema=False):
             api_ok = receipt_passed(run, required, get)
         if not schema_ok and run["path"] == ".github/workflows/turso-production.yml":
             jobs = receipt_jobs(run, get)
-            # issue_comment starts this workflow even for unrelated comments.
-            # Only a completed, entirely skipped run proves no DB work was
-            # authorized. An ambiguous/incomplete attempt fails closed.
-            if (run.get("status") == "completed" and len(jobs) == len(required)
-                    and {j.get("name") for j in jobs} == required and all(
-                        j.get("status") == "completed" and j.get("conclusion") == "skipped" for j in jobs)):
+            # Ignore unadmitted events, including queued ordinary comments.
+            # Never fall back past a newer admitted or observed DB attempt.
+            if not turso_attempt_admitted(jobs):
                 continue
             require(receipt_passed(run, required, get, jobs=jobs)
                     and tree_signature(revision, get, schema=True) == schema_signature,

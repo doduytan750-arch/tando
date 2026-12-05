@@ -33,12 +33,16 @@ all Backend and Compute runtime inputs are byte-identical. If those inputs
 changed, deploy Backend first. APK releases reuse only the latest actual
 Turso maintenance attempt's successful schema proof, with an identical
 migration/schema tree; later failed, unfinished or mismatched attempts block
-reuse. Entirely skipped unrelated issue-comment runs do not count. After any
+reuse. Unadmitted events (queued comments, skipped or rejected gates) do not
+count; an admitted or observed database attempt without proof blocks reuse,
+including failed reruns. After any
 out-of-band database restore, obtain fresh read-only schema verification
 before authorizing an Android release: historical receipts cannot prove an
 external restore. Do not reapply migrations for UI changes. DB mutations
 still need explicit reviewed backup and maintenance command. For Web, share
-the API production queue and reauthorize before upload in a separate step so
+the API production queue (preserve pending operations with `queue: max`;
+unrelated API/Turso comment events stay outside that queue) and reauthorize
+before upload in a separate step so
 the refreshed verified API revision reaches the project check. Automatic
 publication requires the existing production edge's authenticated ready proof
 before upload; if the old edge is broken, use the explicit owner recovery
