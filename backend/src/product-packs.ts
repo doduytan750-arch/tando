@@ -8,7 +8,9 @@ const packInclude={
   cartonProduct:{include:{group:true,variants:true}},
 } satisfies Prisma.ProductPackInclude;
 type Pack=Prisma.ProductPackGetPayload<{include:typeof packInclude}>;
-type StageInput={sku:string;baseVariantId:string|null;unitsPerCarton:number;priceVnd:number};
+const packUnits=new Set(["Thùng","Cây","Bao"]);
+type StageInput={sku:string;baseVariantId:string|null;unitsPerCarton:number;priceVnd:number;unit?:string};
+type PackEdit={priceVnd:number;expectedPriceVnd:number;active:boolean;expectedActive:boolean};
 
 // Old deployed schema remains usable until the separately gated LOT 04 migration.
 export async function hasPackSchema(tx:Tx):Promise<boolean>{
@@ -26,7 +28,7 @@ export function packAvailable(pack:Pack):boolean{
   const p=pack.baseProduct,c=pack.cartonProduct;
   return validBase(pack)&&Number.isSafeInteger(pack.unitsPerCarton)&&pack.unitsPerCarton>=1&&pack.unitsPerCarton<=1_000_000&&
     p.active&&p.group.active&&(pack.baseVariantId===null||p.variants.some(v=>v.id===pack.baseVariantId&&v.active))&&
-    c.active&&c.group.active&&c.groupId===p.groupId&&c.unit==="Thùng"&&c.variants.length===0&&
+    c.active&&c.group.active&&c.groupId===p.groupId&&packUnits.has(c.unit)&&c.variants.length===0&&
     c.priceVnd>0n&&c.priceVnd<=BigInt(maxPrice);
 }
 
@@ -61,15 +63,17 @@ export async function listPacks(tx:Tx,baseProductId:string,admin:boolean){
     const b=p.baseProduct.variants.find(v=>v.id===p.baseVariantId);
     return {productId:c.id,variantId:null,baseProductId:p.baseProductId,baseVariantId:p.baseVariantId,
       baseSku:b?.sku??p.baseProduct.sku,sku:c.sku,name:c.name,unit:c.unit,baseUnit:p.baseProduct.unit,
-      unitsPerCarton:p.unitsPerCarton,priceVnd:Number(c.priceVnd),active:c.active,available:packAvailable(p)};
+      unitsPerCarton:p.unitsPerCarton,priceVnd:Number(c.priceVnd),active:c.active,available:packAvailable(p),
+      ...(admin?{imageKey:b?.imageKey??p.baseProduct.imageKey}: {})};
   });
 }
 
-// Stage only: LOT 02/03 will expose management/selection; no real SKU is
-// inserted or activated in LOT 01. A zero price never becomes orderable.
+// Stage only: independent SKU, never activated by this endpoint. A zero price
+// never becomes orderable. Preserve the explicit source selling unit.
 export async function stagePack(tx:Tx,baseProductId:string,input:StageInput){
   if(!await hasPackSchema(tx))throw new ApiError(503,"pack_schema_unavailable");
-  if(!/^[A-Z0-9][A-Z0-9._-]{0,63}$/.test(input.sku)||!Number.isSafeInteger(input.unitsPerCarton)||
+  const unit=input.unit??"Thùng";
+  if(!packUnits.has(unit)||!/^[A-Z0-9][A-Z0-9._-]{0,63}$/.test(input.sku)||!Number.isSafeInteger(input.unitsPerCarton)||
     input.unitsPerCarton<1||input.unitsPerCarton>1_000_000||!Number.isSafeInteger(input.priceVnd)||
     input.priceVnd<0||input.priceVnd>maxPrice)throw new ApiError(400,"invalid_field");
   const base=await tx.product.findUnique({where:{id:baseProductId},include:{variants:true,cartonPack:true}});
@@ -85,7 +89,7 @@ export async function stagePack(tx:Tx,baseProductId:string,input:StageInput){
     const prior=await tx.product.findUnique({where:{sku:input.sku},include:{cartonPack:true,variants:true}});
     const link=prior?.cartonPack;
     if(conflicts.length===1&&prior&&!prior.active&&prior.variants.length===0&&prior.groupId===base.groupId&&
-      prior.unit==="Thùng"&&prior.priceVnd===BigInt(input.priceVnd)&&link?.baseProductId===baseProductId&&
+      prior.unit===unit&&prior.priceVnd===BigInt(input.priceVnd)&&link?.baseProductId===baseProductId&&
       link.baseVariantId===input.baseVariantId&&link.unitsPerCarton===input.unitsPerCarton){
       const aliases=await tx.$queryRaw<{n:bigint}[]>(Prisma.sql`
         SELECT COUNT(*) AS n FROM (
@@ -99,8 +103,61 @@ export async function stagePack(tx:Tx,baseProductId:string,input:StageInput){
   if(await tx.productPack.count({where:{baseProductId}})>=200)throw new ApiError(400,"catalog_pack_limit");
   const name=[base.name,variant?.value1,variant?.value2].filter(Boolean).join(" · ");
   if(name.length>160)throw new ApiError(400,"invalid_pack_name");
-  const c=await tx.product.create({data:{groupId:base.groupId,sku:input.sku,name,unit:"Thùng",priceVnd:BigInt(input.priceVnd),
+  const c=await tx.product.create({data:{groupId:base.groupId,sku:input.sku,name,unit,priceVnd:BigInt(input.priceVnd),
     imageKey:variant?.imageKey??base.imageKey,active:false}});
   await tx.productPack.create({data:{cartonProductId:c.id,baseProductId,baseVariantId:input.baseVariantId,unitsPerCarton:input.unitsPerCarton}});
   return {productId:c.id,sku:c.sku,active:c.active};
+}
+
+async function ownedPack(tx:Tx,baseProductId:string,cartonProductId:string){
+  if(!await hasPackSchema(tx))throw new ApiError(503,"pack_schema_unavailable");
+  const pack=await tx.productPack.findUnique({where:{cartonProductId},include:packInclude});
+  if(!pack||pack.baseProductId!==baseProductId)throw new ApiError(404,"not_found");
+  return pack;
+}
+
+// No activation before the grouped customer catalog ships. Price updates and
+// withdrawal from sale preserve IDs, links, quantities and order snapshots.
+export async function editPack(tx:Tx,baseProductId:string,cartonProductId:string,input:PackEdit){
+  const pack=await ownedPack(tx,baseProductId,cartonProductId),c=pack.cartonProduct;
+  if(!Number.isSafeInteger(input.priceVnd)||input.priceVnd<0||input.priceVnd>maxPrice||
+    !Number.isSafeInteger(input.expectedPriceVnd)||input.expectedPriceVnd<0||input.expectedPriceVnd>maxPrice||
+    typeof input.active!=="boolean"||typeof input.expectedActive!=="boolean")throw new ApiError(400,"invalid_field");
+  if(c.priceVnd!==BigInt(input.expectedPriceVnd)||c.active!==input.expectedActive)
+    throw new ApiError(409,"pack_changed");
+  if(input.active&&!c.active)throw new ApiError(400,"pack_activation_pending");
+  if(input.active&&input.priceVnd===0)throw new ApiError(400,"pack_price_required");
+  const changed=await tx.product.updateMany({where:{id:c.id,priceVnd:c.priceVnd,active:c.active},
+    data:{priceVnd:BigInt(input.priceVnd),active:input.active}});
+  if(changed.count!==1)throw new ApiError(409,"pack_changed");
+  return {productId:c.id,sku:c.sku,priceVnd:input.priceVnd,active:input.active};
+}
+
+// Explicitly discard an unused inactive staging mistake. Never relink a
+// surviving sellable ID to a different base. A recreated SKU gets a fresh ID;
+// stale offline references therefore fail closed instead of buying another pack.
+export async function discardPack(tx:Tx,baseProductId:string,cartonProductId:string,expectedPriceVnd:number){
+  const pack=await ownedPack(tx,baseProductId,cartonProductId),c=pack.cartonProduct;
+  if(!Number.isSafeInteger(expectedPriceVnd)||expectedPriceVnd<0||expectedPriceVnd>maxPrice)
+    throw new ApiError(400,"invalid_field");
+  if(c.priceVnd!==BigInt(expectedPriceVnd))throw new ApiError(409,"pack_changed");
+  if(c.active||c.variants.length||await tx.productPack.count({where:{baseProductId:c.id}}))
+    throw new ApiError(400,"pack_in_use");
+  // Conservative substring checks protect existing and historical references
+  // even when an edited order no longer has the original line. False positives
+  // refuse deletion; no order, cart, revision or home content is modified.
+  const id=c.id, sku=c.sku;
+  const found=await tx.$queryRaw<{found:number}[]>(Prisma.sql`
+    SELECT 1 AS found FROM order_items WHERE productId=${id} OR UPPER(TRIM(skuSnapshot,char(9,10,11,12,13,32)))=${sku}
+    UNION ALL SELECT 1 AS found FROM order_checkouts WHERE instr(snapshotJson,${id})>0 OR instr(snapshotJson,${JSON.stringify(sku)})>0
+    UNION ALL SELECT 1 AS found FROM order_revisions WHERE instr(beforeJson,${id})>0 OR instr(afterJson,${id})>0
+      OR instr(beforeJson,${JSON.stringify(sku)})>0 OR instr(afterJson,${JSON.stringify(sku)})>0
+    UNION ALL SELECT 1 AS found FROM customer_carts WHERE instr(linesJson,${id})>0 OR instr(linesJson,${JSON.stringify(sku)})>0
+    UNION ALL SELECT 1 AS found FROM home_content WHERE instr(draftJson,${id})>0 OR instr(publishedJson,${id})>0
+    LIMIT 1`);
+  if(found.length)throw new ApiError(400,"pack_in_use");
+  await tx.productPack.delete({where:{cartonProductId:c.id}});
+  const deleted=await tx.product.deleteMany({where:{id:c.id,active:false,priceVnd:c.priceVnd}});
+  if(deleted.count!==1)throw new ApiError(409,"pack_changed");
+  return {productId:c.id,discarded:true};
 }

@@ -193,6 +193,32 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal(applied.status,200);assert.equal((await applied.json()).updated,2);
     assert.equal((await db.product.findUniqueOrThrow({where:{id:saved.id}})).priceVnd,150000n);
     assert.equal((await db.productVariant.findUniqueOrThrow({where:{id:saved.variants[0].id}})).priceVnd,123000n);
+    // SKU-02: exercise actual authenticated management routes and existing price import.
+    const baseId=(await single.json()).product.id as string;
+    const packsPath="/admin/catalog/products/"+baseId+"/packs";
+    const packInput={sku:prefix+"-CARTON",baseVariantId:null,unit:"Thùng",unitsPerCarton:6,priceVnd:550000};
+    assert.equal((await call(packsPath,undefined)).status,401);
+    assert.equal((await call(packsPath,"customer","POST",packInput)).status,403);
+    const createdPack=await call(packsPath,"admin","POST",packInput);
+    assert.equal(createdPack.status,201);
+    const cartonId=(await createdPack.json()).pack.productId as string;
+    const cartonDetail=(await (await call("/admin/catalog/products/"+cartonId,"admin")).json()).product;
+    assert.equal(cartonDetail.packBaseProductId,baseId);
+    const packPath=packsPath+"/"+cartonId;
+    const updatePack={priceVnd:560000,expectedPriceVnd:550000,active:false,expectedActive:false};
+    assert.equal((await call(packPath,"customer","PUT",updatePack)).status,403);
+    assert.equal((await call(packPath,"admin","PUT",{...updatePack,active:true})).status,400);
+    assert.equal((await call(packPath,"admin","PUT",updatePack)).status,200);
+    assert.equal((await call(packPath,"admin","PUT",updatePack)).status,409);
+    const packPrices=[{sku:packInput.sku,priceVnd:570000}];
+    const packPreview=await (await call(pricePath,"admin","POST",{mode:"preview",rows:packPrices})).json();
+    assert.equal(packPreview.valid,true);
+    assert.equal((await call(pricePath,"admin","POST",{mode:"apply",rows:packPrices,preview:packPreview.preview})).status,200);
+    assert.equal((await db.product.findUniqueOrThrow({where:{id:baseId}})).priceVnd,95000n);
+    assert.equal((await db.product.findUniqueOrThrow({where:{id:cartonId}})).priceVnd,570000n);
+    assert.equal((await call(packPath,"customer","DELETE",{expectedPriceVnd:570000})).status,403);
+    assert.equal((await call(packPath,"admin","DELETE",{expectedPriceVnd:570000})).status,200);
+    assert.equal(await db.product.findUnique({where:{id:cartonId}}),null);
     assert.equal((await call("/me/contact",undefined)).status,401);
     assert.equal((await call("/admin/settings/contact","customer","PUT",{phone:"0900000000"})).status,403);
     assert.equal((await call("/admin/settings/contact","admin","PUT",{phone:"https://example.invalid"})).status,400);
@@ -203,6 +229,7 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.deepEqual(await (await call("/me/contact","customer")).json(),{phone:""});
   }finally{
     await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));
+    await db.productPack.deleteMany({where:{cartonProduct:{sku:{startsWith:prefix}}}});
     await db.productVariant.deleteMany({where:{sku:{startsWith:prefix}}});
     await db.product.deleteMany({where:{sku:{startsWith:prefix}}});
     await db.productGroup.deleteMany({where:{name:{startsWith:prefix}}});

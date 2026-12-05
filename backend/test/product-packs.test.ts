@@ -3,7 +3,7 @@ import {test} from "node:test";
 import {randomUUID} from "node:crypto";
 import {createDb} from "../src/db";
 import {readConfig} from "../src/config";
-import {listPacks,stagePack,assertLegacyProductEdit} from "../src/product-packs";
+import {listPacks,stagePack,assertLegacyProductEdit,editPack,discardPack} from "../src/product-packs";
 import {quote} from "../src/ordering-routes";
 
 test("SKU-01 independent carton price/unit, exact base variant, staging and zero-price protection",async()=>{
@@ -43,5 +43,45 @@ test("SKU-01 independent carton price/unit, exact base variant, staging and zero
     await assert.rejects(db.$transaction(tx=>quote(tx,[{productId:vp.productId,variantId:null,quantity:1}])));
     await assert.rejects(db.$transaction(tx=>assertLegacyProductEdit(tx,{...base,variants:[]},{groupId:g.id,unit:"Hộp"},0)));
     assert.equal((await db.product.findUniqueOrThrow({where:{id:base.id}})).priceVnd,100n);
+  }finally{await db.$disconnect();}
+});
+
+
+test("SKU-02 admin changes price independently, cannot activate or overwrite stale state, and discards only unused inactive packs",async()=>{
+  const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
+  const db=createDb(runtime);const prefix="TEST-PACK-ADMIN-"+randomUUID().slice(0,8).toUpperCase();
+  try{
+    const g=await db.productGroup.create({data:{name:prefix}});
+    const base=await db.product.create({data:{groupId:g.id,sku:prefix+"-BASE",name:"Synthetic",unit:"Chai",priceVnd:100n}});
+    const other=await db.product.create({data:{groupId:g.id,sku:prefix+"-OTHER",name:"Other",unit:"Chai",priceVnd:200n}});
+    const input={sku:prefix+"-C",baseVariantId:null,unitsPerCarton:6,priceVnd:550,unit:"Bao"};
+    const pack=await db.$transaction(tx=>stagePack(tx,base.id,input));
+    const edit={priceVnd:600,expectedPriceVnd:550,active:false,expectedActive:false};
+    await assert.rejects(db.$transaction(tx=>editPack(tx,other.id,pack.productId,edit)));
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,{...edit,active:true})));
+    assert.equal((await db.$transaction(tx=>editPack(tx,base.id,pack.productId,edit))).priceVnd,600);
+    await assert.rejects(db.$transaction(tx=>editPack(tx,base.id,pack.productId,edit)));
+    const stored=(await db.$transaction(tx=>listPacks(tx,base.id,true)))[0];
+    assert.equal(stored?.unit,"Bao");assert.equal(stored?.priceVnd,600);assert.equal(stored?.unitsPerCarton,6);
+    assert.equal((await db.product.findUniqueOrThrow({where:{id:base.id}})).priceVnd,100n);
+    await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,550)));
+    await db.product.update({where:{id:pack.productId},data:{active:true}});
+    await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,600)));
+    assert.equal((await db.$transaction(tx=>quote(tx,[{productId:pack.productId,variantId:null,quantity:1}])))[0]?.unit,"Bao");
+    await db.$transaction(tx=>editPack(tx,base.id,pack.productId,{priceVnd:600,expectedPriceVnd:600,active:false,expectedActive:true}));
+    const customer=await db.customer.create({data:{name:prefix}});
+    await db.customerCart.create({data:{customerId:customer.id,version:randomUUID(),linesJson:JSON.stringify([{productId:pack.productId,sku:pack.sku}])}});
+    await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,600)));
+    await db.customerCart.delete({where:{customerId:customer.id}});
+    const order=await db.order.create({data:{customerId:customer.id,code:prefix,idempotencyKey:prefix,totalVnd:600n,recipient:"Synthetic",phone:"0900000000",addressSnapshot:"Synthetic",
+      items:{create:{productId:pack.productId,skuSnapshot:pack.sku,nameSnapshot:"Synthetic",unitSnapshot:"Bao",quantity:1,unitPriceVnd:600n,lineTotalVnd:600n}}}});
+    await assert.rejects(db.$transaction(tx=>discardPack(tx,base.id,pack.productId,600)));
+    assert.equal((await db.orderItem.findFirstOrThrow({where:{orderId:order.id}})).unitPriceVnd,600n);
+    const draft=await db.$transaction(tx=>stagePack(tx,base.id,{...input,sku:prefix+"-D"}));
+    await db.$transaction(tx=>discardPack(tx,base.id,draft.productId,550));
+    assert.equal(await db.product.findUnique({where:{id:draft.productId}}),null);
+    const corrected=await db.$transaction(tx=>stagePack(tx,other.id,{...input,sku:draft.sku}));
+    assert.notEqual(corrected.productId,draft.productId);
+    assert.equal((await db.$transaction(tx=>listPacks(tx,other.id,true)))[0]?.baseSku,other.sku);
   }finally{await db.$disconnect();}
 });
