@@ -1,11 +1,30 @@
 import json
 import unittest
 from unittest.mock import patch
-from production_check import verify_live_api, verify_edge_proof
+from production_check import verify_live_api, verify_edge_proof, request as http_request, ORIGIN, PAGE_USER_AGENT
 
 SHA = "a" * 40
 
 class ReleaseProofTests(unittest.TestCase):
+    @patch("production_check.urllib.request.build_opener")
+    def test_pages_smoke_headers_only_for_exact_public_host(self, build_opener):
+        opener = build_opener.return_value
+        response = opener.open.return_value.__enter__.return_value
+        response.read.return_value = b"fixture"
+        response.status = 200
+        for url in (ORIGIN + "/", ORIGIN + "/api/v1/release-check"):
+            http_request(url, {"X-Tando-Client": "web"})
+            req = opener.open.call_args.args[0]
+            self.assertEqual(req.get_header("User-agent"), PAGE_USER_AGENT)
+            self.assertEqual(req.get_header("Accept-encoding"), "identity")
+            self.assertEqual(req.get_header("Cache-control"), "no-cache")
+            self.assertEqual(req.get_header("X-tando-client"), "web")
+        for url in ("https://api.example.prisma.build/healthz", ORIGIN + ".invalid/"):
+            http_request(url)
+            req = opener.open.call_args.args[0]
+            self.assertIsNone(req.get_header("User-agent"))
+            self.assertIsNone(req.get_header("Accept-encoding"))
+
     @patch("production_check.request")
     def test_live_revision(self, request):
         body = b'{"status":"ok","service":"tando-api"}'

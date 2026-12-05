@@ -27,7 +27,7 @@ test("same-origin only; no admin, redirects, bearer, path escapes or cross-site 
   ]) assert.ok((await handleRequest(r,env,upstream)).status>=400);
   assert.equal(calls,0);
   const redirect=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async(_,init)=>{
-    assert.equal(init.redirect,"error");return new Response(null,{status:302,headers:{Location:"https://evil.invalid"}});
+    assert.equal(init.redirect,"manual");return new Response(null,{status:302,headers:{Location:"https://evil.invalid"}});
   });
   assert.equal(redirect.status,502);
 });
@@ -177,7 +177,7 @@ test("release check uses only the configured issuer and sanitizes upstream proof
       assert.equal(init.headers.get("x-tando-push-edge"),key);
       assert.equal(init.headers.get("origin"),env.TANDO_AUTH_ORIGIN);
       assert.equal(init.headers.get("cookie"),null);assert.equal(init.headers.get("x-tando-account"),null);
-      assert.equal(init.redirect,"error");
+      assert.equal(init.redirect,"manual");
       return Response.json({revision,webPush,unexpected:key},{headers:{"Set-Cookie":"fixture"}});
     });
     assert.equal(result.status,200);assert.deepEqual(await result.json(),{revision,webPush});
@@ -189,4 +189,24 @@ test("release check uses only the configured issuer and sanitizes upstream proof
   assert.equal(invalid.status,502);
   const denied=await handleRequest(request(path,{method:"POST"}),bindings,()=>{throw Error("must not dispatch")});
   assert.equal(denied.status,405);
+});
+
+test("manual redirect mode works without a Pages opt-in flag and never consumes redirect cookies",async()=>{
+  const gen="12345678-1234-4234-8234-123456789abc";
+  const headers={Cookie:cookie+"=customer1:"+gen+":original.signed","X-Tando-Account":"customer1","X-Tando-Login-Id":gen};
+  const bindings={...env,TANDO_WEB_PUSH_EDGE_KEY:"a".repeat(64)};
+  const seen=[];
+  const provider=async(url,init)=>{
+    assert.equal(init.redirect,"manual");
+    assert.ok(url.startsWith(env.TANDO_API_ORIGIN+"/api/v1/"));
+    seen.push(url);
+    if(url.endsWith("/auth/logout"))assert.equal(init.headers.get("cookie"),cookie+"=original.signed");
+    return new Response(null,{status:302,headers:{Location:"https://elsewhere.invalid","Set-Cookie":cookie+"=redirect.signed"+flags}});
+  };
+  const proof=await handleRequest(request("/api/v1/release-check"),bindings,provider);
+  assert.equal(proof.status,503);
+  const logout=await handleRequest(request("/api/v1/auth/logout",{method:"POST",headers}),bindings,provider);
+  assert.deepEqual(await logout.json(),{ok:true,outcome:"expired",revocationConfirmed:false});
+  assert.match(logout.headers.get("set-cookie"),/Max-Age=0/);
+  assert.equal(seen.length,3);
 });
