@@ -26,6 +26,8 @@ const POLISH_MIGRATION = "20261202030000_customer_contacts";
 const POLISH_BLOB = "fbc184aa32278b2e96b943b9897aeb489a964e25";
 const HOME_MIGRATION = "20261202040000_home_content";
 const HOME_BLOB = "88734a4da8dea023b3bfe13902a2192ec92bb2ce";
+const PACK_MIGRATION = "20261205000000_product_packs";
+const PACK_BLOB = "c86e31602bdb4af0ef6e58babf7413d4cac6aa7d";
 const marker = "CREATE TABLE \"tando_schema_migrations\" (\"migration\" TEXT NOT NULL PRIMARY KEY, \"sha256\" TEXT NOT NULL, \"appliedAt\" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 const ALL_OBJECTS = "SELECT count(*) AS n FROM sqlite_master";
 const SCHEMA = "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
@@ -155,6 +157,23 @@ export function homePlan(){
   return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
 }
 
+export function packPlan(){
+  const raw=readFileSync(new URL("../prisma/migrations/20261205000000_product_packs/migration.sql",import.meta.url));
+  const blob=createHash("sha1").update("blob "+raw.length+"\0").update(raw).digest("hex");
+  if(blob!==PACK_BLOB)throw new Refusal("Pack migration does not match reviewed Git blob.");
+  const steps=raw.toString("utf8").replace(/^--[^\r\n]*$/gm,"").split(";").map(x=>x.trim()).filter(Boolean);
+  const schema=steps.map(sql=>{
+    const match=/^CREATE (TABLE|INDEX) "(product_packs|product_packs_baseProductId_baseVariantId_idx)"\s*\(/.exec(sql);
+    // SQLite CREATE INDEX has ON between the index name and columns.
+    const index=/^CREATE INDEX "(product_packs_baseProductId_baseVariantId_idx)" ON "product_packs"\(/.exec(sql);
+    if(index)return {type:"index",name:index[1],sql:normalize(sql)};
+    if(!match||match[1]!=="TABLE"||match[2]!=="product_packs")throw new Refusal("Unexpected pack migration statement.");
+    return {type:"table",name:match[2],sql:normalize(sql)};
+  });
+  if(schema.length!==2||new Set(schema.map(x=>x.name)).size!==2)throw new Refusal("Unexpected pack schema.");
+  return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -179,7 +198,10 @@ export async function inspect(client, plan = reviewedPlan()) {
   const directSchema=[...contactSchema.filter(x=>x.name!=="customers"),...direct.schema];
   const home=homePlan();
   const polishSchema=[...directSchema,...polish.schema];
-  const hasHome=exactSchema(rows,{schema:[...polishSchema,...home.schema]});
+  const pack=packPlan();
+  const homeSchema=[...polishSchema,...home.schema];
+  const hasPacks=exactSchema(rows,{schema:[...homeSchema,...pack.schema]});
+  const hasHome=hasPacks||exactSchema(rows,{schema:homeSchema});
   const hasPolish=hasHome||exactSchema(rows,{schema:polishSchema});
   const hasDirect=hasPolish||exactSchema(rows,{schema:directSchema});
   const hasContact = hasDirect || exactSchema(rows, {schema:contactSchema});
@@ -200,8 +222,9 @@ export async function inspect(client, plan = reviewedPlan()) {
   const directReceipt=receipt.rows.find(row=>row.migration===DIRECT_MIGRATION);
   const polishReceipt=receipt.rows.find(row=>row.migration===POLISH_MIGRATION);
   const homeReceipt=receipt.rows.find(row=>row.migration===HOME_MIGRATION);
+  const packReceipt=receipt.rows.find(row=>row.migration===PACK_MIGRATION);
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) + Number(hasPacks) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
     (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
     (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt) &&
@@ -209,7 +232,8 @@ export async function inspect(client, plan = reviewedPlan()) {
     (hasContact ? contactReceipt?.sha256 === contact.sha256 : !contactReceipt) &&
     (hasDirect ? directReceipt?.sha256===direct.sha256 : !directReceipt) &&
     (hasPolish ? polishReceipt?.sha256===polish.sha256 : !polishReceipt) &&
-    (hasHome ? homeReceipt?.sha256===home.sha256 : !homeReceipt);
+    (hasHome ? homeReceipt?.sha256===home.sha256 : !homeReceipt) &&
+    (hasPacks ? packReceipt?.sha256===pack.sha256 : !packReceipt);
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
     ...(hasCatalog && applied ? {catalog:true} : {}),
     ...(hasOrdering && applied ? {ordering:true} : {}),
@@ -217,7 +241,8 @@ export async function inspect(client, plan = reviewedPlan()) {
     ...(hasContact && applied ? {contact:true} : {}),
     ...(hasDirect && applied ? {directSales:true} : {}),
     ...(hasPolish && applied ? {salesPolish:true} : {}),
-    ...(hasHome && applied ? {home:true} : {}) };
+    ...(hasHome && applied ? {home:true} : {}),
+    ...(hasPacks && applied ? {packs:true} : {}) };
 }
 
 // Not an HTTP endpoint, not a login hook, and not an email allowlist. The
@@ -861,6 +886,23 @@ export async function migrateHome(client,plan=reviewedPlan()){
   console.log("LOT 09B additive schema and receipts verified");
   return after;
 }
+export async function migratePacks(client,plan=reviewedPlan()){
+  const extension=packPlan(),tx=await client.transaction("write");
+  try{
+    const before=await inspect(tx,plan);
+    if(before.state!=="INITIALIZED"||!before.home)throw new Refusal("Packs require verified home schema and receipts.");
+    if((await tx.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Existing foreign key violation; no migration.");
+    if(!before.packs)await tx.batch([...extension.steps,
+      {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[PACK_MIGRATION,extension.sha256]}]);
+    const after=await inspect(tx,plan),fk=await tx.execute("PRAGMA foreign_key_check");
+    if(after.state!=="INITIALIZED"||!after.packs||fk.rows.length)throw new Refusal("Pack migration readback failed; no commit.");
+    await tx.commit();
+  }catch(e){try{await tx.rollback();}catch{}throw e;}finally{tx.close();}
+  const after=await inspect(client,plan);
+  if(after.state!=="INITIALIZED"||!after.packs)throw new Refusal("Pack post-commit verification failed; inspect before retry.");
+  return after;
+}
+
 export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   // Standalone LOT 07A migration/verification is no longer an authorized path.
   if(mode==="migrate-direct-sales"||mode==="verify-direct-sales")
@@ -893,6 +935,12 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     console.log("Sales contact schema and receipts verified (read only)");
     return before;
   }
+  if(mode==="verify-packs"){
+    if(before.state!=="INITIALIZED"||!before.packs)throw new Refusal("Verified pack schema and receipts required.");
+    if((await client.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Pack foreign key check failed.");
+    return before;
+  }
+  if(mode==="migrate-packs")return migratePacks(client,plan);
   if(mode==="verify-home"){
     if(before.state!=="INITIALIZED"||!before.home)throw new Refusal("Verified home schema and receipts required.");
     if((await client.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Home foreign key check failed.");
@@ -932,7 +980,7 @@ async function main() {
     await launchCatalogAudit(process.env.TURSO_MIGRATION_TOKEN);
     return;
   }
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home", "migrate-packs", "verify-packs"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);

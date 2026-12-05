@@ -6,6 +6,7 @@ import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
 import { withOrderCode } from "./order-code";
+import {loadPackLinks,packAvailable} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 type Tx = Prisma.TransactionClient;
@@ -67,12 +68,14 @@ async function saveCart(tx:Tx,customerId:string,previous:Cart,lines:Line[]):Prom
 export async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
   const products=await tx.product.findMany({where:{id:{in:[...new Set(refs.map(r=>r.productId))]}},
     include:{group:true,variants:true}});
+  const packs=await loadPackLinks(tx,products.map(p=>p.id));
   return refs.map(ref=>{
+    const pack=packs.get(ref.productId);
     const p=products.find(x=>x.id===ref.productId);
     const v=p?.variants.find(x=>x.id===ref.variantId);
     const price=v?.priceVnd??p?.priceVnd;
     if(!p?.active || !p.group.active || (p.variants.length>0?!v?.active:ref.variantId!==null) ||
-        price===undefined || price<0n || price>1_000_000_000_000n){
+        (pack&&!packAvailable(pack)) || price===undefined || price<0n || price>1_000_000_000_000n){
       const old=prior.find(x=>key(x)===key(ref));
       if(!old) return bad("product_unavailable");
       return {...old,quantity:ref.quantity,available:false};
@@ -166,13 +169,15 @@ async function purchasedProducts(db:PrismaClient,customerId:string,offset:number
       orderBy:[{skuSnapshot:"asc"},{productId:"asc"}],skip:offset,take:31});
     const ids=[...new Set(page.flatMap(v=>v.productId?[v.productId]:[]))];
     const products=await tx.product.findMany({where:{id:{in:ids}},include:{group:true,variants:true}});
+    const packs=await loadPackLinks(tx,ids);
     return {products:page.slice(0,30).map(v=>{
       const p=products.find(p=>p.id===v.productId);
       const variants=p?.variants.filter(x=>x.sku===v.skuSnapshot)??[];
       const variant=variants.length===1?variants[0]:undefined;
       const exact=!!p&&(p.variants.length?!!variant:p.sku===v.skuSnapshot);
       const price=variant?.priceVnd??p?.priceVnd;
-      const available=exact&&!!p?.active&&p.group.active&&
+      const pack=v.productId?packs.get(v.productId):undefined;
+      const available=(!pack||packAvailable(pack))&&exact&&!!p?.active&&p.group.active&&
         (p.variants.length===0||!!variant?.active)&&price!==undefined&&price>=0n&&price<=1_000_000_000_000n;
       return {productId:v.productId,variantId:variant?.id??null,sku:v.skuSnapshot,
         name:exact?p!.name:v._max.nameSnapshot,unit:exact?p!.unit:v._max.unitSnapshot,

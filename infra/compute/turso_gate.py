@@ -27,6 +27,12 @@ def authorize(env, event):
         mode = "seed-catalog"
         args = gate.event_authorization(env, event, command="/turso seed-catalog",
                                         require_sha=True, suffix=" backup-confirmed")
+    elif body == "/turso migrate-packs " + sha + " backup-confirmed":
+        mode = "migrate-packs"
+        args = gate.event_authorization(env, event, command="/turso migrate-packs", require_sha=True, suffix=" backup-confirmed")
+    elif body == "/turso verify-packs " + sha:
+        mode = "verify-packs"
+        args = gate.event_authorization(env, event, command="/turso verify-packs", require_sha=True)
     elif body == "/turso migrate-home " + sha + " backup-confirmed":
         mode = "migrate-home"
         args = gate.event_authorization(env, event, command="/turso migrate-home", require_sha=True, suffix=" backup-confirmed")

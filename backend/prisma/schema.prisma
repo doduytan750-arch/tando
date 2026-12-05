@@ -111,6 +111,8 @@ model Product {
   orderItems OrderItem[]
   details ProductDetails?
   variants ProductVariant[]
+  cartonPack ProductPack? @relation("CartonProduct")
+  basePacks ProductPack[] @relation("PackBaseProduct")
 
   @@index([groupId, active])
   @@map("products")
@@ -247,6 +249,7 @@ model ProductVariant {
   active Boolean @default(true)
   sortOrder Int @default(0)
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  basePacks ProductPack[]
   @@unique([productId, value1, value2])
   @@index([productId, active])
   @@map("product_variants")
@@ -361,4 +364,18 @@ model HomePopupDismissal {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@id([userId, campaignId])
   @@map("home_popup_dismissals")
+}
+
+// LOT SKU-01: the carton is an ordinary, independent Product SKU.
+// Existing product/variant IDs and historical order snapshots are unchanged.
+model ProductPack {
+  cartonProductId String @id
+  baseProductId String
+  baseVariantId String?
+  unitsPerCarton Int
+  cartonProduct Product @relation("CartonProduct", fields: [cartonProductId], references: [id], onDelete: Restrict)
+  baseProduct Product @relation("PackBaseProduct", fields: [baseProductId], references: [id], onDelete: Restrict)
+  baseVariant ProductVariant? @relation(fields: [baseVariantId], references: [id], onDelete: Restrict)
+  @@index([baseProductId, baseVariantId])
+  @@map("product_packs")
 }

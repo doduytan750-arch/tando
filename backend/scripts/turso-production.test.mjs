@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { decodeInitialCatalog, initialCatalogOperation } from "./initial-catalog.mjs";
-import { homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { packPlan, migratePacks, homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -620,4 +620,26 @@ test("initial catalog seed preserves company SKU identity, per-variant prices, p
   await db.execute("UPDATE product_variants SET priceVnd=9900 WHERE sku='FIXTURE-B'");
   await assert.rejects(initialCatalogOperation(db,data,{plan,write:true}),/conflicts/);
   assert.equal(Number((await db.execute("SELECT priceVnd FROM product_variants WHERE sku='FIXTURE-B'")).rows[0].priceVnd),9900);
+}));
+
+test("SKU-01 migration is additive, idempotent, and requires verified receipts",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await migrateContact(db,plan);await migrateSalesPolish(db,plan);
+  await assert.rejects(migratePacks(db,plan),/home schema/);
+  await migrateHome(db,plan);
+  await db.execute("INSERT INTO product_groups(id,name,updatedAt) VALUES ('pack-group','Synthetic pack group','2026-12-02T00:00:00Z')");
+  await db.execute("INSERT INTO products(id,groupId,sku,name,unit,priceVnd,updatedAt) VALUES ('pack-base','pack-group','PACK-BASE','Synthetic','Chai',800,'2026-12-02T00:00:00Z')");
+  const old=(await db.execute("SELECT * FROM products")).rows;
+  await assert.rejects(runMaintenance(db,"verify-packs",plan),/pack schema/);
+  assert.equal(packPlan().schema.length,2);
+  const result=await migratePacks(db,plan);
+  assert.equal(result.packs,true);
+  assert.deepEqual((await db.execute("SELECT * FROM products")).rows,old);
+  assert.deepEqual(await migratePacks(db,plan),result);
+  assert.deepEqual(await runMaintenance(db,"verify-packs",plan),result);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261205000000_product_packs'");
+  await assert.rejects(runMaintenance(db,"verify-packs",plan));
+  await assert.rejects(migratePacks(db,plan));
 }));
