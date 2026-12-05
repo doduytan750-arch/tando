@@ -16,6 +16,7 @@ export default compute({
     fcmServiceAccount: secretString(),
     webPushVapid: secretString(),
     webPushEdge: secretString(),
+    packCatalog: secretString(),
   }),
   build: node({
     module: import.meta.url,
