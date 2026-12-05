@@ -30,8 +30,9 @@ curl --silent --fail --max-time 5 http://127.0.0.1:18080/readyz | jq -e '.status
 # No production endpoint or credential is used here.
 BUNDLE_TEST_DB="$tmp/compute-first-schema.db" node --input-type=module <<'NODE'
 import { createClient } from "@libsql/client";
-import { runMaintenance, inspect, reviewedPlan } from "./dist/scripts/turso-production.mjs";
+import { runMaintenance, inspect, reviewedPlan, packPlan } from "./dist/scripts/turso-production.mjs";
 const plan = reviewedPlan();
+if (packPlan().schema.length !== 2) throw Error("Bundled pack plan invalid");
 const db = createClient({url: "file:" + process.env.BUNDLE_TEST_DB});
 try {
   const first = await runMaintenance(db, "initialize-empty", plan);

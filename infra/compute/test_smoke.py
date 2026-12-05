@@ -32,13 +32,15 @@ ORDERING = {
 }
 
 class Response(io.BytesIO):
-    def __init__(self, status, body):
+    def __init__(self, status, body, revision=None):
         super().__init__(json.dumps(body).encode())
         self.code = status
+        self.headers = {"X-Tando-Revision": revision} if revision else {}
 
 class Fixture:
-    def __init__(self, routes):
+    def __init__(self, routes, revision=None):
         self.routes = routes
+        self.revision = revision
         self.paths = []
 
     def open(self, url, timeout):
@@ -49,7 +51,7 @@ class Fixture:
         status, body = self.routes.get(path, (404, {"error": "not_found"}))
         if status >= 300:
             raise HTTPError(url, status, "fixture", {}, Response(status, body))
-        return Response(status, body)
+        return Response(status, body, self.revision)
 
 class SmokeTests(unittest.TestCase):
     def check(self, routes, catalog, **features):
@@ -163,6 +165,28 @@ class SmokeTests(unittest.TestCase):
             with patch.object(smoke.urllib.request,"build_opener",return_value=fixture), patch.object(smoke.time,"sleep"):
                 with self.assertRaisesRegex(RuntimeError,missing):
                     smoke.verify(ORIGIN, home=True)
+
+    def test_pack_smoke_requires_exact_revision_and_both_routes(self):
+        sha = "a" * 40
+        routes = {**BASE, **{p: (401, {"error": "unauthorized"}) for p in (
+            "/api/v1/catalog/products/probe/packs",
+            "/api/v1/admin/catalog/products/probe/packs",
+        )}}
+        with self.assertRaisesRegex(RuntimeError, "exact reviewed API revision"):
+            smoke.verify(ORIGIN, packs=True)
+        for actual in (None, "b" * 40, sha):
+            fixture = Fixture(routes, revision=actual)
+            with patch.object(smoke.urllib.request, "build_opener", return_value=fixture), patch.object(smoke.time, "sleep"):
+                if actual != sha:
+                    with self.assertRaisesRegex(RuntimeError, "/healthz"):
+                        smoke.verify(ORIGIN, packs=True, revision=sha)
+                else:
+                    smoke.verify(ORIGIN, packs=True, revision=sha)
+        for path in set(routes) - set(BASE):
+            fixture = Fixture({p: v for p, v in routes.items() if p != path}, revision=sha)
+            with patch.object(smoke.urllib.request, "build_opener", return_value=fixture), patch.object(smoke.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, path):
+                    smoke.verify(ORIGIN, packs=True, revision=sha)
 
     def test_invalid_origin_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "verified Prisma HTTPS"):

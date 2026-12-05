@@ -39,7 +39,7 @@ test("SKU-01 independent carton price/unit, exact base variant, staging and zero
     await db.product.update({where:{id:vp.productId},data:{active:true}});
     await db.productVariant.update({where:{id:v.id},data:{active:false}});
     await assert.rejects(db.$transaction(tx=>quote(tx,[{productId:vp.productId,variantId:null,quantity:1}])));
-    await assert.rejects(db.$transaction(tx=>assertLegacyProductEdit(tx,base,{groupId:g.id,unit:"Hộp"},0)));
+    await assert.rejects(db.$transaction(tx=>assertLegacyProductEdit(tx,{...base,variants:[]},{groupId:g.id,unit:"Hộp"},0)));
     assert.equal((await db.product.findUniqueOrThrow({where:{id:base.id}})).priceVnd,100n);
   }finally{await db.$disconnect();}
 });

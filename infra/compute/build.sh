@@ -39,9 +39,11 @@ mkdir -p dist/prisma/migrations/20261202030000_customer_contacts
 cp ../../backend/prisma/migrations/20261202030000_customer_contacts/migration.sql dist/prisma/migrations/20261202030000_customer_contacts/
 mkdir -p dist/prisma/migrations/20261202040000_home_content
 cp ../../backend/prisma/migrations/20261202040000_home_content/migration.sql dist/prisma/migrations/20261202040000_home_content/
+mkdir -p dist/prisma/migrations/20261205000000_product_packs
+cp ../../backend/prisma/migrations/20261205000000_product_packs/migration.sql dist/prisma/migrations/20261205000000_product_packs/
 node --input-type=module -e 'import("./dist/scripts/turso-production.mjs").then(m => {
   const p = m.reviewedPlan();
-  if (p.schema.filter(x => x.type === "table").length !== 11 || m.catalogPlan().schema.length !== 7 || m.orderingPlan().schema.length !== 2 || m.intakePlan().schema.length !== 4 || m.contactPlan().schema.length !== 1 || m.directSalesPlan().schema.length !== 5 || m.salesPolishPlan().schema.length !== 1 || m.homePlan().schema.length !== 2)
+  if (p.schema.filter(x => x.type === "table").length !== 11 || m.catalogPlan().schema.length !== 7 || m.orderingPlan().schema.length !== 2 || m.intakePlan().schema.length !== 4 || m.contactPlan().schema.length !== 1 || m.directSalesPlan().schema.length !== 5 || m.salesPolishPlan().schema.length !== 1 || m.homePlan().schema.length !== 2 || m.packPlan().schema.length !== 2)
     throw new Error("Unexpected bundled schema");
 })'
 # The Prisma client has dynamic imports of generated code. Ship it explicitly.
