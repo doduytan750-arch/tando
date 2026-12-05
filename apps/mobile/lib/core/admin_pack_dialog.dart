@@ -36,7 +36,9 @@ class _AdminPackDialogState extends State<AdminPackDialog> {
       for(final p in data){
         itemId({'id':p['productId']});
         if(p['priceVnd'] is! int||p['active'] is! bool||p['unitsPerCarton'] is! int||
-          p['sku'] is! String||p['unit'] is! String)throw const AuthFailure('invalid_response');
+          p['sku'] is! String||p['unit'] is! String){
+          throw const AuthFailure('invalid_response');
+        }
       }
       if(mounted)setState(()=>_packs=data);
     }catch(e){_fail(e);}
@@ -44,10 +46,12 @@ class _AdminPackDialogState extends State<AdminPackDialog> {
   }
   Future<void> _form([Map<String,dynamic>? pack])async{
     if(_busy||_error!=null)return;
-    final changed=await showDialog<bool>(context:context,barrierDismissible:false,
+    await showDialog<bool>(context:context,barrierDismissible:false,
       builder:(_)=>_PackEditor(product:widget.product,pack:pack,call:widget.call,
         sessionError:widget.sessionError,path:_path));
-    if(mounted&&changed==true)await _load();
+    // Even a cancelled editor may have encountered a stale price or a lost
+    // response. Refresh the authoritative values before the next edit.
+    if(mounted)await _load();
   }
   Future<void> _discard(Map<String,dynamic> pack)async{
     if(_busy||_error!=null||pack['active']!=false)return;

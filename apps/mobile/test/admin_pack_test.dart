@@ -37,6 +37,32 @@ void main(){
     expect(find.text('100đ / Chai'),findsOneWidget);
   });
 
+  testWidgets('Closing a stale editor refreshes the current pack price',(tester)async{
+    var price=550;
+    var reads=0;
+    Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})async{
+      if(method=='GET'){
+        reads++;
+        return AuthReply({'packs':[{'productId':'pack','baseProductId':'base','baseVariantId':null,'baseSku':'BASE',
+          'sku':'PACK','unit':'Thùng','baseUnit':'Chai','unitsPerCarton':6,'priceVnd':price,'active':false,'available':false}]});
+      }
+      expect(method,'PUT');
+      expect(body?['expectedPriceVnd'],550);
+      price=600;
+      throw const AuthFailure('pack_changed',409);
+    }
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminPackDialog(
+      product:product,call:call,sessionError:(_)=>fail('unexpected authentication failure')))));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Sửa giá'));
+    await tester.tap(find.text('Sửa giá'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Lưu SKU thùng'));await tester.pumpAndSettle();
+    expect(find.textContaining('Tải lại trước khi lưu'),findsOneWidget);
+    await tester.tap(find.text('Hủy'));await tester.pumpAndSettle();
+    expect(reads,2);
+    expect(find.text('600đ / Thùng'),findsOneWidget);
+  });
+
   testWidgets('Before migration admin pack error does not permit writes',(tester)async{
     Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})async{
       expect(method,'GET');throw const AuthFailure('pack_schema_unavailable',503);

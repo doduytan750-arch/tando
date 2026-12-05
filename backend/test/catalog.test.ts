@@ -202,8 +202,8 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     const createdPack=await call(packsPath,"admin","POST",packInput);
     assert.equal(createdPack.status,201);
     const cartonId=(await createdPack.json()).pack.productId as string;
-    const detail=(await (await call("/admin/catalog/products/"+cartonId,"admin")).json()).product;
-    assert.equal(detail.packBaseProductId,baseId);
+    const cartonDetail=(await (await call("/admin/catalog/products/"+cartonId,"admin")).json()).product;
+    assert.equal(cartonDetail.packBaseProductId,baseId);
     const packPath=packsPath+"/"+cartonId;
     const updatePack={priceVnd:560000,expectedPriceVnd:550000,active:false,expectedActive:false};
     assert.equal((await call(packPath,"customer","PUT",updatePack)).status,403);
