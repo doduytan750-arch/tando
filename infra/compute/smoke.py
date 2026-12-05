@@ -10,7 +10,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
-def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False, sales_polish=False, home=False, search_index=False):
+def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, polish=False, direct_sales=False, sales_polish=False, home=False, search_index=False, packs=False, revision=None):
+    if packs and (not revision or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise RuntimeError("pack smoke requires exact reviewed API revision")
     if not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.prisma\.build", origin):
         raise RuntimeError("missing verified Prisma HTTPS service URL")
     opener = urllib.request.build_opener(NoRedirect)
@@ -76,6 +78,11 @@ def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, po
             ("/api/v1/me/home", 401, {"error": "unauthorized"}),
             ("/api/v1/me/home/popup/dismiss", 401, {"error": "unauthorized"}),
         ])
+    if packs:
+        checks.extend([
+            ("/api/v1/catalog/products/probe/packs", 401, {"error": "unauthorized"}),
+            ("/api/v1/admin/catalog/products/probe/packs", 401, {"error": "unauthorized"}),
+        ])
     for path, status, expected in checks:
         ok = False
         for _ in range(6):
@@ -86,6 +93,8 @@ def verify(origin, *, catalog=False, ordering=False, intake=False, crm=False, po
                     response = e
                 with response:
                     ok = response.code == status and json.loads(response.read(4096)) == expected
+                    if packs and path == "/healthz":
+                        ok = ok and response.headers.get("X-Tando-Revision") == revision
             except (OSError, ValueError):
                 ok = False
             if ok:
@@ -106,5 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--sales-polish", action="store_true")
     parser.add_argument("--home", action="store_true")
     parser.add_argument("--search-index", action="store_true")
+    parser.add_argument("--packs", action="store_true")
+    parser.add_argument("--revision")
     args = parser.parse_args()
-    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales, sales_polish=args.sales_polish, home=args.home, search_index=args.search_index)
+    verify(os.environ.get("TANDO_DEPLOY_URL", "").rstrip("/"), catalog=args.catalog, ordering=args.ordering, intake=args.intake, crm=args.crm, polish=args.polish, direct_sales=args.direct_sales, sales_polish=args.sales_polish, home=args.home, search_index=args.search_index, packs=args.packs, revision=args.revision)

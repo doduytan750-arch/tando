@@ -4,6 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
+import {assertLegacyProductEdit,listPacks,stagePack} from "./product-packs";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
 const idPattern = /^[A-Za-z0-9_-]{1,100}$/;
@@ -130,6 +131,7 @@ async function saveProduct(db:PrismaClient, productId:string|undefined, body:Rec
     const existing=productId?await tx.product.findUnique({where:{id:productId},include:includes}):null;
     if(productId&&!existing) throw new ApiError(404,"not_found");
     if(existing&&existing.sku!==data.product.sku) throw new ApiError(400,"sku_immutable");
+    if(existing)await assertLegacyProductEdit(tx,existing,data.product,data.variants.length);
     const old=existing?.variants??[];
     for(const v of data.variants) {
       if(v.id) {
@@ -220,18 +222,28 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
     const method=req.method??"";
     const groupId=/^groups\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
     const productId=/^products\/([A-Za-z0-9_-]{1,100})$/.exec(path)?.[1];
+    const packBaseId=/^products\/([A-Za-z0-9_-]{1,100})\/packs$/.exec(path)?.[1];
     const priceImport=path==="prices/import";
     const searchIndex=path==="search-index";
-    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!priceImport&&!searchIndex) return false;
+    if(!["groups","products","products/search"].includes(path)&&!groupId&&!productId&&!packBaseId&&!priceImport&&!searchIndex) return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
     await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
-    const allowed=searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
+    const allowed=packBaseId?(admin?["GET","POST"]:["GET"]):searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
     if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
-    if(priceImport) {
+    if(packBaseId) {
+      if(method==="GET")send(res,200,{packs:await db.$transaction(tx=>listPacks(tx,packBaseId,admin))});
+      else{
+        const b=await json(req);keys(b,["sku","baseVariantId","unitsPerCarton","priceVnd"]);
+        const input={sku:sku(b),baseVariantId:b.baseVariantId===null?null:id(b,"baseVariantId"),
+          unitsPerCarton:integer(b.unitsPerCarton,1,1_000_000),priceVnd:integer(b.priceVnd,0,1_000_000_000_000)};
+        try{send(res,201,{pack:await db.$transaction(tx=>stagePack(tx,packBaseId,input))});}
+        catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")throw new ApiError(400,"duplicate_sku");throw e;}
+      }
+    } else if(priceImport) {
       send(res,200,await importPrices(db,await json(req,65536)));
     } else if(path==="groups" && method==="GET") {
       const groups=await db.productGroup.findMany({where:admin?{}:{active:true},select:groupSelect,
