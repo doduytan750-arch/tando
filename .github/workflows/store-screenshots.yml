@@ -1,0 +1,46 @@
+name: Tân Đô — five customer screenshots
+on:
+  push:
+    branches: [qa/play-store-screenshots]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+      - name: Render the real Flutter customer UI using isolated demo data
+        working-directory: apps/mobile
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-roboto fonts-noto-core
+          mkdir -p build/store-screenshots
+          export SCREENSHOT_FONT="$(fc-match -f '%{file}' 'Roboto:style=Regular')"
+          test -s "$SCREENSHOT_FONT"
+          flutter pub get --enforce-lockfile
+          flutter test qa/store_screenshots_test.dart
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          images = sorted(Path("build/store-screenshots").glob("*.png"))
+          assert len(images) == 5, images
+          for image in images:
+              data = image.read_bytes()
+              assert data.startswith(b"\x89PNG\r\n\x1a\n")
+              assert struct.unpack(">II", data[16:24]) == (1080,2160), image
+              print(image.name)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tando-five-customer-screenshots
+          path: apps/mobile/build/store-screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
