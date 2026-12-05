@@ -369,7 +369,7 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
                 # GitHub may anchor its inline reply to the earlier thread's
                 # commit instead (observed PR #87). Accept only that exact
                 # verified parent anchor or the current approved head.
-                parent_commit = original.get("commit_id")
+                parent_commit = original.get("original_commit_id")
                 require((reply.get("commit_id") == head or (
                             isinstance(parent_commit, str)
                             and re.fullmatch(r"[0-9a-f]{40}", parent_commit) is not None

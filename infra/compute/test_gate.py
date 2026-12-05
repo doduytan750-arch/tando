@@ -306,15 +306,21 @@ class CodeRabbitGateTests(unittest.TestCase):
                 return [] if failure == "missing-approval" else [v]
             if "/comments?" in path and "/pulls/" in path:
                 original = {"id": 101, "pull_request_review_id": 1, "commit_id": SHA,
+                            "original_commit_id": SHA,
                             "path": "infra/customer-web/proxy.test.mjs",
                             "user": copy.deepcopy(review["user"])}
                 reply = {"id": 102, "pull_request_review_id": 3, "in_reply_to_id": 101,
                          "commit_id": HEAD, "path": original["path"],
                          "user": copy.deepcopy(review["user"])}
-                if failure in ("followup-anchored-reply", "followup-bad-anchor"):
+                if failure in ("followup-anchored-reply", "followup-reanchored-parent",
+                               "followup-bad-anchor", "followup-missing-anchor"):
                     reply["commit_id"] = SHA
+                if failure == "followup-reanchored-parent":
+                    original["commit_id"] = HEAD
                 if failure == "followup-bad-anchor":
-                    original["commit_id"] = "c" * 40
+                    original["original_commit_id"] = "c" * 40
+                if failure == "followup-missing-anchor":
+                    del original["original_commit_id"]
                 if failure == "followup-wrong-parent-author":
                     original["user"]["id"] = 123
                 if failure == "followup-wrong-path":
@@ -341,7 +347,11 @@ class CodeRabbitGateTests(unittest.TestCase):
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
                                                 lambda path: get(path, "followup-anchored-reply"),
                                                 actor_id=gate.OWNER_ID), "CodeRabbit")
-        for failure in ("followup-bad-anchor", "followup-wrong-parent-author", "followup-wrong-path",
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
+                                                lambda path: get(path, "followup-reanchored-parent"),
+                                                actor_id=gate.OWNER_ID), "CodeRabbit")
+        for failure in ("followup-bad-anchor", "followup-missing-anchor",
+                        "followup-wrong-parent-author", "followup-wrong-path",
                         "followup-substantive", "followup-stale", "followup-dismissed",
                         "followup-changes-requested", "followup-new-thread",
                         "followup-missing-parent", "followup-wrong-author",
