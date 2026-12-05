@@ -12,6 +12,11 @@ on:
         type: choice
         options: [admin, customer]
         required: true
+      distribution:
+        description: "R2 APK for existing customers; Play AAB for testing only"
+        type: choice
+        options: [r2, play]
+        default: r2
       confirm:
         description: "Type VERIFY-admin/customer, BOOTSTRAP-admin/customer or PUBLISH-admin/customer exactly"
         type: string
@@ -50,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ github.event_name == 'issue_comment' && 'publish' || inputs.operation }}
           CHANNEL: ${{ inputs.channel }}
+          DISTRIBUTION: ${{ inputs.distribution }}
           CONFIRM: ${{ inputs.confirm }}
           MIN_SUPPORTED_VERSION_CODE: ${{ inputs.min_supported_version_code }}
           RELEASE_NOTES: ${{ inputs.notes }}
@@ -118,7 +124,7 @@ jobs:
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
         run: bash apps/mobile/scripts/ensure_release_sdk.sh
       - name: Install pinned Play bundle verifier
-        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish customer ')) || (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer')
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer' && inputs.distribution == 'play'
         run: bash apps/mobile/scripts/ensure_bundletool.sh
       - name: Prepare Android scaffold
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
@@ -127,7 +133,7 @@ jobs:
           bash scripts/bootstrap_android.sh
           flutter pub get --enforce-lockfile
       - name: Prepare verified signed customer Play bundle
-        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish customer ')) || (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer')
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer' && inputs.distribution == 'play'
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ github.event_name == 'issue_comment' && 'publish' || inputs.operation }}
@@ -143,7 +149,7 @@ jobs:
           RELEASE_PHASE: play
         run: python3 apps/mobile/scripts/apk_release.py
       - name: Save signed customer Play bundle (no signing key)
-        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish customer ')) || (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer')
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer' && inputs.distribution == 'play'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tando-order-play-aab
@@ -154,7 +160,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       - name: Verify OIDC/readiness or perform authorized release
-        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish admin ')) || (github.event_name == 'workflow_dispatch' && (inputs.operation != 'publish' || inputs.channel == 'admin'))
+        if: github.event_name == 'issue_comment' || (github.event_name == 'workflow_dispatch' && inputs.distribution == 'r2')
         env:
           RELEASE_PHASE: apk
           GH_TOKEN: ${{ github.token }}

@@ -12,7 +12,7 @@ ENVIRONMENT = "apk-production"
 OWNER_ID = "362975011"
 ISSUE_COMMAND = "/apk publish customer"
 ADMIN_ISSUE_COMMAND = "/apk publish admin"
-# Reuse the existing production command authorization, exact CI and Codex checks.
+# Reuse the existing production command authorization and exact main CI checks.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "infra" / "compute"))
 from gate import event_authorization, verify_release
 
@@ -109,7 +109,10 @@ def verify_dispatch_inputs(env):
             and channel in ("admin", "customer"), "invalid operation or channel")
     require(env.get("CONFIRM") == operation.upper() + "-" + channel,
             "explicit confirmation required")
-    if operation == "publish" and channel == "admin":
+    distribution = env.get("DISTRIBUTION", "r2")
+    require(distribution == "r2" or (distribution == "play" and channel == "customer" and operation == "publish"),
+            "invalid distribution for channel or operation")
+    if operation == "publish" and distribution == "r2":
         # Use the same source-version parser and constraints as the APK
         # publisher. This imports only local Python; no OIDC or network.
         from apk_release import version
