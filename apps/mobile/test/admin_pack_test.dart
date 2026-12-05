@@ -70,8 +70,10 @@ void main(){
     var active=false;
     final writes=<Map<String,Object?>>[];
     Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body})async{
-      if(method=='GET')return AuthReply({'packs':[{'productId':'pack','baseProductId':'base','baseVariantId':null,'baseSku':'BASE',
-        'sku':'PACK','unit':'Thùng','baseUnit':'Chai','unitsPerCarton':6,'priceVnd':price,'active':active,'available':active}]});
+      if(method=='GET'){
+        return AuthReply({'packs':[{'productId':'pack','baseProductId':'base','baseVariantId':null,'baseSku':'BASE',
+          'sku':'PACK','unit':'Thùng','baseUnit':'Chai','unitsPerCarton':6,'priceVnd':price,'active':active,'available':active}]});
+      }
       expect(path,'products/base/packs/pack');expect(method,'PUT');
       writes.add(Map<String,Object?>.of(body!));
       price=body['priceVnd'] as int;active=body['active'] as bool;
