@@ -110,6 +110,9 @@ jobs:
       - name: Install exact APK verification SDK
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
         run: bash apps/mobile/scripts/ensure_release_sdk.sh
+      - name: Install pinned Play bundle verifier
+        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish customer ')) || (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer')
+        run: bash apps/mobile/scripts/ensure_bundletool.sh
       - name: Prepare Android scaffold
         if: github.event_name == 'issue_comment' || inputs.operation == 'publish'
         working-directory: apps/mobile
@@ -130,6 +133,17 @@ jobs:
           BOOTSTRAP_ENABLED: ${{ vars.TANDO_APK_BOOTSTRAP_ENABLED }}
           PUBLISH_ENABLED: ${{ vars.TANDO_APK_PUBLISH_ENABLED }}
         run: python3 apps/mobile/scripts/apk_release.py
+      - name: Save signed customer Play bundle (no signing key)
+        if: (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/apk publish customer ')) || (github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && inputs.channel == 'customer')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tando-order-play-aab
+          path: |
+            apps/mobile/build/play-release/tando-order-play.aab
+            apps/mobile/build/play-release/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Stop signing daemon
         if: always() && (github.event_name == 'issue_comment' || inputs.operation == 'publish')
         working-directory: apps/mobile

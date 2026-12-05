@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "vn.tando.tando"
-    compileSdk = flutter.compileSdkVersion
+    val playBuild = file("tando-play-build").isFile
+    compileSdk = if (playBuild) maxOf(36, flutter.compileSdkVersion) else flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -21,7 +22,7 @@ android {
         applicationId = "vn.tando.tando"
         // Android Keystore AES-GCM session storage requires API 23.
         minSdk = maxOf(flutter.minSdkVersion, 23)
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = if (playBuild) maxOf(36, flutter.targetSdkVersion) else flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

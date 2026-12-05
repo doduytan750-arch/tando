@@ -142,6 +142,8 @@ class UpdateGate extends StatefulWidget {
 }
 
 class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
+  static const _playBuild = bool.fromEnvironment('TANDO_PLAY_BUILD');
+  bool get _play => _playBuild && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   late final bool _enabled;
   late final UpdateClient _client;
   UpdateOffer? _offer;
@@ -160,7 +162,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    _enabled = !kIsWeb && (widget.enabled ?? defaultTargetPlatform == TargetPlatform.android);
+    _enabled = !_play && !kIsWeb && (widget.enabled ?? defaultTargetPlatform == TargetPlatform.android);
     _client = widget.client ?? AndroidUpdateClient();
     if (_enabled) {
       WidgetsBinding.instance.addObserver(this);
@@ -378,8 +380,20 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     )),
   );
 
+  Future<void> _openPlay() async {
+    try {
+      await const NativeChannel('vn.tando/app_update').invokeMapMethod<Object?, Object?>('openStore');
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('Không mở được CH Play. Hãy mở cửa hàng để cập nhật.')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_play) return widget.builder(context, _openPlay);
     if (!_enabled) return widget.builder(context, null);
     final offer = _offer;
     final required = _required && offer != null;

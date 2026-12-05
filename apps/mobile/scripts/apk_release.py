@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import tempfile
 import sys
+import shutil
 import urllib.parse
 import urllib.request
 
@@ -240,6 +241,26 @@ def api_origin():
             "TANDO_API_ORIGIN must be a valid DNS host, not an IP literal")
     return "https://"+host
 
+def play_bundle(directory, env, api, name, code, signer):
+    # Direct APK codes are even; reserve the next odd code for Play so direct
+    # customers can move to Play without downgrading or uninstalling.
+    require(code % 2 == 0 and code < 2100000000, "reserve adjacent Play version code")
+    subprocess.run(["bash","scripts/bootstrap_android.sh","--play"],cwd=ROOT,env=env,check=True)
+    bundle=ROOT/"build/app/outputs/bundle/customerRelease/app-customer-release.aab"
+    bundle.unlink(missing_ok=True)
+    subprocess.run(["flutter","build","appbundle","--release","--flavor","customer",
+                    "-t","lib/main_customer.dart","--build-number",str(code+1),
+                    "--dart-define=TANDO_PLAY_BUILD=true","--dart-define=TANDO_API_ORIGIN="+api],
+                   cwd=ROOT,env=env,check=True)
+    # Check the release bundle itself; never export signing material.
+    safe_env={k:v for k,v in env.items() if k not in ("TANDO_SIGNING_STORE","TANDO_SIGNING_PASSWORD")}
+    subprocess.run([sys.executable,str(ROOT/"scripts/verify_play_bundle.py"),str(bundle)],cwd=ROOT,env=safe_env,check=True)
+    subprocess.run(["java",str(ROOT/"scripts/VerifyBundleSigner.java"),str(bundle),signer],
+                   cwd=ROOT,env=safe_env,check=True)
+    target=directory/"tando-order-play.aab"
+    shutil.copyfile(bundle,target)
+    return target
+
 def publish(ch,directory):
     api=api_origin()
     name,code=version()
@@ -269,6 +290,14 @@ def publish(ch,directory):
         apk = sign_with_durable_key(apk,key,password,directory)
         # Mandatory independent verification: never upload an unapproved signer.
         verify_apk(apk,ch,name,code,signer)
+    play=None
+    if ch=="customer":
+        # Keep the independently verified APK outside generated build output.
+        direct=directory/"verified-direct.apk"
+        shutil.copyfile(apk,direct)
+        apk=direct
+        play=play_bundle(directory,env,api,name,code,signer)
+        verify_apk(apk,ch,name,code,signer)
     size=apk.stat().st_size
     sha=digest(apk)
     prefix=f"/internal/v1/{ch}/releases/{code}"
@@ -288,6 +317,15 @@ def publish(ch,directory):
     public_apk=directory/"public.apk"
     require(request("GET",f"/v1/apps/{ch}/install.apk",download=public_apk,public=True)==size
             and digest(public_apk)==sha,"public install smoke failed")
+    if play is not None:
+        # Only the verified signed bundle and public certificate digest may
+        # leave the ephemeral signing directory.
+        output=ROOT/"build"/"play-release"
+        output.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(play,output/"tando-order-play.aab")
+        (output/"receipt.json").write_text(json.dumps({
+            "packageName":PACKAGES[ch],"versionName":name,"versionCode":code+1,
+            "signerSha256":signer,"sha256":digest(play),"sourceSha":os.environ["GITHUB_SHA"]}))
     print(json.dumps(manifest,ensure_ascii=False))
 
 def verify_production():
