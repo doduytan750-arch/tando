@@ -268,6 +268,9 @@ class CodeRabbitGateTests(unittest.TestCase):
                 return {"check_runs": [] if failure == "missing-check" else
                         [c, copy.deepcopy(c)] if failure == "ambiguous-check" else [c]}
             if path == prefix + "/pulls/11":
+                if failure == "followup-substantive":
+                    # A new substantive review without a subsequent owner merge is blocked.
+                    return {"number": 11, "merged": False}
                 if failure and failure.startswith("owner-commented"):
                     return {
                         "number": 11, "merged": failure != "owner-commented-unmerged",
