@@ -1,7 +1,11 @@
 import json
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
-from production_check import verify_live_api, verify_edge_proof, verify_automatic_push_preflight, request as http_request, ORIGIN, PAGE_USER_AGENT
+from production_check import verify_public_pages, verify_live_public_pages, verify_live_api, verify_edge_proof, verify_automatic_push_preflight, request as http_request, ORIGIN, PAGE_USER_AGENT
+
+from package_pwa import PUBLIC_FILES
 
 SHA = "a" * 40
 
@@ -68,6 +72,42 @@ class ReleaseProofTests(unittest.TestCase):
         # Explicit owner-authorized recovery can repair the old edge.
         verify_automatic_push_preflight({"GITHUB_EVENT_NAME": "issue_comment"}, SHA)
         proof.assert_not_called()
+
+class PublicLegalPageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        for name, _ in PUBLIC_FILES.values():
+            source = Path(__file__).resolve().parent / "public" / name
+            (self.directory / name).write_bytes(source.read_bytes())
+
+    def test_exact_reviewed_static_pages(self):
+        verify_public_pages(self.directory)
+        for name, _ in PUBLIC_FILES.values():
+            target = self.directory / name
+            original = target.read_bytes()
+            target.write_bytes(b"wrong content")
+            with self.assertRaisesRegex(RuntimeError, "legal resource"):
+                verify_public_pages(self.directory)
+            target.write_bytes(original)
+
+    @patch("production_check.request")
+    def test_canonical_public_urls_no_login_or_stale_shell(self, request):
+        def reply(url, **kwargs):
+            name, mime = PUBLIC_FILES[url.removeprefix(ORIGIN)]
+            return 200, {"Content-Type": mime, "Cache-Control": "no-store"}, (self.directory / name).read_bytes()
+        request.side_effect = reply
+        verify_live_public_pages(self.directory)
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         [ORIGIN + path for path in PUBLIC_FILES])
+        request.side_effect = None
+        request.return_value = (200, {"Content-Type": "text/html", "Cache-Control": "no-store"}, b"login shell")
+        with self.assertRaisesRegex(RuntimeError, "public legal resource differs"):
+            verify_live_public_pages(self.directory)
+        request.return_value = (302, {"Location": "/login"}, b"")
+        with self.assertRaisesRegex(RuntimeError, "public legal resource differs"):
+            verify_live_public_pages(self.directory)
 
 if __name__ == "__main__":
     unittest.main()

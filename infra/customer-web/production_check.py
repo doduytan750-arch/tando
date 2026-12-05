@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES
+from package_pwa import REQUIRED, MAX_FILE, MAX_TOTAL, MAX_FILES, PUBLIC_FILES
 from production_gate import expected_push_state
 
 ORIGIN = "https://tando-web-4kk.pages.dev"
@@ -46,6 +46,25 @@ def request(url, headers=None, data=None, limit=MAX_FILE):
         require(len(body) <= limit, "response exceeds limit")
         return response.status, response.headers, body
 
+def verify_public_pages(directory):
+    directory = Path(directory)
+    for name, _ in PUBLIC_FILES.values():
+        local = directory / name
+        source = ROOT / "infra/customer-web/public" / name
+        require(local.is_file() and not local.is_symlink()
+                and 0 < local.stat().st_size <= 64 * 1024
+                and local.read_bytes() == source.read_bytes(),
+                "missing or modified public legal resource: " + name)
+
+def verify_live_public_pages(directory):
+    for path, (name, mime) in PUBLIC_FILES.items():
+        status, headers, body = request(ORIGIN + path, limit=64 * 1024)
+        require(status == 200 and body == (Path(directory) / name).read_bytes(),
+                "production public legal resource differs: " + path)
+        require(mime in headers.get("Content-Type", "").lower()
+                and "no-store" in headers.get("Cache-Control", "").lower(),
+                "incorrect public legal resource headers: " + path)
+
 def verify_package(directory):
     directory = Path(directory).resolve()
     worker = (directory / "tando-sw.js").read_text(encoding="utf-8")
@@ -75,7 +94,9 @@ def verify_package(directory):
     require(expected <= paths, "required offline/auth/PWA assets missing")
     actual = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()}
     require(actual == {("index.html" if p == "/" else p[1:]) for p in paths}
-            | {"tando-sw.js", "_routes.json", "_headers"}, "unexpected packaged files")
+            | {"tando-sw.js", "_routes.json", "_headers"}
+            | {name for name, _ in PUBLIC_FILES.values()}, "unexpected packaged files")
+    verify_public_pages(directory)
     html = (directory / "index.html").read_text(encoding="utf-8")
     require('<meta name="tando-asset-base" content="' + prefix + '">' in html
             and all('src="' + prefix + name + '"' in html for name in (
@@ -171,6 +192,7 @@ def smoke(directory, expected_state="ready"):
         require(body == local.read_bytes(), "production bytes differ: " + path)
         require(mime in headers.get("Content-Type", "").lower(), "wrong production MIME: " + path)
         require(cache in headers.get("Cache-Control", "").lower(), "wrong cache policy: " + path)
+    verify_live_public_pages(directory)
     marker = {"X-Tando-Client": "web"}
     status, headers, body = request(ORIGIN + "/api/v1/auth/session", marker, limit=65536)
     require(status == 200 and json.loads(body) == {"session": None}, "Pages session proxy missing")
