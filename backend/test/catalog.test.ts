@@ -6,6 +6,7 @@ import {readConfig} from "../src/config";
 import {createApi} from "../src/server";
 import {createAuthRoutes} from "../src/auth-routes";
 import {NeonAuth} from "../src/neon-auth";
+import {stagePack} from "../src/product-packs";
 
 test("catalog enforces roles, independent variant pricing, stable SKUs and customer visibility",async()=>{
   const runtime=readConfig(process.env); assert.ok(runtime.url.startsWith("file:"));
@@ -76,6 +77,29 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal(adminProduct.sellableMaxPriceVnd,110000);
     const fallback=await call("/admin/catalog/products/search","admin","POST",{query:prefix,groupId:gid,offset:0,sellableOnly:true});
     assert.equal(fallback.status,200);
+    const pack=await db.$transaction(tx=>stagePack(tx,saved.id,{sku:prefix+"-CARTON",baseVariantId:saved.variants[0].id,
+      priceVnd:420000,unitsPerCarton:6,unit:"Thùng"}));
+    await db.product.update({where:{id:pack.productId},data:{active:true}});
+    const query=async(key:string,sellableOnly?:boolean)=>(await (await call(
+      key==="customer"?"/catalog/products/search":"/admin/catalog/products/search",key,"POST",
+      {query:pack.sku,groupId:gid,offset:0,...(sellableOnly?{sellableOnly}:{} )})).json()).products;
+    for(const products of [await query("customer"),await query("admin",true)]){
+      assert.deepEqual(products.map((x:{id:string})=>x.id),[saved.id]);
+      assert.equal(products[0].packs[0].productId,pack.productId);
+      assert.equal(products[0].packs[0].baseVariantId,saved.variants[0].id);
+    }
+    assert.equal((await call("/catalog/products/"+pack.productId,"customer")).status,404);
+    const packedDetail=(await (await call("/catalog/products/"+saved.id,"customer")).json()).product;
+    assert.equal(packedDetail.packs[0].priceVnd,420000);
+    const packedIndex=(await (await call("/catalog/search-index","customer","POST",{cursor:null})).json()).products;
+    assert.equal(packedIndex.find((x:{id:string})=>x.id===pack.productId),undefined);
+    assert.equal(packedIndex.find((x:{id:string})=>x.id===saved.id)?.packs[0].sku,pack.sku);
+    await db.product.update({where:{id:pack.productId},data:{priceVnd:0n}});
+    assert.deepEqual(await query("customer"),[]);
+    // Remove the synthetic link so the original legacy editor assertions below
+    // still exercise products without packs.
+    await db.productPack.delete({where:{cartonProductId:pack.productId}});
+    await db.product.delete({where:{id:pack.productId}});
     const fallbackProduct=(await fallback.json()).products.find((v:{id:string})=>v.id===saved.id);
     assert.ok(fallbackProduct);
     assert.equal(fallbackProduct.maxPriceVnd,110000);

@@ -40,6 +40,33 @@ export async function loadPackLinks(tx:Tx,productIds:string[]):Promise<Map<strin
   return new Map(packs.map(p=>[p.cartonProductId,p]));
 }
 
+// Grouped sale catalog projection. Keep the original order identity, not a
+// synthetic family/variant ID. Image rendering inherits the live base variant.
+export function catalogPack(pack:Pack){
+  const c=pack.cartonProduct;
+  return {productId:c.id,baseVariantId:pack.baseVariantId,sku:c.sku,unit:c.unit,
+    unitsPerCarton:pack.unitsPerCarton,priceVnd:Number(c.priceVnd)};
+}
+export async function catalogPacks(tx:Tx,baseIds:string[],schema:boolean){
+  const result=new Map<string,ReturnType<typeof catalogPack>[]>();
+  if(!schema||!baseIds.length)return result;
+  const links=await tx.productPack.findMany({where:{baseProductId:{in:baseIds}},
+    include:packInclude,orderBy:{cartonProductId:"asc"}});
+  for(const link of links){
+    if(!packAvailable(link))continue;
+    const list=result.get(link.baseProductId)??[];
+    if(list.length>=200)throw new ApiError(503,"catalog_pack_limit");
+    list.push(catalogPack(link));result.set(link.baseProductId,list);
+  }
+  return result;
+}
+export async function matchingPackBases(tx:Tx,query:string,groupId?:string){
+  const links=await tx.productPack.findMany({where:{
+    cartonProduct:{active:true,sku:{contains:query.toUpperCase()},priceVnd:{gt:0n}},
+    ...(groupId?{baseProduct:{groupId}}:{})},include:packInclude});
+  return [...new Set(links.filter(packAvailable).map(p=>p.baseProductId))];
+}
+
 export async function assertLegacyProductEdit(tx:Tx,existing:{id:string;groupId:string;unit:string;variants:unknown[]},
   next:{groupId:string;unit:string},variantCount:number){
   if(!await hasPackSchema(tx))return;
@@ -64,7 +91,7 @@ export async function listPacks(tx:Tx,baseProductId:string,admin:boolean){
     return {productId:c.id,variantId:null,baseProductId:p.baseProductId,baseVariantId:p.baseVariantId,
       baseSku:b?.sku??p.baseProduct.sku,sku:c.sku,name:c.name,unit:c.unit,baseUnit:p.baseProduct.unit,
       unitsPerCarton:p.unitsPerCarton,priceVnd:Number(c.priceVnd),active:c.active,available:packAvailable(p),
-      ...(admin?{imageKey:b?.imageKey??p.baseProduct.imageKey}: {})};
+      imageKey:b?.imageKey??p.baseProduct.imageKey};
   });
 }
 
