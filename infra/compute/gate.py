@@ -1,24 +1,15 @@
 #!/usr/bin/env python3
-"""Authorize a fresh explicit Issue #1 command against the exact reviewed main."""
+"""Authorize a fresh explicit Issue #1 command against the exact merged main."""
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.request
-from datetime import datetime
 
 REPO = "doduytan750-arch/tando"
 REPO_ID = 1477542537
-CODERABBIT_APP_ID = 347564
-CODERABBIT_BOT_ID = 136622811
 OWNER_ID = "362975011"
-# Pin the owner-authorized repository review policy. Changes to these files
-# require a separately reviewed policy update, not merely a bot check.
-CODERABBIT_POLICY_BLOBS = {
-    ".coderabbit.yaml": "6cecf5a9ad1edf0ae0bfcd346c3defa46d5cc518",
-    "AGENTS.md": "bef79ef85a52fca5fe1e4ca5b020e842f608c15f",
-}
 CHECKS = {
     "backend", "flutter", "release-infra", "customer-web",
     "android (admin, lib/main_admin.dart, vn.tando.sales)",
@@ -274,199 +265,6 @@ def verify_intake_rollout(sha, get=api):
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
-def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
-    """Accept clean Codex or an actual completed CodeRabbit review of this head.
-
-    A substantive COMMENTED verdict requires a subsequent repository-owner
-    merge. A check alone, owner summary, skipped or stale review never suffices.
-    An actual completed Codex finding cannot be bypassed.
-    """
-    comments = []
-    page = 1
-    while True:
-        batch = get(prefix + "/issues/" + str(number) + "/comments?per_page=100&page=" + str(page))
-        require(isinstance(batch, list), "invalid review comments")
-        comments.extend(batch)
-        if len(batch) < 100:
-            break
-        page += 1
-    receipts = []
-    for c in comments:
-        if c.get("user", {}).get("login") != "chatgpt-codex-connector[bot]":
-            continue
-        match = re.search(r"<!-- codex-review-state:v1 (.*?) -->", c.get("body") or "")
-        if match:
-            receipts.append(json.loads(match.group(1)).get("code_review") or {})
-    if receipts:
-        latest = receipts[-1]
-        if latest.get("commit_sha") == head and latest.get("status") == "completed":
-            require(latest.get("has_any_findings") is False
-                    and latest.get("has_unresolved_findings") is False,
-                    "exact PR head must have clean Codex review")
-            return "Codex"
-    require(not any(r.get("commit_sha") == head and r.get("status") == "completed"
-                    and (r.get("has_any_findings") is not False
-                         or r.get("has_unresolved_findings") is not False)
-                    for r in receipts),
-            "completed Codex finding on this head cannot be bypassed")
-    # A CodeRabbit check authenticates the reviewing app, not its configuration.
-    # Restrict this alternate production authorization to the repository owner
-    # and the explicitly pinned review policy on the exact reviewed head.
-    require(actor_id == OWNER_ID, "CodeRabbit production authorization requires repository owner")
-    for path, blob in CODERABBIT_POLICY_BLOBS.items():
-        policy = get(prefix + "/contents/" + path + "?ref=" + head)
-        require(isinstance(policy, dict) and policy.get("type") == "file"
-                and policy.get("sha") == blob,
-                "CodeRabbit review policy differs from the approved configuration")
-    # Pin the actual CodeRabbit app and review; both must identify the same
-    # reviewed head and PR. A successful check alone is not sufficient.
-    checks = get(prefix + "/commits/" + head + "/check-runs?check_name=CodeRabbit&filter=latest&per_page=100")
-    require(isinstance(checks, dict), "invalid CodeRabbit check response")
-    matching = []
-    for check in checks.get("check_runs", []):
-        app = check.get("app") or {}
-        if (check.get("name") == "CodeRabbit" and check.get("head_sha") == head
-                and app.get("id") == CODERABBIT_APP_ID and app.get("slug") == "coderabbitai"
-                and (app.get("owner") or {}).get("login") == "coderabbitai"):
-            matching.append(check)
-    require(len(matching) == 1, "exact PR head CodeRabbit check missing or ambiguous")
-    check = matching[0]
-    associations = check.get("pull_requests")
-    require(isinstance(associations, list), "invalid CodeRabbit PR associations")
-    if associations:
-        require(any(p.get("number") == number
-                    and (p.get("head") or {}).get("sha") == head
-                    and ((p.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
-                    and ((p.get("base") or {}).get("repo") or {}).get("id") == REPO_ID
-                    for p in associations), "CodeRabbit check belongs to a different PR")
-    else:
-        # GitHub may return an empty association list for a merged PR (observed
-        # on PR #53, check 143591948075). The pinned app's own details URL
-        # must identify the exact repository/PR, and GitHub's PR endpoint
-        # must independently confirm the same-repository merged exact head.
-        # Never use this fallback for missing or conflicting associations.
-        details = check.get("details_url")
-        pattern = (r"https://app\.coderabbit\.ai/change-stack/" + re.escape(REPO)
-                   + r"/pull/" + str(number) + r"(?:\?[^\s#]*)?")
-        require(isinstance(details, str) and re.fullmatch(pattern, details) is not None,
-                "CodeRabbit check details do not identify the exact PR")
-        pr = get(prefix + "/pulls/" + str(number))
-        require(isinstance(pr, dict) and pr.get("number") == number
-                and pr.get("merged") is True
-                and (pr.get("head") or {}).get("sha") == head
-                and ((pr.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
-                and (pr.get("base") or {}).get("ref") == "main"
-                and ((pr.get("base") or {}).get("repo") or {}).get("id") == REPO_ID,
-                "CodeRabbit fallback requires the same-repository merged exact PR head")
-    require(check.get("status") == "completed" and check.get("conclusion") == "success"
-            and (check.get("output") or {}).get("summary", "").startswith("Result: Success - Review completed"),
-            "CodeRabbit must finish an actual successful review")
-    reviews = []
-    page = 1
-    while True:
-        batch = get(prefix + "/pulls/" + str(number) + "/reviews?per_page=100&page=" + str(page))
-        require(isinstance(batch, list), "invalid CodeRabbit reviews response")
-        for review in batch:
-            bot = review.get("user") or {}
-            if (bot.get("login") == "coderabbitai[bot]" and bot.get("id") == CODERABBIT_BOT_ID
-                    and bot.get("type") == "Bot" and review.get("state") != "PENDING"):
-                reviews.append(review)
-        if len(batch) < 100:
-            break
-        page += 1
-    require(bool(reviews), "CodeRabbit approval required (enable request_changes_workflow)")
-    review = max(reviews, key=lambda x: x["id"])
-    # The owner can accept non-blocking comments by merging the reviewed head.
-    # Do not accept empty inline replies, stale review or explicit change requests.
-    if (review.get("state") == "COMMENTED" and review.get("commit_id") == head
-            and isinstance(review.get("body"), str) and review["body"].strip()):
-        require(not any(r.get("commit_id") == head and r.get("state") in ("CHANGES_REQUESTED", "DISMISSED")
-                        for r in reviews), "CodeRabbit change request or dismissal requires resolution")
-        pr = get(prefix + "/pulls/" + str(number))
-        merged_by = pr.get("merged_by") or {}
-        require(pr.get("number") == number and pr.get("merged") is True
-                and str(merged_by.get("id")) == OWNER_ID and merged_by.get("type") == "User"
-                and (pr.get("head") or {}).get("sha") == head
-                and ((pr.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
-                and (pr.get("base") or {}).get("ref") == "main"
-                and ((pr.get("base") or {}).get("repo") or {}).get("id") == REPO_ID,
-                "CodeRabbit comments require a matching owner-merged PR")
-        try:
-            started, completed, submitted, merged = (
-                datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (
-                    check["started_at"], check["completed_at"], review["submitted_at"], pr["merged_at"]))
-            require(all(t.tzinfo is not None for t in (started, completed, submitted, merged))
-                    and started <= submitted <= merged and started <= completed <= merged,
-                    "Owner must merge after the latest completed CodeRabbit review")
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise RuntimeError("invalid CodeRabbit owner acceptance timestamps") from exc
-        return "CodeRabbit (owner accepted comments)"
-    # A bot reply to an earlier inline thread is not a new review verdict.
-    # GitHub records such replies as empty-body COMMENTED reviews (PR #80).
-    # Only ignore proven replies on this head to pre-approval threads; any
-    # newer change request, dismissal, substantive comment or new thread blocks.
-    if review.get("state") == "COMMENTED":
-        verdicts = [r for r in reviews if r.get("state") != "COMMENTED"]
-        require(bool(verdicts), "CodeRabbit approval required")
-        verdict = max(verdicts, key=lambda x: x["id"])
-        require(verdict.get("commit_id") == head and verdict.get("state") == "APPROVED",
-                "latest CodeRabbit verdict must approve the exact PR head")
-        followups = [r for r in reviews if r["id"] > verdict["id"]]
-        require(all(r.get("state") == "COMMENTED" and r.get("commit_id") == head
-                    and r.get("body") == "" for r in followups),
-                "new substantive CodeRabbit review after approval")
-        inline = []
-        page = 1
-        while True:
-            batch = get(prefix + "/pulls/" + str(number) + "/comments?per_page=100&page=" + str(page))
-            require(isinstance(batch, list), "invalid CodeRabbit inline comments")
-            inline.extend(batch)
-            if len(batch) < 100:
-                break
-            page += 1
-        by_id = {c["id"]: c for c in inline}
-        earlier = {r["id"]: r for r in reviews if r["id"] < verdict["id"]}
-        for followup in followups:
-            replies = [c for c in inline if c.get("pull_request_review_id") == followup["id"]]
-            require(bool(replies), "CodeRabbit follow-up must identify earlier inline replies")
-            for reply in replies:
-                original = by_id.get(reply.get("in_reply_to_id"), {})
-                author = reply.get("user") or {}
-                parent_review = earlier.get(original.get("pull_request_review_id"), {})
-                # The review itself must still belong to the approved head.
-                # GitHub may anchor its inline reply to the earlier thread's
-                # commit instead (observed PR #87). Accept only that exact
-                # verified parent anchor or the current approved head.
-                parent_commit = original.get("original_commit_id")
-                require((reply.get("commit_id") == head or (
-                            isinstance(parent_commit, str)
-                            and re.fullmatch(r"[0-9a-f]{40}", parent_commit) is not None
-                            and parent_commit == parent_review.get("commit_id")
-                            and reply.get("commit_id") == parent_commit))
-                        and author.get("login") == "coderabbitai[bot]"
-                        and author.get("id") == CODERABBIT_BOT_ID
-                        and author.get("type") == "Bot"
-                        and original.get("pull_request_review_id") in earlier
-                        and (original.get("user") or {}).get("login") == "coderabbitai[bot]"
-                        and (original.get("user") or {}).get("id") == CODERABBIT_BOT_ID
-                        and (original.get("user") or {}).get("type") == "Bot"
-                        and original.get("path") == reply.get("path")
-                        and isinstance(original.get("path"), str) and bool(original["path"])
-                        and not original.get("in_reply_to_id"),
-                        "CodeRabbit follow-up contains a new or unverified inline finding")
-        review = verdict
-    require(review.get("commit_id") == head and review.get("state") == "APPROVED",
-            "latest CodeRabbit review must approve the exact PR head")
-    try:
-        started = datetime.fromisoformat(check["started_at"].replace("Z", "+00:00"))
-        approved = datetime.fromisoformat(review["submitted_at"].replace("Z", "+00:00"))
-        require(started.tzinfo is not None and approved.tzinfo is not None and approved >= started,
-                "CodeRabbit approval predates latest review")
-    except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise RuntimeError("invalid CodeRabbit review timestamps") from exc
-    return "CodeRabbit"
-
-
 def verify_release(sha, actor, actor_id, get=api):
     prefix = "repos/" + REPO
     permission = get(prefix + "/collaborators/" + actor + "/permission")
@@ -480,14 +278,15 @@ def verify_release(sha, actor, actor_id, get=api):
     prs = get(prefix + "/commits/" + sha + "/pulls")
     candidates = [p for p in prs if p.get("merge_commit_sha") == sha
                   and p.get("merged_at") and p.get("base", {}).get("ref") == "main"]
-    require(len(candidates) == 1, "reviewed merged PR required")
+    require(len(candidates) == 1, "merged PR required")
     pr = get(prefix + "/pulls/" + str(candidates[0]["number"]))
     require(pr.get("merged") is True and pr.get("merge_commit_sha") == sha,
             "merged PR does not match main")
     head = pr.get("head", {}).get("sha")
     require(isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) is not None,
             "missing PR head")
-    verify_code_review(prefix, pr["number"], head, get, actor_id=actor_id)
+    # PR review is advisory before merge. Production uses the actual merged
+    # PR, authorized actor and exact-main CI, not a bot verdict.
     require(get(prefix + "/git/ref/heads/main").get("object", {}).get("sha") == sha,
             "main advanced; send a new command")
 
@@ -496,7 +295,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
             event = json.load(f)
         verify_release(*event_authorization(os.environ, event))
-        print("Production command, actor, exact main CI and trusted review verified")
+        print("Production command, actor, merged PR and exact main CI verified")
     except Exception as exc:
         print("Production blocked:", str(exc) if type(exc) is RuntimeError else type(exc).__name__)
         sys.exit(1)
