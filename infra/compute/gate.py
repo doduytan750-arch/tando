@@ -251,18 +251,33 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
                 break
             page += 1
         by_id = {c["id"]: c for c in inline}
-        earlier = {r["id"] for r in reviews if r["id"] < verdict["id"]}
+        earlier = {r["id"]: r for r in reviews if r["id"] < verdict["id"]}
         for followup in followups:
             replies = [c for c in inline if c.get("pull_request_review_id") == followup["id"]]
             require(bool(replies), "CodeRabbit follow-up must identify earlier inline replies")
             for reply in replies:
                 original = by_id.get(reply.get("in_reply_to_id"), {})
                 author = reply.get("user") or {}
-                require(reply.get("commit_id") == head
+                parent_review = earlier.get(original.get("pull_request_review_id"), {})
+                # The review itself must still belong to the approved head.
+                # GitHub may anchor its inline reply to the earlier thread's
+                # commit instead (observed PR #87). Accept only that exact
+                # verified parent anchor or the current approved head.
+                parent_commit = original.get("commit_id")
+                require((reply.get("commit_id") == head or (
+                            isinstance(parent_commit, str)
+                            and re.fullmatch(r"[0-9a-f]{40}", parent_commit) is not None
+                            and parent_commit == parent_review.get("commit_id")
+                            and reply.get("commit_id") == parent_commit))
                         and author.get("login") == "coderabbitai[bot]"
                         and author.get("id") == CODERABBIT_BOT_ID
                         and author.get("type") == "Bot"
                         and original.get("pull_request_review_id") in earlier
+                        and (original.get("user") or {}).get("login") == "coderabbitai[bot]"
+                        and (original.get("user") or {}).get("id") == CODERABBIT_BOT_ID
+                        and (original.get("user") or {}).get("type") == "Bot"
+                        and original.get("path") == reply.get("path")
+                        and isinstance(original.get("path"), str) and bool(original["path"])
                         and not original.get("in_reply_to_id"),
                         "CodeRabbit follow-up contains a new or unverified inline finding")
         review = verdict

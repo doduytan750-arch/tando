@@ -305,9 +305,20 @@ class CodeRabbitGateTests(unittest.TestCase):
                     return [old, approved, follow]
                 return [] if failure == "missing-approval" else [v]
             if "/comments?" in path and "/pulls/" in path:
-                original = {"id": 101, "pull_request_review_id": 1}
+                original = {"id": 101, "pull_request_review_id": 1, "commit_id": SHA,
+                            "path": "infra/customer-web/proxy.test.mjs",
+                            "user": copy.deepcopy(review["user"])}
                 reply = {"id": 102, "pull_request_review_id": 3, "in_reply_to_id": 101,
-                         "commit_id": HEAD, "user": copy.deepcopy(review["user"])}
+                         "commit_id": HEAD, "path": original["path"],
+                         "user": copy.deepcopy(review["user"])}
+                if failure in ("followup-anchored-reply", "followup-bad-anchor"):
+                    reply["commit_id"] = SHA
+                if failure == "followup-bad-anchor":
+                    original["commit_id"] = "c" * 40
+                if failure == "followup-wrong-parent-author":
+                    original["user"]["id"] = 123
+                if failure == "followup-wrong-path":
+                    reply["path"] = "other.py"
                 if failure == "followup-new-thread":
                     del reply["in_reply_to_id"]
                 if failure == "followup-missing-parent":
@@ -315,7 +326,7 @@ class CodeRabbitGateTests(unittest.TestCase):
                 if failure == "followup-wrong-author":
                     reply["user"]["id"] = 123
                 if failure == "followup-wrong-head":
-                    reply["commit_id"] = SHA
+                    reply["commit_id"] = "d" * 40
                 if failure == "followup-new-parent":
                     original["pull_request_review_id"] = 3
                 return [original] if failure == "followup-no-replies" else [original, reply]
@@ -327,7 +338,11 @@ class CodeRabbitGateTests(unittest.TestCase):
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
                                                 lambda path: get(path, "followup-reply"),
                                                 actor_id=gate.OWNER_ID), "CodeRabbit")
-        for failure in ("followup-substantive", "followup-stale", "followup-dismissed",
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
+                                                lambda path: get(path, "followup-anchored-reply"),
+                                                actor_id=gate.OWNER_ID), "CodeRabbit")
+        for failure in ("followup-bad-anchor", "followup-wrong-parent-author", "followup-wrong-path",
+                        "followup-substantive", "followup-stale", "followup-dismissed",
                         "followup-changes-requested", "followup-new-thread",
                         "followup-missing-parent", "followup-wrong-author",
                         "followup-wrong-head", "followup-new-parent", "followup-no-replies"):
