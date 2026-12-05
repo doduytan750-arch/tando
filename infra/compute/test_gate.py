@@ -290,12 +290,50 @@ class CodeRabbitGateTests(unittest.TestCase):
                     v["state"] = "DISMISSED"
                 if failure == "findings":
                     return [v, {**v, "id": 2, "state": "CHANGES_REQUESTED"}]
+                if failure and failure.startswith("followup-"):
+                    old = {**v, "id": 1, "state": "CHANGES_REQUESTED", "commit_id": SHA}
+                    approved = {**v, "id": 2}
+                    follow = {**v, "id": 3, "state": "COMMENTED", "body": ""}
+                    if failure == "followup-substantive":
+                        follow["body"] = "New finding"
+                    if failure == "followup-stale":
+                        follow["commit_id"] = SHA
+                    if failure == "followup-dismissed":
+                        approved["state"] = "DISMISSED"
+                    if failure == "followup-changes-requested":
+                        return [old, approved, follow, {**v, "id": 4, "state": "CHANGES_REQUESTED"}]
+                    return [old, approved, follow]
                 return [] if failure == "missing-approval" else [v]
+            if "/comments?" in path and "/pulls/" in path:
+                original = {"id": 101, "pull_request_review_id": 1}
+                reply = {"id": 102, "pull_request_review_id": 3, "in_reply_to_id": 101,
+                         "commit_id": HEAD, "user": copy.deepcopy(review["user"])}
+                if failure == "followup-new-thread":
+                    del reply["in_reply_to_id"]
+                if failure == "followup-missing-parent":
+                    reply["in_reply_to_id"] = 999
+                if failure == "followup-wrong-author":
+                    reply["user"]["id"] = 123
+                if failure == "followup-wrong-head":
+                    reply["commit_id"] = SHA
+                if failure == "followup-new-parent":
+                    original["pull_request_review_id"] = 3
+                return [original] if failure == "followup-no-replies" else [original, reply]
             raise AssertionError(path)
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get, actor_id=gate.OWNER_ID), "CodeRabbit")
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
                                                 lambda path: get(path, "empty-association"),
                                                 actor_id=gate.OWNER_ID), "CodeRabbit")
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
+                                                lambda path: get(path, "followup-reply"),
+                                                actor_id=gate.OWNER_ID), "CodeRabbit")
+        for failure in ("followup-substantive", "followup-stale", "followup-dismissed",
+                        "followup-changes-requested", "followup-new-thread",
+                        "followup-missing-parent", "followup-wrong-author",
+                        "followup-wrong-head", "followup-new-parent", "followup-no-replies"):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure),
+                                        actor_id=gate.OWNER_ID)
         with self.assertRaisesRegex(RuntimeError, "requires repository owner"):
             gate.verify_code_review(prefix, 11, HEAD, get, actor_id="42")
         for failure in ("wrong-app", "wrong-check-head", "wrong-pr", "wrong-repo", "pending-check",

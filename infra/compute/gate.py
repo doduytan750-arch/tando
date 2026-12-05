@@ -227,6 +227,45 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
         page += 1
     require(bool(reviews), "CodeRabbit approval required (enable request_changes_workflow)")
     review = max(reviews, key=lambda x: x["id"])
+    # A bot reply to an earlier inline thread is not a new review verdict.
+    # GitHub records such replies as empty-body COMMENTED reviews (PR #80).
+    # Only ignore proven replies on this head to pre-approval threads; any
+    # newer change request, dismissal, substantive comment or new thread blocks.
+    if review.get("state") == "COMMENTED":
+        verdicts = [r for r in reviews if r.get("state") != "COMMENTED"]
+        require(bool(verdicts), "CodeRabbit approval required")
+        verdict = max(verdicts, key=lambda x: x["id"])
+        require(verdict.get("commit_id") == head and verdict.get("state") == "APPROVED",
+                "latest CodeRabbit verdict must approve the exact PR head")
+        followups = [r for r in reviews if r["id"] > verdict["id"]]
+        require(all(r.get("state") == "COMMENTED" and r.get("commit_id") == head
+                    and r.get("body") == "" for r in followups),
+                "new substantive CodeRabbit review after approval")
+        inline = []
+        page = 1
+        while True:
+            batch = get(prefix + "/pulls/" + str(number) + "/comments?per_page=100&page=" + str(page))
+            require(isinstance(batch, list), "invalid CodeRabbit inline comments")
+            inline.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        by_id = {c["id"]: c for c in inline}
+        earlier = {r["id"] for r in reviews if r["id"] < verdict["id"]}
+        for followup in followups:
+            replies = [c for c in inline if c.get("pull_request_review_id") == followup["id"]]
+            require(bool(replies), "CodeRabbit follow-up must identify earlier inline replies")
+            for reply in replies:
+                original = by_id.get(reply.get("in_reply_to_id"), {})
+                author = reply.get("user") or {}
+                require(reply.get("commit_id") == head
+                        and author.get("login") == "coderabbitai[bot]"
+                        and author.get("id") == CODERABBIT_BOT_ID
+                        and author.get("type") == "Bot"
+                        and original.get("pull_request_review_id") in earlier
+                        and not original.get("in_reply_to_id"),
+                        "CodeRabbit follow-up contains a new or unverified inline finding")
+        review = verdict
     require(review.get("commit_id") == head and review.get("state") == "APPROVED",
             "latest CodeRabbit review must approve the exact PR head")
     try:
