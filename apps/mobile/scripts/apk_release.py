@@ -241,6 +241,16 @@ def api_origin():
             "TANDO_API_ORIGIN must be a valid DNS host, not an IP literal")
     return "https://"+host
 
+def build_env(key,password):
+    env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
+    # Strip release credentials from the build subprocess.
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
+    env.pop("GH_TOKEN",None)
+    env.pop("GITHUB_TOKEN",None)
+    env.pop("TANDO_FIREBASE_ANDROID_CONFIG",None)
+    return env
+
 def play_bundle(directory, env, api, name, code, signer):
     # Direct APK codes are even; reserve the next odd code for Play so direct
     # customers can move to Play without downgrading or uninstalling.
@@ -261,7 +271,31 @@ def play_bundle(directory, env, api, name, code, signer):
     shutil.copyfile(bundle,target)
     return target
 
+def prepare_play(directory):
+    """Build a verified AAB without mutating the R2 release channel.
+
+    The workflow must successfully upload this handoff before a paired APK
+    publication. A standalone Play build can recover a missing handoff without
+    trying to overwrite an already-promoted direct version.
+    """
+    api=api_origin()
+    name,code=version()
+    require(code % 2 == 0 and code < 2100000000, "reserve adjacent Play version code")
+    subprocess.run([sys.executable,str(ROOT/"scripts/configure_firebase.py"),"customer"],cwd=ROOT,check=True)
+    key,password,signer=restore("customer",directory)
+    play=play_bundle(directory,build_env(key,password),api,name,code,signer)
+    require_current_release_access()
+    output=ROOT/"build"/"play-release"
+    output.mkdir(parents=True,exist_ok=False)
+    shutil.copyfile(play,output/"tando-order-play.aab")
+    require(digest(output/"tando-order-play.aab")==digest(play),"Play handoff copy mismatch")
+    (output/"receipt.json").write_text(json.dumps({
+        "packageName":PACKAGES["customer"],"versionName":name,"versionCode":code+1,
+        "signerSha256":signer,"sha256":digest(play),"sourceSha":os.environ["GITHUB_SHA"]}))
+    print("Verified Play bundle ready for artifact upload")
+
 def publish(ch,directory):
+    require(not (ROOT/"android/app/tando-play-build").exists(),"restore direct Android scaffold before APK release")
     api=api_origin()
     name,code=version()
     if code >= 5:
@@ -270,13 +304,7 @@ def publish(ch,directory):
     notes=os.environ["RELEASE_NOTES"]
     require(0<minimum<=code and 0<len(notes)<=2000,"invalid release notes/min version")
     key,password,signer=restore(ch,directory)
-    env=dict(os.environ,TANDO_SIGNING_STORE=str(key),TANDO_SIGNING_PASSWORD=password)
-    # Strip release credentials from the build subprocess.
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN",None)
-    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL",None)
-    env.pop("GH_TOKEN",None)
-    env.pop("GITHUB_TOKEN",None)
-    env.pop("TANDO_FIREBASE_ANDROID_CONFIG",None)
+    env=build_env(key,password)
     subprocess.run(["flutter","build","apk","--release","--flavor",ch,
                     "-t",f"lib/main_{ch}.dart","--dart-define=TANDO_API_ORIGIN="+api],cwd=ROOT,env=env,check=True)
     apk=ROOT/f"build/app/outputs/flutter-apk/app-{ch}-release.apk"
@@ -289,14 +317,6 @@ def publish(ch,directory):
         print("Gradle signer differs; final-signing with the existing durable certificate")
         apk = sign_with_durable_key(apk,key,password,directory)
         # Mandatory independent verification: never upload an unapproved signer.
-        verify_apk(apk,ch,name,code,signer)
-    play=None
-    if ch=="customer":
-        # Keep the independently verified APK outside generated build output.
-        direct=directory/"verified-direct.apk"
-        shutil.copyfile(apk,direct)
-        apk=direct
-        play=play_bundle(directory,env,api,name,code,signer)
         verify_apk(apk,ch,name,code,signer)
     size=apk.stat().st_size
     sha=digest(apk)
@@ -317,15 +337,6 @@ def publish(ch,directory):
     public_apk=directory/"public.apk"
     require(request("GET",f"/v1/apps/{ch}/install.apk",download=public_apk,public=True)==size
             and digest(public_apk)==sha,"public install smoke failed")
-    if play is not None:
-        # Only the verified signed bundle and public certificate digest may
-        # leave the ephemeral signing directory.
-        output=ROOT/"build"/"play-release"
-        output.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(play,output/"tando-order-play.aab")
-        (output/"receipt.json").write_text(json.dumps({
-            "packageName":PACKAGES[ch],"versionName":name,"versionCode":code+1,
-            "signerSha256":signer,"sha256":digest(play),"sourceSha":os.environ["GITHUB_SHA"]}))
     print(json.dumps(manifest,ensure_ascii=False))
 
 def verify_production():
@@ -356,6 +367,9 @@ def verify_production():
 
 def main():
     ch,operation=os.environ["CHANNEL"],os.environ["OPERATION"]
+    phase=os.environ.get("RELEASE_PHASE","apk")
+    require(phase=="apk" or (phase=="play" and ch=="customer" and operation=="publish"),
+            "invalid release phase")
     require(ch in PACKAGES and operation in ("verify","bootstrap","publish"),"invalid operation")
     require(os.environ.get("GITHUB_REF")=="refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "issue_comment")
@@ -386,6 +400,8 @@ def main():
         directory=pathlib.Path(tmp)
         if operation=="bootstrap":
             bootstrap(ch,directory)
+        elif phase=="play":
+            prepare_play(directory)
         else:
             publish(ch,directory)
 

@@ -8,14 +8,28 @@ This release: 0.1.14, direct 16, Play 17. Future releases must increment both
 monotonically (and check the actual highest Play code before release).
 
 The customer production release restores the existing customer signing key via
-the existing protected OIDC path. It builds and independently verifies the direct
-APK, then builds a separate Play AAB with the same certificate, package
-vn.tando.order, API 36 or later and no APK self-update code or install permission.
-Only after these checks does it publish the direct APK through the existing R2
-release protocol. The signed AAB and a public receipt are retained as a GitHub
-Actions artifact; no keystore or password is retained. CI builds an unsigned
-Play bundle with synthetic config, not a preview deployment. The Play version
-opens the official store on user request, and relies on Google Play for updates.
+the existing protected OIDC path. It builds and verifies a separate Play AAB
+with the durable certificate, package vn.tando.order, API 36 or later and no
+APK self-update code or install permission. The default paired release uploads
+the verified AAB and public receipt as a GitHub Actions artifact **before**
+building, verifying or publishing the direct APK. A failed Play build or
+artifact upload stops paired APK promotion. A later APK publish/smoke failure
+does not remove the saved Play handoff. No keystore or password is retained.
+The direct APK scaffold is restored before the normal independent APK checks
+and existing R2 publication protocol. CI builds an unsigned Play bundle with
+synthetic config, not a preview deployment. The Play version opens the official
+store on user request, and relies on Google Play for updates.
+
+For an urgent direct-channel recovery, manually dispatch the same reviewed
+production workflow, operation publish, customer channel, PUBLISH-customer,
+and customer_distribution=direct-only. This deliberately skips Play tooling
+without bypassing any CI, signing, minimum-version or R2 checks. A fresh
+customer_distribution=play-only dispatch on exact current reviewed main
+creates the AAB handoff without any R2 mutation, including when that direct
+version is already published. Do not use a Play handoff until its source SHA,
+version, signer, backend readiness and Play Console configuration are verified.
+If main has advanced, use the next reviewed release version rather than trying
+to re-release stale code. The owner issue command remains paired.
 
 ## Required one-time Play Console setup before publishing
 
