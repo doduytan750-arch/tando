@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'auth_contract.dart';
+import 'catalog_packs.dart';
 import 'platform/offline_bridge_stub.dart'
     if (dart.library.js_interop) 'platform/offline_bridge_web.dart';
 
@@ -61,7 +62,9 @@ OfflineRow _product(OfflineRow p,Set<String> seen){
     }
     clean.add({for(final k in ['id','sku','value1','value2','active','priceVnd']) k:v[k]});
   }
+  final packs=catalogPackRows(p);
   return {
+    if(packs.isNotEmpty)'packs':packs,
     for(final k in ['id','groupId','groupName','sku','name','unit','active','imageKey','priceVnd',
       'minPriceVnd','maxPriceVnd','hasVariants','groupActive','sellableMinPriceVnd','sellableMaxPriceVnd']) k:p[k],
     'searchVariants':clean,
@@ -100,8 +103,16 @@ OfflineRow _draftItem(OfflineRow x,Set<String> seen){
 List<OfflineRow> draftLines(OfflineRow product,List<Map<String,Object?>> refs){
   final variants=product['hasVariants']==true?_rows(product['variants']):<OfflineRow>[];
   final result=<OfflineRow>[];
+  final packs=catalogPackRows(product);
   for(final ref in refs){
-    if(ref['productId']!=product['id']||(product['hasVariants']==true)!=(ref['variantId']!=null))_bad();
+    if(ref['productId']!=product['id']){
+      final pack=packs.where((p)=>p['productId']==ref['productId']).firstOrNull;
+      if(pack==null||ref['variantId']!=null)_bad();
+      result.add({'productId':pack['productId'],'variantId':null,'quantity':ref['quantity'],
+        'name':product['name'],'variantName':'${pack['sku']} · ${pack['unit']}'});
+      continue;
+    }
+    if((product['hasVariants']==true)!=(ref['variantId']!=null))_bad();
     OfflineRow? variant;
     for(final v in variants){if(v['id']==ref['variantId']){variant=v;break;}}
     if(ref['variantId']!=null&&variant==null)_bad();

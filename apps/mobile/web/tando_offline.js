@@ -79,7 +79,18 @@
   const image=v=>v===null||text(v,256);
   const variantKeys=["id","sku","value1","value2","active","priceVnd"];
   const productKeys=["id","groupId","groupName","sku","name","unit","active","imageKey","priceVnd",
-    "minPriceVnd","maxPriceVnd","hasVariants","groupActive","sellableMinPriceVnd","sellableMaxPriceVnd","searchVariants"];
+    "minPriceVnd","maxPriceVnd","hasVariants","groupActive","sellableMinPriceVnd","sellableMaxPriceVnd","searchVariants","packs"];
+  const packKeys=["productId","baseVariantId","sku","unit","unitsPerCarton","priceVnd"];
+  function packs(p){
+    if(p.packs===undefined)return true;
+    return Array.isArray(p.packs)&&p.packs.length<=200&&
+      new Set(p.packs.map(x=>x?.productId)).size===p.packs.length&&
+      p.packs.every(x=>exact(x,packKeys)&&id(x.productId)&&x.productId!==p.id&&
+        (p.hasVariants?p.searchVariants.some(v=>v.id===x.baseVariantId):x.baseVariantId===null)&&
+        typeof x.sku==="string"&&/^[A-Z0-9][A-Z0-9._-]{0,63}$/.test(x.sku)&&
+        ["Thùng","Cây","Bao"].includes(x.unit)&&integer(x.unitsPerCarton,1,1000000)&&
+        integer(x.priceVnd,1,1000000000000));
+  }
   function catalog(v){
     return Array.isArray(v)&&v.length<=5000&&v.every(p=>exact(p,productKeys)&&id(p.id)&&id(p.groupId)&&
       text(p.groupName,120)&&text(p.sku,512)&&text(p.name,160)&&text(p.unit,40)&&p.active===true&&
@@ -87,7 +98,7 @@
       price(p.sellableMinPriceVnd)&&price(p.sellableMaxPriceVnd)&&typeof p.hasVariants==="boolean"&&
       Array.isArray(p.searchVariants)&&p.searchVariants.length<=40&&p.hasVariants===(p.searchVariants.length>0)&&
       p.searchVariants.every(x=>exact(x,variantKeys)&&id(x.id)&&text(x.sku,512)&&text(x.value1,60)&&
-        (x.value2===null||text(x.value2,60))&&x.active===true&&price(x.priceVnd)));
+        (x.value2===null||text(x.value2,60))&&x.active===true&&price(x.priceVnd))&&packs(p));
   }
   function groups(v){
     return Array.isArray(v)&&v.length<=300&&v.every(g=>exact(g,["id","name","active","sortOrder"])&&
