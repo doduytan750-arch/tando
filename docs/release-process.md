@@ -1,10 +1,14 @@
 # Tân Đô — current production release process (owner decision, 2026-12-05)
 
 This is the current process; it supersedes conflicting historic LOT release instructions.
-**PR → affected CI jobs + trusted exact-head clean review → merge → main scoped CI → production.**
-Require a completed clean Codex result on the exact head, or a completed
-CodeRabbit check plus actual exact-head bot approval under the pinned policy.
-A completed Codex finding on that head cannot be bypassed by CodeRabbit.
+**PR → affected CI jobs + completed trusted exact-head review → owner merge → main scoped CI → production.**
+Require a clean completed Codex result, or a successful completed CodeRabbit check
+with an actual exact-head bot approval or substantive COMMENTED review. For the
+latter, the repository owner must merge after the review and check finish, after
+accepting only non-blocking findings. Record that decision in the PR; do not
+fix trivial findings just to obtain approval. CHANGES_REQUESTED or DISMISSED on
+that head blocks the comment-acceptance path. A completed Codex finding on that
+head cannot be bypassed by CodeRabbit.
 No preview deployments. Stable CI result: `ci-result`. Only the path-based
 scope and final result run for every change; uncertain/shared inputs run all
 affected builds. Main CI additionally covers changes since the last green main

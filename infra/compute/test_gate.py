@@ -207,6 +207,7 @@ class CodeRabbitGateTests(unittest.TestCase):
             "output": {"summary": "Result: Success - Review completed"},
             "details_url": "https://app.coderabbit.ai/change-stack/" + gate.REPO + "/pull/11?scope=test",
             "started_at": "2026-12-02T15:00:00Z",
+            "completed_at": "2026-12-02T15:01:30Z",
         }
         review = {
             "id": 1, "commit_id": HEAD, "state": "APPROVED",
@@ -267,6 +268,16 @@ class CodeRabbitGateTests(unittest.TestCase):
                 return {"check_runs": [] if failure == "missing-check" else
                         [c, copy.deepcopy(c)] if failure == "ambiguous-check" else [c]}
             if path == prefix + "/pulls/11":
+                if failure and failure.startswith("owner-commented"):
+                    return {
+                        "number": 11, "merged": failure != "owner-commented-unmerged",
+                        "merged_by": {"id": 42 if failure == "owner-commented-wrong-owner" else int(gate.OWNER_ID),
+                                      "type": "User"},
+                        "merged_at": "2026-12-02T15:01:10Z" if failure == "owner-commented-early-merge" else "2026-12-02T15:02:00Z",
+                        "head": {"sha": SHA if failure == "owner-commented-wrong-head" else HEAD,
+                                 "repo": {"id": gate.REPO_ID}},
+                        "base": {"ref": "main", "repo": {"id": gate.REPO_ID}},
+                    }
                 self.assertTrue(failure and failure.startswith("empty-"))
                 return {
                     "number": 12 if failure == "empty-wrong-pr-number" else 11,
@@ -290,6 +301,16 @@ class CodeRabbitGateTests(unittest.TestCase):
                     v["state"] = "DISMISSED"
                 if failure == "findings":
                     return [v, {**v, "id": 2, "state": "CHANGES_REQUESTED"}]
+                if failure and failure.startswith("owner-commented"):
+                    v["state"] = "COMMENTED"
+                    v["body"] = "" if failure == "owner-commented-empty" else "Non-blocking comments"
+                    if failure == "owner-commented-stale-review":
+                        v["commit_id"] = SHA
+                    if failure == "owner-commented-change-request":
+                        return [{**v, "state": "CHANGES_REQUESTED"}, {**v, "id": 2}]
+                    if failure == "owner-commented-dismissed":
+                        return [{**v, "state": "DISMISSED"}, {**v, "id": 2}]
+                    return [v]
                 if failure and failure.startswith("followup-"):
                     old = {**v, "id": 1, "state": "CHANGES_REQUESTED", "commit_id": SHA}
                     approved = {**v, "id": 2}
@@ -338,6 +359,16 @@ class CodeRabbitGateTests(unittest.TestCase):
                 return [original] if failure == "followup-no-replies" else [original, reply]
             raise AssertionError(path)
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD, get, actor_id=gate.OWNER_ID), "CodeRabbit")
+        self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
+                                                lambda path: get(path, "owner-commented"),
+                                                actor_id=gate.OWNER_ID), "CodeRabbit (owner accepted comments)")
+        for failure in ("owner-commented-unmerged", "owner-commented-wrong-owner",
+                        "owner-commented-early-merge", "owner-commented-wrong-head",
+                        "owner-commented-empty", "owner-commented-stale-review",
+                        "owner-commented-change-request", "owner-commented-dismissed"):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                gate.verify_code_review(prefix, 11, HEAD, lambda path: get(path, failure),
+                                        actor_id=gate.OWNER_ID)
         self.assertEqual(gate.verify_code_review(prefix, 11, HEAD,
                                                 lambda path: get(path, "empty-association"),
                                                 actor_id=gate.OWNER_ID), "CodeRabbit")

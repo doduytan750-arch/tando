@@ -1,6 +1,6 @@
 # Tân Đô engineering contract
 
-Follow Issue #1 and its LOT sequence. Open a PR for each LOT; link Issue #1 without automatically closing it. Require exact-head CI green and a clean trusted review before merging (CodeRabbit preferred during trial; accept clean Codex or a completed CodeRabbit check plus actual exact-head bot approval; a completed Codex finding cannot be bypassed). Main CI must pass before production changes; no preview deployments. Do not claim completion without evidence.
+Follow Issue #1 and its LOT sequence. Open a PR for each LOT; link Issue #1 without automatically closing it. Require exact-head CI green and a completed trusted review before merging (CodeRabbit preferred; accept clean Codex, or a successful completed CodeRabbit check with exact-head bot approval or a substantive COMMENTED review accepted by a subsequent repository-owner merge). Fix consequential issues; record and accept non-blocking findings without another fix cycle. Do not merge unresolved serious findings or CHANGES_REQUESTED. A completed Codex finding cannot be bypassed. Main CI must pass before production changes; no preview deployments. Do not claim completion without evidence.
 
 - Flutter/Dart, one codebase, two separate Android app IDs. Do not change application IDs or release signing identities after first release.
 - Backend owns auth, roles, pricing, order totals, status transitions and reports. Never trust client-supplied role or totals.

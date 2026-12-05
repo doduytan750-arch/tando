@@ -17,7 +17,7 @@ OWNER_ID = "362975011"
 # require a separately reviewed policy update, not merely a bot check.
 CODERABBIT_POLICY_BLOBS = {
     ".coderabbit.yaml": "6cecf5a9ad1edf0ae0bfcd346c3defa46d5cc518",
-    "AGENTS.md": "b1baf10fd64564f419846d91a1500076236933cc",
+    "AGENTS.md": "bef79ef85a52fca5fe1e4ca5b020e842f608c15f",
 }
 CHECKS = {
     "backend", "flutter", "release-infra", "customer-web",
@@ -275,11 +275,11 @@ def verify_intake_rollout(sha, get=api):
             "main advanced; send a new command")
 
 def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
-    """Accept a clean Codex receipt OR an actual CodeRabbit approval on this head.
+    """Accept clean Codex or an actual completed CodeRabbit review of this head.
 
-    Never accept a successful CI/check alone, owner-authored summary, skipped
-    review, or approval of an older commit. An actual completed Codex finding
-    on this head cannot be ignored by switching providers.
+    A substantive COMMENTED verdict requires a subsequent repository-owner
+    merge. A check alone, owner summary, skipped or stale review never suffices.
+    An actual completed Codex finding cannot be bypassed.
     """
     comments = []
     page = 1
@@ -318,9 +318,8 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
         require(isinstance(policy, dict) and policy.get("type") == "file"
                 and policy.get("sha") == blob,
                 "CodeRabbit review policy differs from the approved configuration")
-    # App identity is pinned from the real GitHub CodeRabbit check. The check
-    # proves completion, while the separate APPROVED review proves no findings
-    # remain. Both must be bound to the same reviewed head and PR.
+    # Pin the actual CodeRabbit app and review; both must identify the same
+    # reviewed head and PR. A successful check alone is not sufficient.
     checks = get(prefix + "/commits/" + head + "/check-runs?check_name=CodeRabbit&filter=latest&per_page=100")
     require(isinstance(checks, dict), "invalid CodeRabbit check response")
     matching = []
@@ -377,6 +376,31 @@ def verify_code_review(prefix, number, head, get=api, *, actor_id=None):
         page += 1
     require(bool(reviews), "CodeRabbit approval required (enable request_changes_workflow)")
     review = max(reviews, key=lambda x: x["id"])
+    # The owner can accept non-blocking comments by merging the reviewed head.
+    # Do not accept empty inline replies, stale review or explicit change requests.
+    if (review.get("state") == "COMMENTED" and review.get("commit_id") == head
+            and isinstance(review.get("body"), str) and review["body"].strip()):
+        require(not any(r.get("commit_id") == head and r.get("state") in ("CHANGES_REQUESTED", "DISMISSED")
+                        for r in reviews), "CodeRabbit change request or dismissal requires resolution")
+        pr = get(prefix + "/pulls/" + str(number))
+        merged_by = pr.get("merged_by") or {}
+        require(pr.get("number") == number and pr.get("merged") is True
+                and str(merged_by.get("id")) == OWNER_ID and merged_by.get("type") == "User"
+                and (pr.get("head") or {}).get("sha") == head
+                and ((pr.get("head") or {}).get("repo") or {}).get("id") == REPO_ID
+                and (pr.get("base") or {}).get("ref") == "main"
+                and ((pr.get("base") or {}).get("repo") or {}).get("id") == REPO_ID,
+                "CodeRabbit comments require a matching owner-merged PR")
+        try:
+            started, completed, submitted, merged = (
+                datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (
+                    check["started_at"], check["completed_at"], review["submitted_at"], pr["merged_at"]))
+            require(all(t.tzinfo is not None for t in (started, completed, submitted, merged))
+                    and started <= submitted <= merged and started <= completed <= merged,
+                    "Owner must merge after the latest completed CodeRabbit review")
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError("invalid CodeRabbit owner acceptance timestamps") from exc
+        return "CodeRabbit (owner accepted comments)"
     # A bot reply to an earlier inline thread is not a new review verdict.
     # GitHub records such replies as empty-body COMMENTED reviews (PR #80).
     # Only ignore proven replies on this head to pre-approval threads; any
