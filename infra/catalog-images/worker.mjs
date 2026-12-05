@@ -79,6 +79,9 @@ export function handler(transport=fetch) {
         if(!obj || obj.httpMetadata?.contentType!=='image/jpeg') return error(404,'not_found');
         return new Response(req.method==='HEAD'?null:obj.body,{headers:{
           'content-type':'image/jpeg','cache-control':'public, max-age=31536000, immutable',
+          // Public immutable JPEGs may be decoded by the production web app.
+          // Keep upload authorization and all other routes unchanged.
+          'access-control-allow-origin':'https://tando-web-4kk.pages.dev',
           'x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox",
           'content-length':String(obj.size),etag:obj.httpEtag,
         }});
