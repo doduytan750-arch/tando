@@ -61,3 +61,35 @@ no automatic photo scanning or access. Deploy Worker from reviewed exact main af
 create/verify private bucket and no previews, smoke /health and unauthorized upload, then
 verify catalog images using an authorized real admin device without creating fake production
 catalog data. Production deployment, migration, and both APK releases remain separate steps.
+
+## Read-only production catalog audit
+
+After exact-head PR CI and trusted review, merge and verify main CI. The owner can run
+`/turso audit-catalog <full-main-SHA>` in Issue #1. This existing maintenance workflow
+uses the fixed Turso target and a read transaction, verifies the catalog schema receipts,
+and reads only the four catalog tables. It needs neither the original seed payload nor a
+production deployment. Per owner request, reuse the existing repository Actions secret
+`TURSO_MIGRATION_TOKEN`; no additional secret is required. If the existing credential
+is a platform token, the fixed-target exchange requests a one-hour read-only JWT,
+never a full-access JWT for audit. If it is already a database JWT, it is reused as-is
+and may retain write privileges; a read transaction is not a credential downgrade.
+The existing maintenance launcher performs the credential exchange and starts the
+catalog reader with an empty inherited environment and only the database JWT via
+stdin. The platform credential is not passed to catalog code. This is process
+separation, not a security sandbox: the launcher still has the original credential
+and a compromised runner could access it. The owner-requested reuse retains this
+residual privilege; the reviewed audit uses only fixed SELECTs, no caller SQL.
+Never print, persist, or expose either credential.
+It keeps the existing shared maintenance concurrency gate to avoid overlapping a schema
+operation, and its credentialed step is bounded to two minutes.
+It reports only aggregate counts: app validation blockers,
+API/identity compatibility, duplicate codes and combinations, prices, relationships,
+active flags, and image-key format. Zero prices and inherited prices are counted separately;
+image object availability is not checked. Malformed stored image keys are separate
+integrity counts, not save blockers, because catalog GET sanitizes them to null.
+The initial import remains unchanged.
+No raw SKU, name, price, row ID, image key or customer data may enter public logs, CI fixtures,
+issues or artifacts. If counts are nonzero, identify the matching records privately in the
+Turso console before planning a repair. A clean result rules out the audited stored-data
+conditions at that snapshot; it does not reproduce the user's unsaved Flutter form or
+verify an installed APK. No SQL input, schema changes, data changes, release or deployment.

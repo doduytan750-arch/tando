@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { createClient } from "@libsql/client";
 
 // Fixed production database; no caller-supplied URL, SQL, or migration filename.
@@ -606,7 +607,7 @@ const databaseJwtShape = value => typeof value === "string" &&
 // owner accidentally supplied a platform credential. Require read-only
 // confirmation that it identifies exactly the pre-approved database first.
 // No token is ever printed, saved, or exported from this process.
-export async function mintScopedDbJwt(platformCredential, request = fetch) {
+export async function mintScopedDbJwt(platformCredential, request = fetch, {readOnly=false} = {}) {
   const opts = {headers: {Authorization: "Bearer " + platformCredential,
     Accept: "application/json"}, redirect: "error", signal: AbortSignal.timeout(12000)};
   const info = await request(PLATFORM_URL + DATABASE_PATH, {method:"GET", ...opts});
@@ -618,11 +619,13 @@ export async function mintScopedDbJwt(platformCredential, request = fetch) {
   const db = metadata?.database;
   if ((db?.Name ?? db?.name) !== "tan-do" ||
       (db?.Hostname ?? db?.hostname) !== new URL(TARGET).hostname ||
-      db?.block_writes === true) {
+      (!readOnly && db?.block_writes === true)) {
     throw new Refusal("Turso Platform database identity/hostname differs from reviewed production target.");
   }
-  const issued = await request(PLATFORM_URL + DATABASE_PATH +
-    "/auth/tokens?expiration=2h&authorization=full-access", {method:"POST", ...opts});
+  const tokenPath = readOnly
+    ? "/auth/tokens?expiration=1h&authorization=read-only"
+    : "/auth/tokens?expiration=2h&authorization=full-access";
+  const issued = await request(PLATFORM_URL + DATABASE_PATH + tokenPath, {method:"POST", ...opts});
   if (!issued.ok) {
     await issued.body?.cancel();
     throw new Refusal("Turso Platform API cannot issue scoped JWT (HTTP_" + issued.status + ").");
@@ -637,9 +640,9 @@ export async function mintScopedDbJwt(platformCredential, request = fetch) {
 // SELECT 1 first. If it fails specifically as an authorization/bad-request
 // response, attempt the fixed-scope credential exchange; never continue after
 // any failed schema inspection or transaction.
-export async function resolveMigrationToken(raw, request = fetch, clientFactory = createClient) {
+export async function resolveMigrationToken(raw, request = fetch, clientFactory = createClient, {readOnly=false} = {}) {
   const parsed = credentialParts(raw);
-  if (parsed.kind === "platform") return mintScopedDbJwt(parsed.value, request);
+  if (parsed.kind === "platform") return mintScopedDbJwt(parsed.value, request, {readOnly});
   const probe = clientFactory({url: TARGET, authToken: parsed.value});
   try {
     const result = await probe.execute("SELECT 1 AS probe");
@@ -651,7 +654,7 @@ export async function resolveMigrationToken(raw, request = fetch, clientFactory 
     const diagnostic = safeDiagnostic(error);
     if (!/(?:HTTP_400|HTTP_401|HTTP_403|SQLITE_AUTH|AUTHORIZATION_FAILED)/.test(diagnostic))
       throw error;
-    return mintScopedDbJwt(parsed.value, request);
+    return mintScopedDbJwt(parsed.value, request, {readOnly});
   } finally { probe.close(); }
 }
 
@@ -913,8 +916,22 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   return initialize(client, plan);
 }
 
+// Keep the original maintenance secret in the existing credential launcher.
+// This is process/environment separation, not an OS sandbox.
+export async function launchCatalogAudit(raw, {request=fetch,clientFactory=createClient,spawn=spawnSync}={}){
+  const token=await resolveMigrationToken(raw,request,clientFactory,{readOnly:true});
+  const result=spawn(process.execPath,[fileURLToPath(new URL("./catalog-audit.mjs",import.meta.url))],{
+    env:{}, input:token, stdio:["pipe","inherit","inherit"], timeout:90000,
+  });
+  if(result.error||result.status!==0)throw new Refusal("Read-only catalog audit did not complete.");
+}
+
 async function main() {
   const mode = process.argv[2];
+  if(process.argv.length===3&&mode==="audit-catalog"){
+    await launchCatalogAudit(process.env.TURSO_MIGRATION_TOKEN);
+    return;
+  }
   if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
