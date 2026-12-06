@@ -11,12 +11,12 @@ import 'ui_feedback.dart';
 
 class CustomerHomePanel extends StatefulWidget {
   const CustomerHomePanel({super.key, required this.api, required this.token,
-    required this.sessionError, required this.openOrders, required this.openOrder, required this.openCart,
+    required this.sessionError, required this.openOrders, required this.openOrder,
     this.monotonicNow});
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
-  final VoidCallback openOrders, openCart;
+  final VoidCallback openOrders;
   final ValueChanged<String> openOrder;
   final Duration Function()? monotonicNow;
   @override
@@ -30,7 +30,7 @@ class _PendingDismissal {
 }
 
 class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindingObserver {
-  static const _personalDomains = {ReadDomain.orders, ReadDomain.history};
+  static const _personalDomains = {ReadDomain.orders};
   final _watch = Stopwatch()..start();
   final _dismissed = <String, Duration>{};
   final _pending = <String, _PendingDismissal>{};
@@ -39,7 +39,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
   CustomerHomeSnapshot? _snapshot;
   List<HomeMap> _popups = [];
   bool get _popupOpen => _popups.isNotEmpty;
-  List<HomeMap> _deliveries = [], _purchased = [];
+  List<HomeMap> _deliveries = [];
   Duration _stamp = Duration.zero, _nextFetch = Duration.zero, _quietUntil = Duration.zero;
   Duration? _personalAt;
   bool _inView = false, _foreground = true, _visible = false, _loading = false,
@@ -191,7 +191,6 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     setState(() => _personalBusy = true);
     String? errorText;
     try {
-      // Separate failures: one unavailable read must not hide the other.
       final delivery = await _ordering.call('orders/search', method: 'POST',
         body: {'offset': 0, 'status': 'DELIVERING'});
       final list = rows(delivery.data['orders']);
@@ -205,23 +204,7 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
       _fail(error);
     }
     if (!mounted) return;
-    if (_visible) {
-      try {
-        final history = await _ordering.call('orders/purchased-products', method: 'POST', body: {'offset': 0});
-        final list = rows(history.data['products']);
-        final available = list.where((item) =>
-          item['available'] == true && _validId(item['productId']) &&
-          (item['variantId'] == null || _validId(item['variantId'])) &&
-          item['priceVnd'] is int && (item['priceVnd'] as int) >= 0).take(4).toList();
-        if (mounted) setState(() => _purchased = available);
-      } catch (error) {
-        errorText = errorText == null ? 'Chưa tải được sản phẩm đã mua.' : 'Chưa tải được đơn hàng và sản phẩm đã mua.';
-        _fail(error);
-      }
-    } else {
-      _personalDirty = true;
-    }
-    if (!mounted) return;
+    if (!_visible) _personalDirty = true;
     setState(() {
       _personalError = errorText;
       _personalAt = _elapsed;
@@ -423,13 +406,6 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
     ));
   });
 
-  Future<void> _allPurchased() => _runAction(() async {
-    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (ctx) => Scaffold(
-      appBar: AppBar(title: const Text('Sản phẩm đã mua')),
-      body: PurchasedProductsPanel(client: _ordering, sessionError: widget.sessionError,
-        openCart: () { Navigator.pop(ctx); widget.openCart(); }))));
-  });
-
   Widget _section(String title, List<Widget> children, {Widget? trailing}) => Card(
     child: Padding(padding: const EdgeInsets.all(12), child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -611,17 +587,6 @@ class _CustomerHomePanelState extends State<CustomerHomePanel> with WidgetsBindi
                ]),
               trailing: const Icon(Icons.chevron_right), onTap: () => widget.openOrder(itemId(order))),
           ], trailing: TextButton(onPressed: widget.openOrders, child: const Text('Xem đơn'))),
-          if (_purchased.isNotEmpty) _section('Mua lại', [
-            for (final item in _purchased) ListTile(contentPadding: EdgeInsets.zero,
-              title: Text(asText(item['name'])), subtitle: Text([
-                if (asText(item['variantName']).isNotEmpty) asText(item['variantName']),
-                '${money(item['priceVnd'])} / ${asText(item['unit'])}',
-              ].join(' · ')),
-              trailing: IconButton(tooltip: 'Mua lại — thêm 1 vào giỏ', icon: const Icon(Icons.add_shopping_cart),
-                onPressed: _actionBusy ? null : () => _runAction(() => _add([
-                  {'productId': item['productId'], 'variantId': item['variantId'], 'quantity': 1},
-                ])))),
-          ], trailing: TextButton(onPressed: _actionBusy ? null : _allPurchased, child: const Text('Xem thêm'))),
           if (_personalError != null) Padding(padding: const EdgeInsets.all(8), child: Text(_personalError!)),
         ]),
       ))),
