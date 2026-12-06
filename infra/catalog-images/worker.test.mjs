@@ -102,3 +102,31 @@ test('production PWA can decode public JPEGs without granting browser uploads',a
  const health=await call('/health','GET',undefined,{origin});
  assert.equal(health.headers.get('access-control-allow-origin'),null);
 });
+
+test('popup PNG upload preserves bytes and MIME on public GET and HEAD',async()=>{
+ const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=','base64'));
+ const {upload,call,objects}=setup();
+ const headers={'content-type':'image/png'};
+ assert.equal((await upload(jpeg,headers)).status,400);
+ assert.equal((await upload(png)).status,400);
+ assert.equal((await upload(png.slice(0,-1),headers)).status,400);
+ const huge=png.slice();new DataView(huge.buffer).setUint32(16,2049);
+ assert.equal((await upload(huge,headers)).status,400);
+ assert.equal((await upload(png,{...headers,origin:'https://tando-web-4kk.pages.dev'})).status,403);
+ assert.equal(objects.size,0);
+ const saved=await upload(png,headers);assert.equal(saved.status,201);
+ const {imageKey}=await saved.json();assert.match(imageKey,/^[0-9a-f-]{36}\.png$/);
+ const path='/v1/images/'+imageKey;
+ for(const method of ['GET','HEAD']){
+   const res=await call(path,method,undefined,{origin:'https://tando-web-4kk.pages.dev'});
+   assert.equal(res.status,200);
+   assert.equal(res.headers.get('content-type'),'image/png');
+   assert.equal(res.headers.get('access-control-allow-origin'),'https://tando-web-4kk.pages.dev');
+   assert.equal(res.headers.get('x-content-type-options'),'nosniff');
+   if(method==='GET')assert.deepEqual(new Uint8Array(await res.arrayBuffer()),png);
+ }
+ assert.equal((await call(path.replace(/\.png$/,'.jpg'))).status,404);
+ objects.get('catalog/'+imageKey).httpMetadata.contentType='image/jpeg';
+ assert.equal((await call(path)).status,404);
+ assert.equal((await call(path,'HEAD')).status,404);
+});

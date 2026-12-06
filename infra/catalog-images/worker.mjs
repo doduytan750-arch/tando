@@ -1,11 +1,39 @@
 const API = 'https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build/api/v1/admin/session';
-const KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/;
+const KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png)$/;
 const TOKEN = /^[A-Za-z0-9._~%+=/-]{1,2048}$/;
 const MAX = 2 * 1024 * 1024;
 const noStore={'cache-control':'no-store','x-content-type-options':'nosniff'};
 const json=(body,status=200,renewed)=>Response.json(body,{status,headers:renewed?{...noStore,'x-tando-session':renewed}:noStore});
 const error=(status,code,renewed)=>json({error:code},status,renewed);
 const objectKey=key=>'catalog/'+key;
+const contentTypeFor=key=>key.endsWith('.png')?'image/png':'image/jpeg';
+const pngSignature=[137,80,78,71,13,10,26,10];
+function validPng(bytes) {
+  if(bytes.length<45 || !pngSignature.every((value,i)=>bytes[i]===value)) return false;
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let offset=8, first=true, hasData=false;
+  while(offset+12<=bytes.length) {
+    const length=view.getUint32(offset);
+    const next=offset+12+length;
+    if(next>bytes.length) return false;
+    const type=view.getUint32(offset+4);
+    if(first) {
+      if(type!==0x49484452 || length!==13) return false; // IHDR
+      const width=view.getUint32(offset+8),height=view.getUint32(offset+12);
+      if(width<1||height<1||width>2048||height>2048) return false;
+      first=false;
+    } else if(type===0x49484452) return false;
+    if(type===0x49444154 && length>0) hasData=true; // IDAT
+    if(type===0x49454e44) return length===0&&hasData&&next===bytes.length; // IEND
+    offset=next;
+  }
+  return false;
+}
+function validImage(bytes,type) {
+  if(type==='image/png') return validPng(bytes);
+  const n=bytes.length;
+  return bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff&&bytes[n-2]===0xff&&bytes[n-1]===0xd9;
+}
 
 async function admin(req,transport) {
   const auth=req.headers.get('authorization')??'';
@@ -59,27 +87,28 @@ export function handler(transport=fetch) {
         const checked=await admin(req,transport);
         if(checked.status!==200) return error(checked.status,checked.code);
         renewed=checked.renewed;
-        if(req.headers.get('content-type')?.trim().toLowerCase()!=='image/jpeg') return uploadError(415,'invalid_image');
+        const type=req.headers.get('content-type')?.trim().toLowerCase();
+        if(type!=='image/jpeg'&&type!=='image/png') return uploadError(415,'invalid_image');
         const length=req.headers.get('content-length')??'';
         if(!/^\d{1,7}$/.test(length)) return uploadError(411,'invalid_image');
         const size=Number(length);
         if(size<4||size>MAX) return uploadError(413,'invalid_image');
         const bytes=await bounded(req,size);
-        if(!bytes||bytes[0]!==0xff||bytes[1]!==0xd8||bytes[2]!==0xff||bytes[size-2]!==0xff||bytes[size-1]!==0xd9)
-          return uploadError(400,'invalid_image');
-        const key=crypto.randomUUID()+'.jpg';
+        if(!bytes||!validImage(bytes,type)) return uploadError(400,'invalid_image');
+        const key=crypto.randomUUID()+(type==='image/png'?'.png':'.jpg');
         const stored=await bucket.put(objectKey(key),bytes,{onlyIf:{etagDoesNotMatch:'*'},
-          httpMetadata:{contentType:'image/jpeg',cacheControl:'public, max-age=31536000, immutable'}});
+          httpMetadata:{contentType:type,cacheControl:'public, max-age=31536000, immutable'}});
         if(!stored||stored.size!==size) return uploadError(503,'image_unavailable');
         return json({imageKey:key},201,renewed);
       }
       const key=url.pathname.startsWith('/v1/images/')?url.pathname.slice('/v1/images/'.length):'';
       if(KEY.test(key)&&['GET','HEAD'].includes(req.method)){
         const obj=req.method==='HEAD'?await bucket.head(objectKey(key)):await bucket.get(objectKey(key));
-        if(!obj || obj.httpMetadata?.contentType!=='image/jpeg') return error(404,'not_found');
+        const type=contentTypeFor(key);
+        if(!obj || obj.httpMetadata?.contentType!==type) return error(404,'not_found');
         return new Response(req.method==='HEAD'?null:obj.body,{headers:{
-          'content-type':'image/jpeg','cache-control':'public, max-age=31536000, immutable',
-          // Public immutable JPEGs may be decoded by the production web app.
+          'content-type':type,'cache-control':'public, max-age=31536000, immutable',
+          // Public immutable raster images may be decoded by the production web app.
           // Keep upload authorization and all other routes unchanged.
           'access-control-allow-origin':'https://tando-web-4kk.pages.dev',
           'x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox",

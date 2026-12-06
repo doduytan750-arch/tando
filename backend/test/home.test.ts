@@ -190,3 +190,21 @@ test("main auth router recognizes all homepage endpoints before touching storage
     }
   }finally{server.close();await once(server,"close");await db.$disconnect();}
 });
+
+test("transparent popup references accept PNG only for popups and verify the matching MIME",async t=>{
+  const png=image.replace(/\.jpg$/,".png");
+  const base=emptyHome();
+  const popup={...schedule,id:"alpha",title:"Transparent",description:"",imageKey:png,buttonLabel:"",action:{type:"none"},cooldownSeconds:60};
+  assert.equal(parseHome({...base,popups:[popup]}).popups[0].imageKey,png);
+  assert.throws(()=>parseHome({...base,banners:[{...schedule,id:"b",title:"b",imageKey:png,action:{type:"none"}}]}),ApiError);
+  assert.throws(()=>parseHome({...base,popups:[{...popup,imageKey:png+"\n"}]}),ApiError);
+  let wrong=false;
+  t.mock.method(globalThis,"fetch",async (input:unknown)=>{
+    const type=String(input).endsWith(".png")&&!wrong?"image/png":"image/jpeg";
+    return new Response(null,{status:200,headers:{"content-type":type}});
+  });
+  await verifyImages([image,png]);
+  wrong=true;
+  await assert.rejects(verifyImages([png]),ApiError);
+  await assert.rejects(verifyImages(["../private.png"]),ApiError);
+});

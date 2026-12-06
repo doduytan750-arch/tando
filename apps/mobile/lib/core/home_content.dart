@@ -58,8 +58,21 @@ String _id(Object? value) {
   }
   return value;
 }
-String _image(Object? value) => CatalogImages.valid(value)
-  ? value as String : _invalid('Chọn ảnh hợp lệ trước khi lưu.');
+String _image(Object? value, {bool popup = false}) =>
+  CatalogImages.valid(value) && (popup || (value as String).endsWith('.jpg'))
+    ? value as String : _invalid('Chọn ảnh hợp lệ trước khi lưu.');
+
+/// The customer projection preserves a text fallback for older clients.
+/// Only the new client resolves the optional transparent artwork reference.
+HomeMap _customerPopup(Object? value) {
+  final map = _map(value);
+  if (!map.containsKey('transparentImageKey')) return _item(map, 'popup');
+  final key = map['transparentImageKey'];
+  if (map['imageKey'] != null || !CatalogImages.valid(key) || !(key as String).endsWith('.png')) {
+    return _invalid('Ảnh popup không hợp lệ.');
+  }
+  return _item({...map, 'imageKey': key}, 'popup');
+}
 String? _utc(Object? value) {
   if (value == null) return null;
   if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$').hasMatch(value)) {
@@ -90,7 +103,7 @@ HomeMap _item(Object? value, String kind) {
   final item = <String, dynamic>{
     'id': _id(m['id']), 'title': _text(m['title'], 120, min: kind == 'hero' ? 0 : 1),
     'enabled': _bool(m['enabled']), 'startAt': start, 'endAt': end,
-    'imageKey': kind == 'popup' && m['imageKey'] == null ? null : _image(m['imageKey']),
+    'imageKey': kind == 'popup' && m['imageKey'] == null ? null : _image(m['imageKey'], popup: kind == 'popup'),
   };
   if (kind == 'promotions') {
     item['album'] = _unique(_list(m['album'], 10).map(_image).toList(), (v) => v);
@@ -275,10 +288,10 @@ class CustomerHomeSnapshot {
       return v as String;
     }).toList(), (v) => v);
     List<HomeMap> content(String kind) => _unique(
-      _list(m[homeLists[kind]], homeLimits[kind]!).map((v) => _item(v, kind)).toList(),
+      _list(m[homeLists[kind]], homeLimits[kind]!).map((v) => kind == 'popup' ? _customerPopup(v) : _item(v, kind)).toList(),
       (v) => v['id'] as String);
     final banners = content('hero'), promotions = content('promotions');
-    final popup = m['popup'] == null ? null : _item(m['popup'], 'popup');
+    final popup = m['popup'] == null ? null : _customerPopup(m['popup']);
     final popups = m.containsKey('popups') ? content('popup') : <HomeMap>[?popup];
     if (m.containsKey('popups') &&
         (popups.isEmpty ? popup != null : popup == null || jsonEncode(popup) != jsonEncode(popups.first))) {

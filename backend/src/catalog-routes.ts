@@ -16,6 +16,7 @@ function canonicalSku(value:string) {
     .replace(/[a-z]/g,c=>c.toUpperCase());
 }
 const imagePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/;
+const popupImagePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/;
 const imageOrigin = "https://tando-catalog-images.tando-release-vn.workers.dev";
 function imageKey(body:Record<string,unknown>) {
   if(body.imageKey===undefined || body.imageKey===null) return body.imageKey as undefined|null;
@@ -30,9 +31,11 @@ export async function verifyImages(keys: (string|null|undefined)[]) {
     // Each bounded batch gets a fresh deadline, including large homepage publications.
     const signal=AbortSignal.timeout(8000);
     const found=await Promise.all(unique.slice(i,i+8).map(async key=>{
+      if(key.length!==40 || (!imagePattern.test(key)&&!popupImagePattern.test(key))) return false;
+      const type=key.endsWith('.png')?'image/png':'image/jpeg';
       try {
         const r=await fetch(imageOrigin+"/v1/images/"+key,{method:"HEAD",redirect:"manual",signal});
-        return r.status===200 && r.headers.get("content-type")==="image/jpeg";
+        return r.status===200 && r.headers.get("content-type")===type;
       } catch { throw new ApiError(503,"image_unavailable"); }
     }));
     if(found.some(v=>!v)) throw new ApiError(400,"invalid_image");

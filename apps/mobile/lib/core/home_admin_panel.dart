@@ -10,11 +10,11 @@ import 'ui_feedback.dart';
 
 class HomeAdminPanel extends StatefulWidget {
   const HomeAdminPanel({super.key, required this.api, required this.token, required this.sessionError,
-    this.upload = CatalogImages.pickAndUpload});
+    this.upload});
   final AuthApi api;
   final String token;
   final ValueChanged<AuthFailure> sessionError;
-  final HomeImageUpload upload;
+  final HomeImageUpload? upload;
 
   @override
   State<HomeAdminPanel> createState() => _HomeAdminPanelState();
@@ -165,7 +165,8 @@ class _HomeAdminPanelState extends State<HomeAdminPanel> {
     if (index == null && list.length >= homeLimits[kind]!) return;
     final value = await Navigator.of(context).push<HomeMap>(MaterialPageRoute(builder: (_) =>
       HomeItemEditor(kind: kind, initial: index == null ? null : list[index],
-        promotions: _draft!.promotions, catalog: _catalog, upload: widget.upload,
+        promotions: _draft!.promotions, catalog: _catalog,
+        upload: widget.upload ?? (kind == 'popup' ? CatalogImages.pickPopupAndUpload : CatalogImages.pickAndUpload),
         validate: (item) {
           final candidate = _candidate(kind, index, item);
           return candidate.items(kind)[index ?? candidate.items(kind).length - 1];

@@ -80,6 +80,14 @@ Future<void> tapVisible(WidgetTester tester, Finder finder, {double delta = 150}
   await tester.pumpAndSettle();
 }
 void main() {
+  test('transparent artwork can be saved for a popup, not a banner or promotion', () {
+    final png = fixtureImage.replaceFirst('.jpg', '.png');
+    final draft = HomeDraft.empty();
+    draft.popups.add({...popup(), 'imageKey': png, 'description': '', 'buttonLabel': '', 'action': {'type': 'none'}});
+    expect(draft.copy().popups.single['imageKey'], png);
+    draft.promotions.add({...promotion(), 'imageKey': png});
+    expect(draft.copy, throwsFormatException);
+  });
   test('Vietnam time is independent of device zone and rejects invalid calendar dates', () {
     expect(homeParseVietnamTime('2026-12-03 00:30'), '2026-12-02T17:30:00.000Z');
     expect(homeVietnamTime('2026-12-02T17:30:00.000Z'), '2026-12-03 00:30');

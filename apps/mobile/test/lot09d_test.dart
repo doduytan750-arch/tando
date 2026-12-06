@@ -139,6 +139,21 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  test('transparent popup projection resolves PNG while retaining old JPG support', () {
+    final fixture = HomeFixture(() => Duration.zero, multi: true);
+    final payload = fixture.payload();
+    final png = image.replaceFirst('.jpg', '.png');
+    final alpha = {...popup(), 'transparentImageKey': png};
+    final legacy = {...popup(), 'id': 'second', 'imageKey': image};
+    payload['popup'] = alpha;
+    payload['popups'] = [alpha, legacy];
+    final snapshot = CustomerHomeSnapshot.fromJson(payload);
+    expect(snapshot.popups.map((item) => item['imageKey']), [png, image]);
+    final invalid = {...alpha, 'transparentImageKey': image};
+    payload['popup'] = invalid;
+    payload['popups'] = [invalid, legacy];
+    expect(() => CustomerHomeSnapshot.fromJson(payload), throwsFormatException);
+  });
   test('rejects inconsistent active blocks and expired campaigns', () {
     final api = HomeFixture(() => Duration.zero);
     final raw = api.payload();

@@ -10,7 +10,10 @@ Future<AuthReply> uploadCatalogImage(String origin, String token,
       final request = await client.postUrl(Uri.parse('$origin/v1/images'));
       request.followRedirects = false;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      request.headers.contentType = ContentType('image', 'jpeg');
+      const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      final png = bytes.length >= pngSignature.length &&
+        List.generate(pngSignature.length, (i) => bytes[i] == pngSignature[i]).every((match) => match);
+      request.headers.contentType = ContentType('image', png ? 'png' : 'jpeg');
       request.contentLength = bytes.length;
       request.add(bytes);
       final response = await request.close();
