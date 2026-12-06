@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrderStatusHistory, Prisma, PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
+import { customerPriceAccess, priceProjection, requireCustomerPrice, requirePriceApproval, supportsHiddenPrices } from "./price-access";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, optionalField } from "./request-fields";
 import { notifyNewOrder } from "./notification-routes";
@@ -151,8 +152,11 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
   const notes=optionalField(b,"notes",1000)??null;
   const hash=createHash("sha256").update(JSON.stringify([addressId,wantsInvoice,notes])).digest("hex");
   return withOrderCode(code => db.$transaction(async tx=>{
+      // A committed, exact replay returns only the customer's historical receipt.
+      // Approval is required before quoting or writing any new order.
       const previous=await existing(tx,customerId,revision,hash);
       if(previous) return previous;
+      await requireCustomerPrice(tx,customerId);
       const cart=await readCart(tx,customerId);
       checkVersion(cart,revision);
       if(!cart.lines.length) return bad("cart_empty");
@@ -228,16 +232,23 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
     const allowed=cartRoute?["GET","PUT"]:checkoutRoute||searchRoute||purchasedRoute||detail?.[2]?["POST"]:["GET"];
     if(!allowed.includes(method)){res.setHeader("Allow",allowed.join(", "));throw new ApiError(405,"method_not_allowed");}
     if(cartRoute){
-      if(method==="GET") send(res,200,{cart:present(await readCart(db,customerId))});
+      if(method==="GET"){
+        const data=await db.$transaction(async tx=>{
+          const access=await requireCustomerPrice(tx,customerId);
+          return {cart:present(await readCart(tx,customerId)),...access};
+        });
+        send(res,200,data);
+      }
       else {
         const b=await json(req);keys(b,["version","items"]);
         const expected=version(b.version),refs=parseRefs(b.items);
-        const cart=await db.$transaction(async tx=>{
+        const result=await db.$transaction(async tx=>{
+          const access=await requireCustomerPrice(tx,customerId);
           const previous=await readCart(tx,customerId);checkVersion(previous,expected);
           const lines=await quote(tx,refs,previous.lines);
-          return saveCart(tx,customerId,previous,lines);
+          return {cart:present(await saveCart(tx,customerId,previous,lines)),...access};
         });
-        send(res,200,{cart:present(cart)});
+        send(res,200,result);
       }
     } else if(checkoutRoute){
       const order=await checkout(db,customerId,user.id,await json(req));
@@ -246,7 +257,9 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
     } else if(purchasedRoute){
       const b=await json(req);keys(b,["offset"]);
       if(typeof b.offset!=="number"||!Number.isSafeInteger(b.offset)||b.offset<0||b.offset>1000000) return bad();
-      send(res,200,await purchasedProducts(db,customerId,b.offset));
+      const access=await customerPriceAccess(db,customerId);
+      if(!supportsHiddenPrices(req))requirePriceApproval(access);
+      send(res,200,priceProjection(await purchasedProducts(db,customerId,b.offset),access));
     } else if(searchRoute||listRoute){
       let offset=0;
       let delivering=false;
@@ -277,6 +290,7 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
       } else {
         const b=await json(req);keys(b,["version"]);const expected=version(b.version);
         const result=await db.$transaction(async tx=>{
+          const access=await requireCustomerPrice(tx,customerId);
           const o=await tx.order.findFirst({where:{id,customerId},include:orderInclude});
           if(!o) throw new ApiError(404,"not_found");
           const previous=await readCart(tx,customerId);checkVersion(previous,expected);
@@ -298,7 +312,7 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
             if(match) match.quantity+=ref.quantity;else refs.push(ref);
           }
           const lines=await quote(tx,refs,previous.lines);
-          return {cart:present(await saveCart(tx,customerId,previous,lines)),skipped};
+          return {cart:present(await saveCart(tx,customerId,previous,lines)),skipped,...access};
         });
         send(res,200,result);
       }

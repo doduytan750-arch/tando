@@ -20,6 +20,8 @@ class AuthFailure implements Exception {
     'activation_expired' => 'Yêu cầu kích hoạt đã hết hạn. Liên hệ quản trị để mở lại.',
     'customer_already_linked' => 'Khách đã có tài khoản. Tải lại hồ sơ.',
     'customer_changed' || 'customer_conflict' => 'Hồ sơ đã thay đổi hoặc yêu cầu bị trùng. Tải lại dữ liệu.',
+    'price_approval_required' => 'Tài khoản đang chờ duyệt xem giá. Vui lòng liên hệ Tân Đô.',
+    'price_access_not_ready' => 'Chưa sẵn sàng quản lý quyền xem giá. Vui lòng thử lại.',
     'direct_sales_not_ready' => 'Chưa sẵn sàng bán hàng trực tiếp. Vui lòng thử lại.',
     'try_later' => 'Thao tác quá nhiều. Hãy thử lại sau.',
     'invalid_field' || 'invalid_email' || 'invalid_otp' || 'invalid_coordinates' ||
@@ -80,8 +82,20 @@ class AuthReply {
   final String? token;
 }
 
+typedef PriceAccess = (bool, int);
+
+PriceAccess? priceAccessFrom(Map data) {
+  if (!data.containsKey('canViewPrice') && !data.containsKey('priceAccessRevision')) return null;
+  final enabled = data['canViewPrice'], revision = data['priceAccessRevision'];
+  if (enabled is! bool || revision is! int || revision < 0 || revision > 2147483647) {
+    throw const AuthFailure('invalid_response');
+  }
+  return (enabled, revision);
+}
+
 class AuthAccount {
-  const AuthAccount({required this.id, required this.email, required this.role});
+  const AuthAccount({required this.id, required this.email, required this.role, this.priceAccess});
+  final PriceAccess? priceAccess;
   final String id;
   final String email;
   final String role;
@@ -93,7 +107,7 @@ class AuthAccount {
       throw const AuthFailure('invalid_response');
     }
     return AuthAccount(id: user['id'] as String, email: user['email'] as String,
-        role: user['role'] as String);
+        role: user['role'] as String, priceAccess: priceAccessFrom(user));
   }
 }
 

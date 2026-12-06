@@ -77,6 +77,7 @@ class TandoAuthApi implements AuthApi {
         }
         req.followRedirects = false;
         req.headers.set('X-Tando-Client', 'android');
+        req.headers.set('X-Tando-Price-View', '1');
         req.headers.set(HttpHeaders.acceptHeader, 'application/json');
         if (token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         if (body != null) {

@@ -16,6 +16,11 @@ class TursoGateTests(unittest.TestCase):
 
     def test_exact_owner_commands(self):
         self.assertEqual(turso_gate.authorize(*self.owner("/turso inspect " + SHA))[0], "inspect")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-price-access " + SHA + " backup-confirmed"))[0], "migrate-price-access")
+        self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-price-access " + SHA))[0], "verify-price-access")
+        for cmd in ["/turso migrate-price-access " + SHA, "/turso migrate-price-access " + HEAD + " backup-confirmed", "/turso verify-price-access " + HEAD]:
+            with self.assertRaises(RuntimeError):
+                turso_gate.authorize(*self.owner(cmd))
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-packs " + SHA + " backup-confirmed"))[0], "migrate-packs")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso verify-packs " + SHA))[0], "verify-packs")
         self.assertEqual(turso_gate.authorize(*self.owner("/turso migrate-home " + SHA + " backup-confirmed"))[0], "migrate-home")

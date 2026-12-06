@@ -12,13 +12,21 @@ class CrmFixture implements AuthApi {
     'id':'buyer','code':'KH-QA','name':'Khách mẫu','storeName':'','phone':'000','email':'qa@example.invalid',
     'lastPurchaseAt':null,'monthVnd':'10000','lifetimeVnd':'20000','completedOrders':2,
     'active':true,'addresses':<Map<String,dynamic>>[],'invoice':null,
+    'canViewPrice':false,'priceAccessRevision':0,
   };
   @override
   Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
     expect(token,'fixture.signed');
     calls.add(path);
     if(path.endsWith('/customers/search'))return AuthReply({'customers':[customer,...extraCustomers],'nextOffset':null});
-    if(path.endsWith('/customers/buyer'))return AuthReply({'customer':customer});
+    if(path.endsWith('/customers/buyer'))return AuthReply({'customer':Map<String,dynamic>.of(customer)});
+    if(path.endsWith('/customers/buyer/price-access')){
+      expect(method,'POST');
+      expect(body?['revision'],customer['priceAccessRevision']);
+      customer['canViewPrice']=body?['approved'];
+      customer['priceAccessRevision']=(customer['priceAccessRevision'] as int)+1;
+      return AuthReply({'customer':Map<String,dynamic>.of(customer)});
+    }
     if(path.endsWith('/customers/buyer/orders'))return const AuthReply({'orders':[],'nextOffset':null});
     if(path.endsWith('/customers/buyer/skus'))return const AuthReply({'skus':[],'nextOffset':null});
     if(path.endsWith('/catalog/products/search'))return const AuthReply({'products':[{'id':'p1','name':'Sản phẩm thử','sku':'P1','active':true}],'nextOffset':null});
@@ -48,6 +56,22 @@ void main(){
     expect(find.text('Email: qa@example.invalid'),findsOneWidget);
     await tester.tap(find.text('SKU đã mua'));await tester.pumpAndSettle();
     expect(api.calls,contains('/api/v1/admin/customers/buyer/skus'));
+  });
+  testWidgets('CRM approval switch changes yellow dot to green after confirmed write',(tester)async{
+    final api=CrmFixture();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:AdminCrmPanel(
+      client:AdminOrderClient(api,'fixture.signed'),sessionError:(_)=>fail('session'),openOrder:(_)=>fail('order')))));
+    await tester.pumpAndSettle();
+    final dot=find.byKey(const ValueKey('price-status:buyer'));
+    expect(tester.widget<Icon>(dot).color,Colors.amber);
+    await tester.tap(find.text('Khách mẫu'));await tester.pumpAndSettle();
+    final toggle=find.widgetWithText(SwitchListTile,'Cho phép xem giá');
+    await tester.scrollUntilVisible(toggle,160,scrollable:find.byType(Scrollable).first);
+    expect(tester.widget<SwitchListTile>(toggle).value,isFalse);
+    await tester.tap(toggle);await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value,isTrue);
+    await tester.pageBack();await tester.pumpAndSettle();
+    expect(tester.widget<Icon>(dot).color,Colors.green);
   });
   testWidgets('customer list cards stay compact with long data and different contacts', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360,900));

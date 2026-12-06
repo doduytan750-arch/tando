@@ -115,13 +115,36 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   String? addressId,error;
   bool wantsInvoice = false,busy = false;
   final notes = TextEditingController();
-  Map<String,Object?>? pending;
+  late final CheckoutAttempt _checkout = _manager?.checkoutAttempt ?? CheckoutAttempt();
+  Map<String,Object?>? get pending => _checkout.pending;
   @override
-  void initState() { super.initState(); load(); }
+  void initState() {
+    super.initState();
+    _checkout.addListener(_checkoutChanged);
+    load();
+  }
+  void _checkoutChanged() {
+    if (!mounted) return;
+    setState(() {});
+    // An older cart widget may have submitted the request before a permission
+    // remount. Once it settles, the new cart can reconcile from the server.
+    if (!busy && !_checkout.sending && pending == null && cart == null) load();
+  }
   @override
-  void dispose() { notes.dispose(); super.dispose(); }
+  void dispose() {
+    _checkout.removeListener(_checkoutChanged);
+    if (_manager == null) {
+      _checkout.close();
+      _checkout.dispose();
+    }
+    notes.dispose();
+    super.dispose();
+  }
   void fail(Object e, {bool operation = false}) {
     if (!mounted) return;
+    if(e is AuthFailure&&e.code=='price_approval_required'){
+      setState((){cart=null;error=authMessage(e);});
+    }
     if (operation) {
       tandoToast(context, authMessage(e), error: true);
     } else {
@@ -159,7 +182,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   SessionManager? get _manager => widget.client.api is SessionManager ? widget.client.api as SessionManager : null;
   Future<void> openDraft() async {
     final manager=_manager;
-    if(manager==null||manager.offline==null||pending!=null)return;
+    if(manager==null||manager.offline==null||manager.canViewPrice==false||pending!=null)return;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
       manager:manager,token:widget.client.token,sessionError:widget.sessionError,readOnlineCart:()async{
         // Force an online read; never trust a cached cart revision or price.
@@ -214,26 +237,29 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   }
 
   Future<void> submit() async {
-    if (busy) return;
-    if (pending == null) {
+    if (busy || _checkout.sending) return;
+    final Map<String,Object?> payload;
+    final exact = pending;
+    if (exact != null) {
+      payload = exact;
+    } else {
       if (cart == null || lines.isEmpty || addressId == null || lines.any((l) => l['available'] != true)) return;
-      pending = {'version':cart!['version'],'addressId':addressId,'invoice':wantsInvoice,'notes':notes.text.trim()};
+      payload = {'version':cart!['version'],'addressId':addressId,'invoice':wantsInvoice,'notes':notes.text.trim()};
     }
     setState(() {busy = true;error = null;});
     try {
-      final order = row((await widget.client.call('cart/checkout',method:'POST',body:pending)).data['order']);
+      final order = await _checkout.submit(payload,(exact)async =>
+        row((await widget.client.call('cart/checkout',method:'POST',body:exact)).data['order']));
       if (!mounted) return;
-      pending = null;
       notes.clear();
       setState(() {cart=null; wantsInvoice=false; addressId=null;});
       tandoToast(context, 'Đã gửi đơn ${asText(order['code'])}.');
       widget.openOrders();
     } catch (e) {
       if (!mounted) return;
-      // Keep the exact revision and payload on ambiguous network/server failures.
-      if (e is AuthFailure && e.status >= 400 && e.status < 500) pending = null;
+      // CheckoutAttempt retains the exact payload even if this view was
+      // disposed before the server answered.
       fail(e, operation: true);
-      if (pending != null) setState(() => error = 'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.');
     } finally { if (mounted) {setState(() => busy = false);retainedFinished();} }
   }
   @override
@@ -245,8 +271,12 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
     return ListView(padding: const EdgeInsets.all(16),children: [
       if (busy) const LinearProgressIndicator(),
       if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
-      if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
-      if (_manager?.offline!=null && pending==null) OutlinedButton.icon(onPressed:openDraft,
+      if (pending != null) ...[
+        Text(_checkout.sending?'Đang xác nhận đơn hàng.':
+          'Chưa xác nhận được kết quả. Hãy gửi lại đúng yêu cầu này để tránh trùng đơn.'),
+        FilledButton(onPressed: busy || _checkout.sending ? null : submit,child: const Text('Thử lại gửi đơn')),
+      ],
+      if (_manager?.offline!=null && _manager?.canViewPrice!=false && pending==null) OutlinedButton.icon(onPressed:openDraft,
         icon:const Icon(Icons.edit_note),label:const Text('Giỏ nháp offline')),
       if (pending == null) TextButton.icon(onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),
@@ -431,7 +461,7 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
     finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> add(Map<String,dynamic> item)async{
-    if(busy||item['available']!=true){
+    if(busy||item['available']!=true||item['priceVnd'] is! int){
       return;
     }
     setState(()=>busy=true);
@@ -452,8 +482,8 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
       if(!busy&&error==null&&products.isEmpty)const Text('Chưa có sản phẩm đã mua.'),
       for(final p in products)Card(child:ListTile(
         title:Text(asText(p['name'])),
-        subtitle:Text('${p['sku']}${asText(p['variantName']).isEmpty?'':' · ${p['variantName']}'}\nĐã mua: ${p['quantity']} ${p['unit']}\n${p['available']==true?'${money(p['priceVnd'])} / ${p['unit']}':'Không còn bán'}'),
-        trailing:IconButton(tooltip:'Thêm 1 vào giỏ',onPressed:busy||p['available']!=true?null:()=>add(p),
+        subtitle:Text('${p['sku']}${asText(p['variantName']).isEmpty?'':' · ${p['variantName']}'}\nĐã mua: ${p['quantity']} ${p['unit']}\n${p['available']==true?(p['priceVnd']==null?'Chờ duyệt xem giá':'${money(p['priceVnd'])} / ${p['unit']}'):'Không còn bán'}'),
+        trailing:IconButton(tooltip:'Thêm 1 vào giỏ',onPressed:busy||p['available']!=true||p['priceVnd'] is! int?null:()=>add(p),
           icon:const Icon(Icons.add_shopping_cart)),
       )),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),

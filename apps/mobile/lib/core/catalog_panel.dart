@@ -13,7 +13,8 @@ import 'admin_pack_dialog.dart';
 typedef CatalogCall = Future<AuthReply> Function(String path, {String method, Map<String, Object?>? body});
 
 String money(Object? value) {
-  final digits = value is int ? value.toString() : '0';
+  if (value is! int) return '—';
+  final digits = value.toString();
   final parts = <String>[];
   for (var end = digits.length; end > 0; end -= 3) {
     parts.insert(0, digits.substring(end < 3 ? 0 : end - 3, end));
@@ -40,13 +41,16 @@ String itemId(Map<String, dynamic> value) {
 }
 String asText(Object? value) => value?.toString() ?? '';
 String priceRange(Map<String, dynamic> product) =>
-  product['minPriceVnd'] == product['maxPriceVnd']
+  product['minPriceVnd'] is! int || product['maxPriceVnd'] is! int
+    ? (product['offlinePriceHidden']==true?'Giá khi kết nối':'Chờ duyệt xem giá')
+    : product['minPriceVnd'] == product['maxPriceVnd']
     ? money(product['minPriceVnd'])
     : '${money(product['minPriceVnd'])} – ${money(product['maxPriceVnd'])}';
 
 String packPriceLabel(Map<String,dynamic> product){
   final prices=<String,(int,int)>{};
   for(final pack in catalogPackRows(product)){
+    if(pack['priceVnd'] is! int)continue;
     final unit=pack['unit'] as String,price=pack['priceVnd'] as int;
     final old=prices[unit];
     prices[unit]=(old==null||price<old.$1?price:old.$1,old==null||price>old.$2?price:old.$2);
@@ -304,7 +308,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
       final detail = product;
       await showDialog<void>(context: context, barrierDismissible: false,
         builder: (_) => ProductCartDialog(product: detail, onAdd: widget.onAdd!,
-          onDraft: _offline==null?null:(items)=>_saveDraft(detail,items), draftOnly:draftOnly,
+          onDraft: _offline==null||_manager?.canViewPrice==false?null:(items)=>_saveDraft(detail,items), draftOnly:draftOnly,
           sessionError: widget.sessionError));
     } else {
       final detail = product;
@@ -381,7 +385,7 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
     if (_blocked || widget.onAdd == null) {
       return;
     }
-    if (product['hasVariants'] == true || catalogPackRows(product).isNotEmpty) {
+    if (product['minPriceVnd'] is! int || product['hasVariants'] == true || catalogPackRows(product).isNotEmpty) {
       await _open(product);
       return;
     }
@@ -553,9 +557,9 @@ class _CatalogPanelState extends State<CatalogPanel> with RetainedReads<CatalogP
             '${internalCatalogSku(p['sku']) && p['hasVariants'] == true ? '' : '${asText(p['sku'])} · '}${asText(p['groupName'])}${p['hasVariants'] == true ? ' · Có phân loại' : ''}'
             '${p['active'] == false ? ' · Ngừng bán' : ''}'),
           trailing: widget.quick ? Row(mainAxisSize:MainAxisSize.min,children:[
-            if(_offline!=null) IconButton(tooltip:'Lưu nháp',onPressed:_blocked?null:()=>_open(p),
+            if(_offline!=null && _manager?.canViewPrice!=false) IconButton(tooltip:'Lưu nháp',onPressed:_blocked?null:()=>_open(p),
               icon:const Icon(Icons.edit_note)),
-            IconButton(tooltip: 'Thêm nhanh', onPressed: _blocked ? null : () => _quickAdd(p),
+            IconButton(tooltip: 'Thêm nhanh', onPressed: _blocked || p['minPriceVnd'] is! int ? null : () => _quickAdd(p),
               icon: const Icon(Icons.add_shopping_cart)),
           ]) : Icon(widget.admin ? Icons.edit_outlined : Icons.chevron_right),
           onTap: _blocked ? null : () => _open(p),
@@ -860,6 +864,8 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
   final Map<(String,String?),int> quantities = {};
   bool busy = false;
   bool get variants => widget.product['hasVariants'] == true;
+  bool get canOrder => !widget.draftOnly && widget.product['minPriceVnd'] is int;
+  bool get canDraft => widget.onDraft!=null && (canOrder || widget.draftOnly);
   void change((String,String?) id, int delta) {
     setState(() {
       final next = (quantities[id] ?? 0) + delta;
@@ -867,7 +873,7 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
     });
   }
   Future<void> add({bool draft=false}) async {
-    if (busy || (draft && widget.onDraft==null) || (!draft && widget.draftOnly)) return;
+    if (busy || (draft ? !canDraft : !canOrder)) return;
     setState(() => busy = true);
     try {
       await (draft?widget.onDraft!:widget.onAdd)([
@@ -890,8 +896,8 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
     crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(label, style: Theme.of(context).textTheme.titleSmall),
       if (packNote.isNotEmpty) catalogPackHint(context, packNote),
-      Row(children: [
-        Expanded(child: Text(unit==null?money(price):'${money(price)} / $unit', style: catalogPriceStyle(context))),
+      if(canOrder||canDraft) Row(children: [
+        Expanded(child: Text(price==null?'Giá khi kết nối':unit==null?money(price):'${money(price)} / $unit', style: catalogPriceStyle(context))),
         IconButton(tooltip: 'Giảm số lượng', onPressed: busy || (quantities[id] ?? 0) == 0 ? null : () => change(id,-1),
           icon: const Icon(Icons.remove_circle_outline)),
         Text('${quantities[id] ?? 0}'),
@@ -919,7 +925,7 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
           Center(child: CatalogImage(imageKey: p['imageKey'], size: 180)),
           Text(priceRange(p), style: catalogPriceStyle(context, base: Theme.of(context).textTheme.titleLarge)),
           Text('Đơn vị: ${asText(p['unit'])}'),
-          if(widget.draftOnly) const Text('Mất kết nối · Giá tham khảo, chỉ lưu nháp.'),
+          if(widget.draftOnly) const Text('Mất kết nối · Giá khi kết nối lại.'),
           if (catalogPackNote(p).isNotEmpty) catalogPackHint(context, catalogPackNote(p)),
           if (catalogDescription(p).isNotEmpty) Text(catalogDescription(p)),
           const Divider(),
@@ -948,9 +954,9 @@ class _ProductCartDialogState extends State<ProductCartDialog> {
       ))),
       actions: [
         TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('Đóng')),
-        if(widget.onDraft!=null) OutlinedButton(onPressed:busy||!quantities.values.any((q)=>q>0)?null:()=>add(draft:true),
+        if(canDraft) OutlinedButton(onPressed:busy||!quantities.values.any((q)=>q>0)?null:()=>add(draft:true),
           child:const Text('Lưu nháp')),
-        if(!widget.draftOnly) FilledButton(onPressed: busy || !quantities.values.any((q) => q > 0) ? null : ()=>add(),
+        if(canOrder) FilledButton(onPressed: busy || !quantities.values.any((q) => q > 0) ? null : ()=>add(),
           child: const Text('Thêm vào giỏ')),
       ],
     ));

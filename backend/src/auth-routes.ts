@@ -12,6 +12,7 @@ import { manualCustomerRoutes } from "./manual-customer-routes";
 import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, authenticatedAccount, publicAccount } from "./accounts";
+import { publicSessionAccount } from "./price-access";
 import { loginBudget, loginStageRetry, traceAuth, transientAccount, transientProvider } from "./auth-diagnostics";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, native, sessionToken, setClientSession } from "./neon-auth";
 
@@ -114,8 +115,9 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
               catch { /* Never expose a rejected browser credential. */ }
               throw new ApiError(403, "wrong_role");
             }
+            const account = await step("local_account", () => within(() => publicSessionAccount(db,user)));
             setClientSession(req, res, credential);
-            send(res, 200, {user: publicAccount(user)});
+            send(res, 200, {user: account});
           });
           return true;
         }
@@ -168,7 +170,7 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
       return true;
     }
     if (route === "/api/v1/me") {
-      send(res, 200, {user: publicAccount(user)});
+      send(res, 200, {user: await publicSessionAccount(db,user)});
       return true;
     }
     const customer = await db.customer.findUnique({where: {userId: user.id}, select: profileSelect});
