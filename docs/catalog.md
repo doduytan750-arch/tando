@@ -46,7 +46,7 @@ UAT are still required. No real customer data or live writes in CI.
 ## Product images — private R2, separate from APK releases
 Use `tando-product-images` (new dedicated private bucket; the existing release bucket is untouched).
 Production Worker `tando-catalog-images` with only native R2 binding IMAGES. No new credentials,
-R2 public endpoint or preview. POST /v1/images accepts bounded JPEG (2 MiB) only after fresh
+R2 public endpoint or preview. POST /v1/images accepts bounded JPEG and PNG (2 MiB) only after fresh
 backend /admin/session validation over the exact pinned production HTTPS API origin. Reject
 redirects, cookies and non-admins; never log session tokens. Native Android file picker
 downsamples/re-encodes, removes metadata, requires no broad storage permission. Worker writes
@@ -93,3 +93,8 @@ issues or artifacts. If counts are nonzero, identify the matching records privat
 Turso console before planning a repair. A clean result rules out the audited stored-data
 conditions at that snapshot; it does not reproduce the user's unsaved Flutter form or
 verify an installed APK. No SQL input, schema changes, data changes, release or deployment.
+
+### Transparent popup artwork (popup-only fix)
+- Admin popup picker preserves alpha by re-encoding to PNG; if needed it reduces dimensions to fit the existing 2 MiB cap. Non-popup uploads and opaque JPEGs retain the JPEG path.
+- Worker serves immutable .png objects with image/png and validates bounded PNG framing and dimensions. Backend allows PNG only for popup references, verifies the exact matching MIME, and projects a legacy text-only fallback plus transparentImageKey for newer Customer clients. Existing JPGs and published drafts remain supported.
+- Production sequence after merged main CI: deploy the existing image Worker from exact main (no preview); verify health, unauthenticated write rejection and live PNG GET/HEAD after an authorized upload. Deploy API, then Customer PWA and signed Customer/Admin APKs via the existing production procedure. Update Admin before editing PNG drafts; old Customer APKs receive readable text instead of failing the homepage. No migration. Re-upload original transparent art only after the rollout; existing flattened JPEGs cannot recover alpha.

@@ -49,8 +49,9 @@ function unique<T>(values:T[],identity:(v:T)=>string):T[]{
   return values;
 }
 const imagePattern=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/;
-function image(value:unknown):string{
-  if(typeof value!=="string"||!imagePattern.test(value))return invalid();
+const popupImagePattern=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/;
+function image(value:unknown,popup=false):string{
+  if(typeof value!=="string"||value.length!==40||(!imagePattern.test(value)&&!(popup&&popupImagePattern.test(value))))return invalid();
   return value;
 }
 function instant(value:unknown):string|null{
@@ -90,13 +91,13 @@ export function parseHome(raw:unknown):HomeContent{
   const promotions=unique(array(b.promotions,20,value=>{
     const x=record(value);keys(x,["id","title","imageKey","album","description","enabled","startAt","endAt"]);
     return {...schedule(x),id:homeId(x.id),title:field(x,"title",120),imageKey:image(x.imageKey),
-      album:unique(array(x.album,10,image),v=>v),description:field(x,"description",4000)};
+      album:unique(array(x.album,10,value=>image(value)),v=>v),description:field(x,"description",4000)};
   }),v=>v.id);
   const popups=unique(array(b.popups,8,value=>{
     const x=record(value);keys(x,["id","title","imageKey","description","buttonLabel","action","cooldownSeconds","enabled","startAt","endAt"]);
     const a=action(x.action),buttonLabel=field(x,"buttonLabel",80,0);
     if((a.type==="none")!==(!buttonLabel))return invalid();
-    const imageKey=x.imageKey===null?null:image(x.imageKey);
+    const imageKey=x.imageKey===null?null:image(x.imageKey,true);
     const description=field(x,"description",2000,0);
     if(!imageKey&&!description)return invalid();
     return {...schedule(x),id:homeId(x.id),title:field(x,"title",120),imageKey,description,buttonLabel,action:a,

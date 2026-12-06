@@ -6,14 +6,20 @@ import 'auth_api.dart';
 
 class CatalogImages {
   static const origin = 'https://tando-catalog-images.tando-release-vn.workers.dev';
-  static final _key = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$');
+  static final _key = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png)$');
   static const _channel = NativeChannel('vn.tando/catalog_image');
   static bool valid(Object? key) => key is String && _key.firstMatch(key)?.group(0) == key;
 
-  static Future<String?> pickAndUpload(AuthApi api, String token) async {
+  static Future<String?> pickAndUpload(AuthApi api, String token) =>
+    _pickAndUpload(api, token, 'pick');
+
+  static Future<String?> pickPopupAndUpload(AuthApi api, String token) =>
+    _pickAndUpload(api, token, 'pickPopup');
+
+  static Future<String?> _pickAndUpload(AuthApi api, String token, String method) async {
     if (!NativeChannel.available) throw const AuthFailure('forbidden', 403);
     if (!validSessionToken(token)) throw const AuthFailure('unauthorized', 401);
-    final bytes = await _channel.invokeMethod<Object>('pick');
+    final bytes = await _channel.invokeMethod<Object>(method);
     if (bytes == null) return null;
     if (bytes is! List<int> || bytes.length < 4 || bytes.length > 2 * 1024 * 1024) {
       throw const AuthFailure('invalid_image');

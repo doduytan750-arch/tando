@@ -139,7 +139,14 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
     const featuredProducts=enabledBlock(content,"featuredProducts")?content.featuredProductIds.flatMap(id=>productMap.has(id)?[productMap.get(id)!]:[]):[];
     const featuredCategories=enabledBlock(content,"featuredCategories")?content.featuredCategoryIds.flatMap(id=>categoryMap.has(id)?[categoryMap.get(id)!]:[]):[];
     const popups=candidates.filter(p=>activeAt(p,finalNow)&&(!dismissed.has(p.id)||finalNow>=dismissed.get(p.id)!+p.cooldownSeconds*1000))
-      .map(p=>{const visible=action(p.action);return {...p,action:visible,buttonLabel:visible.type==="none"?"":p.buttonLabel};});
+      .map(p=>{
+        const visible=action(p.action);
+        const projected={...p,action:visible,buttonLabel:visible.type==="none"?"":p.buttonLabel};
+        // Old APKs strictly validate .jpg imageKey. Preserve a readable
+        // text-only fallback while new clients render the transparent PNG.
+        return p.imageKey?.endsWith(".png")?
+          {...projected,imageKey:null,transparentImageKey:p.imageKey,description:p.description||p.title}:projected;
+      });
     // Keep the singular projection for older APKs during a rolling update.
     const popup=popups[0]??null;
     const counts={hero:banners.length,promotions:promotions.length,featuredProducts:featuredProducts.length,featuredCategories:featuredCategories.length,popup:popups.length};
