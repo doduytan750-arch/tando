@@ -112,7 +112,7 @@ Future<void> mount(WidgetTester tester, HomeFixture api, {ValueNotifier<bool>? v
     ValueChanged<String>? openOrder, bool narrow = false, bool bold = false}) async {
   final panel = CustomerHomePanel(api: api, token: 'fixture.signed',
     monotonicNow: api.elapsed, sessionError: (_) => fail('session'),
-    openOrders: () {}, openCart: () {},
+    openOrders: () {},
     openOrder: openOrder ?? (_) {});
   await tester.pumpWidget(MaterialApp(
     builder: narrow || bold ? (context, child) => MediaQuery(
@@ -383,15 +383,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('delivering order navigation and reorder use real scoped IDs', (tester) async {
+  testWidgets('home shows delivering order only and never loads purchased products', (tester) async {
     final api = HomeFixture(clock(tester), campaign: false, personal: true);
     String? selected;
     await mount(tester, api, openOrder: (id) => selected = id);
     await tap(tester, find.text('TD-TEST'));
     expect(selected, 'o1');
-    await tap(tester, find.byTooltip('Mua lại — thêm 1 vào giỏ'));
-    expect(api.cartItems, [{'productId': 'p1', 'variantId': 'v1', 'quantity': 1}]);
+    expect(find.text('Mua lại'), findsNothing);
+    expect(find.text('Mua lại thử'), findsNothing);
+    expect(find.byTooltip('Mua lại — thêm 1 vào giỏ'), findsNothing);
+    expect(api.paths.where((path) => path.contains('purchased-products')), isEmpty);
+    expect(api.cartItems, isEmpty);
     expect(api.orderReads, 1);
+    await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+    await tester.pumpAndSettle();
+    expect(api.orderReads, 2);
+    expect(api.paths.where((path) => path.contains('purchased-products')), isEmpty);
+    expect(find.text('TD-TEST'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
