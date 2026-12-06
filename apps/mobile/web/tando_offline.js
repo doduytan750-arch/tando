@@ -73,7 +73,7 @@
   const text=(v,n)=>typeof v==="string"&&v.length<=n;
   const id=v=>typeof v==="string"&&idPattern.test(v);
   const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
-  const price=v=>integer(v,0,1000000000000);
+  const price=v=>v===null||integer(v,0,1000000000000);
   const record=v=>v&&typeof v==="object"&&!Array.isArray(v);
   const exact=(v,keys)=>record(v)&&Object.keys(v).every(k=>keys.includes(k));
   const image=v=>v===null||text(v,256);
@@ -89,7 +89,7 @@
         (p.hasVariants?p.searchVariants.some(v=>v.id===x.baseVariantId):x.baseVariantId===null)&&
         typeof x.sku==="string"&&/^[A-Z0-9][A-Z0-9._-]{0,63}$/.test(x.sku)&&
         ["Thùng","Cây","Bao"].includes(x.unit)&&integer(x.unitsPerCarton,1,1000000)&&
-        integer(x.priceVnd,1,1000000000000));
+        (x.priceVnd===null||integer(x.priceVnd,1,1000000000000)));
   }
   function catalog(v){
     return Array.isArray(v)&&v.length<=5000&&v.every(p=>exact(p,productKeys)&&id(p.id)&&id(p.groupId)&&
@@ -99,6 +99,16 @@
       Array.isArray(p.searchVariants)&&p.searchVariants.length<=40&&p.hasVariants===(p.searchVariants.length>0)&&
       p.searchVariants.every(x=>exact(x,variantKeys)&&id(x.id)&&text(x.sku,512)&&text(x.value1,60)&&
         (x.value2===null||text(x.value2,60))&&x.active===true&&price(x.priceVnd))&&packs(p));
+  }
+  const priceFields=["priceVnd","minPriceVnd","maxPriceVnd","sellableMinPriceVnd","sellableMaxPriceVnd"];
+  function hiddenCatalog(rows){
+    return rows.map(p=>({...p,...Object.fromEntries(priceFields.map(key=>[key,null])),
+      searchVariants:p.searchVariants.map(v=>({...v,priceVnd:null})),
+      ...(p.packs?{packs:p.packs.map(v=>({...v,priceVnd:null}))}:{})}));
+  }
+  function unpriced(rows){
+    return rows.every(p=>priceFields.every(key=>p[key]===null)&&
+      p.searchVariants.every(v=>v.priceVnd===null)&&(!p.packs||p.packs.every(v=>v.priceVnd===null)));
   }
   function groups(v){
     return Array.isArray(v)&&v.length<=300&&v.every(g=>exact(g,["id","name","active","sortOrder"])&&
@@ -136,14 +146,14 @@
   function request(req){return new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
   // Isolate the pack-bearing catalog from the previous bridge's strict
   // allowlist. Keep the same scope, purge and draft keys across releases.
-  const storageKey=key=>key==="catalog"?"catalog-v2":key;
+  const storageKey=key=>key==="catalog"?"catalog-v3":key;
   function entry(scope,key,value){
     const savedAt=Date.now();
     return {key:storageKey(key),scope,schema:SCHEMA,savedAt,expiresAt:savedAt+ttl[key],value};
   }
   function usable(e,scope,key,now){
     return e&&e.scope===scope&&e.schema===SCHEMA&&Number.isSafeInteger(e.savedAt)&&
-      e.savedAt<=now&&e.expiresAt===e.savedAt+ttl[key]&&e.expiresAt>now&&valid(key,e.value)&&sizeOk(key,e.value);
+      e.savedAt<=now&&e.expiresAt===e.savedAt+ttl[key]&&e.expiresAt>now&&valid(key,e.value)&&sizeOk(key,e.value)&&(key!=="catalog"||unpriced(e.value));
   }
   async function operate(op,scope,key,payload){
     if(op==="purgeAbsent"?scope!==null:typeof scope!=="string"||!scopePattern.test(scope))return status("blocked");
@@ -171,7 +181,13 @@
           result=status("ok");return;
         }
         if(op==="activate"){
-          if(meta?.scope===scope){result=status(meta.blocked?"blocked":"ok");return;}
+          if(meta?.scope===scope){
+            if(!meta.blocked){
+              await request(store.delete("catalog"));
+              await request(store.delete("catalog-v2"));
+            }
+            result=status(meta.blocked?"blocked":"ok");return;
+          }
           await request(store.clear());
           await request(store.put({key:"@scope",scope,blocked:false}));
           result=status("ok");return;
@@ -190,6 +206,10 @@
         if(!meta){result=status("disabled");return;}
         if(meta.scope!==scope||meta.blocked){result=status("blocked");return;}
         if(!Object.hasOwn(limits,key)){result=status("error");return;}
+        if(key==="catalog"){
+          await request(store.delete("catalog"));
+          await request(store.delete("catalog-v2"));
+        }
         let old=await request(store.get(storageKey(key)));
         if(!usable(old,scope,key,Date.now())){
           if(old)await request(store.delete(storageKey(key)));
@@ -198,7 +218,7 @@
         if(op==="read"){result=status("ok",old?{savedAt:old.savedAt,data:old.value}:null);return;}
         if(op==="write"&&key!=="draft"){
           if(!valid(key,payload)||!sizeOk(key,payload)){result=status("too_large");return;}
-          const saved=entry(scope,key,payload);
+          const saved=entry(scope,key,key==="catalog"?hiddenCatalog(payload):payload);
           await request(store.put(saved));result=status("ok",saved.savedAt);return;
         }
         if(key!=="draft"){result=status("error");return;}

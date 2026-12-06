@@ -12,7 +12,8 @@ bool offlineUnavailable(Object error) => error is AuthFailure && !error.invalidS
 final _id=RegExp(r'^[A-Za-z0-9_-]{1,100}$');
 bool _validId(Object? v)=>v is String&&_id.stringMatch(v)==v;
 bool _text(Object? v,int max)=>v is String&&v.length<=max;
-bool _price(Object? v)=>v is int&&v>=0&&v<=1000000000000;
+bool _price(Object? v)=>v==null||v is int&&v>=0&&v<=1000000000000;
+const _priceFields=['priceVnd','minPriceVnd','maxPriceVnd','sellableMinPriceVnd','sellableMaxPriceVnd'];
 OfflineRow _row(Object? v){
   if(v is! Map<String,dynamic>)throw const AuthFailure('invalid_response');
   return v;
@@ -36,13 +37,13 @@ OfflineRow _group(OfflineRow g){
   }
   return {for(final k in ['id','name','active','sortOrder']) k:g[k]};
 }
-List<OfflineRow> offlineCatalog(Object? raw){
+List<OfflineRow> offlineCatalog(Object? raw,{bool hidePrices=false}){
   final rows=_rows(raw);
   if(rows.length>5000)_bad();
   final seen=<String>{};
-  return [for(final p in rows) _product(p,seen)];
+  return [for(final p in rows) _product(p,seen,hidePrices)];
 }
-OfflineRow _product(OfflineRow p,Set<String> seen){
+OfflineRow _product(OfflineRow p,Set<String> seen,bool hidePrices){
   if(!_validId(p['id'])||!seen.add(p['id'] as String)||!_validId(p['groupId'])||
       !_text(p['groupName'],120)||!_text(p['sku'],512)||!_text(p['name'],160)||
       !_text(p['unit'],40)||p['active']!=true||p['groupActive']!=true||
@@ -60,13 +61,13 @@ OfflineRow _product(OfflineRow p,Set<String> seen){
         v['active']!=true||!_price(v['priceVnd'])){
       _bad();
     }
-    clean.add({for(final k in ['id','sku','value1','value2','active','priceVnd']) k:v[k]});
+    clean.add({for(final k in ['id','sku','value1','value2','active','priceVnd']) k:hidePrices&&k=='priceVnd'?null:v[k]});
   }
   final packs=catalogPackRows(p);
   return {
-    if(packs.isNotEmpty)'packs':packs,
+    if(packs.isNotEmpty)'packs':[for(final pack in packs) {...pack,if(hidePrices)'priceVnd':null}],
     for(final k in ['id','groupId','groupName','sku','name','unit','active','imageKey','priceVnd',
-      'minPriceVnd','maxPriceVnd','hasVariants','groupActive','sellableMinPriceVnd','sellableMaxPriceVnd']) k:p[k],
+      'minPriceVnd','maxPriceVnd','hasVariants','groupActive','sellableMinPriceVnd','sellableMaxPriceVnd']) k:hidePrices&&_priceFields.contains(k)?null:p[k],
     'searchVariants':clean,
   };
 }
@@ -201,7 +202,7 @@ class CustomerOffline{
     final data=_row(reply['value']),at=data['savedAt'];
     if(at is! int)return cached;
     try{
-      final rows=key=='groups'?offlineGroups(data['data']):offlineCatalog(data['data']);
+      final rows=key=='groups'?offlineGroups(data['data']):offlineCatalog(data['data'],hidePrices:true);
       final age=DateTime.now().millisecondsSinceEpoch-at;
       if(age<0||age>=86400000)return cached;
       // A failed durable write may have left an older record. Keep the
@@ -211,7 +212,7 @@ class CustomerOffline{
     }on AuthFailure{return cached;}
   }
   Future<void> saveCatalog(String key,List<OfflineRow> rows)async{
-    final clean=key=='groups'?offlineGroups(rows):offlineCatalog(rows);
+    final clean=key=='groups'?offlineGroups(rows):offlineCatalog(rows,hidePrices:true);
     if(utf8.encode(jsonEncode(clean)).length>(key=='groups'?128*1024:4*1024*1024))return;
     final startedAt=DateTime.now().millisecondsSinceEpoch;
     final reply=await _call('write',key,clean);

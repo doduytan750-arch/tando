@@ -122,6 +122,9 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   void dispose() { notes.dispose(); super.dispose(); }
   void fail(Object e, {bool operation = false}) {
     if (!mounted) return;
+    if(e is AuthFailure&&e.code=='price_approval_required'){
+      setState((){cart=null;error=authMessage(e);});
+    }
     if (operation) {
       tandoToast(context, authMessage(e), error: true);
     } else {
@@ -159,7 +162,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   SessionManager? get _manager => widget.client.api is SessionManager ? widget.client.api as SessionManager : null;
   Future<void> openDraft() async {
     final manager=_manager;
-    if(manager==null||manager.offline==null||pending!=null)return;
+    if(manager==null||manager.offline==null||manager.canViewPrice==false||pending!=null)return;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
       manager:manager,token:widget.client.token,sessionError:widget.sessionError,readOnlineCart:()async{
         // Force an online read; never trust a cached cart revision or price.
@@ -246,7 +249,7 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
       if (busy) const LinearProgressIndicator(),
       if (error != null) Text(error!,style: TextStyle(color: Theme.of(context).colorScheme.error)),
       if (pending != null) FilledButton(onPressed: busy ? null : submit,child: const Text('Thử lại gửi đơn')),
-      if (_manager?.offline!=null && pending==null) OutlinedButton.icon(onPressed:openDraft,
+      if (_manager?.offline!=null && _manager?.canViewPrice!=false && pending==null) OutlinedButton.icon(onPressed:openDraft,
         icon:const Icon(Icons.edit_note),label:const Text('Giỏ nháp offline')),
       if (pending == null) TextButton.icon(onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh),label: const Text('Tải lại giỏ')),
@@ -431,7 +434,7 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
     finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
   Future<void> add(Map<String,dynamic> item)async{
-    if(busy||item['available']!=true){
+    if(busy||item['available']!=true||item['priceVnd'] is! int){
       return;
     }
     setState(()=>busy=true);
@@ -452,8 +455,8 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
       if(!busy&&error==null&&products.isEmpty)const Text('Chưa có sản phẩm đã mua.'),
       for(final p in products)Card(child:ListTile(
         title:Text(asText(p['name'])),
-        subtitle:Text('${p['sku']}${asText(p['variantName']).isEmpty?'':' · ${p['variantName']}'}\nĐã mua: ${p['quantity']} ${p['unit']}\n${p['available']==true?'${money(p['priceVnd'])} / ${p['unit']}':'Không còn bán'}'),
-        trailing:IconButton(tooltip:'Thêm 1 vào giỏ',onPressed:busy||p['available']!=true?null:()=>add(p),
+        subtitle:Text('${p['sku']}${asText(p['variantName']).isEmpty?'':' · ${p['variantName']}'}\nĐã mua: ${p['quantity']} ${p['unit']}\n${p['available']==true?(p['priceVnd']==null?'Chờ duyệt xem giá':'${money(p['priceVnd'])} / ${p['unit']}'):'Không còn bán'}'),
+        trailing:IconButton(tooltip:'Thêm 1 vào giỏ',onPressed:busy||p['available']!=true||p['priceVnd'] is! int?null:()=>add(p),
           icon:const Icon(Icons.add_shopping_cart)),
       )),
       if(next!=null)TextButton(onPressed:busy?null:()=>load(more:true),child:const Text('Xem thêm')),
