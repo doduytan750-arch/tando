@@ -119,8 +119,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       }
       // The embedded engine doesn't report the iOS keyboard inset, so the
       // usual EditableText caret scroll may not run after the viewport shrinks.
-      Scrollable.ensureVisible(field,
-        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      // Compact mode can move the field above the old scroll position.
+      // Explicit alignment allows scrolling in either direction.
+      Scrollable.ensureVisible(field, alignment: 0.5);
     });
   }
 

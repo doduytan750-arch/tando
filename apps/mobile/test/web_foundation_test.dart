@@ -170,6 +170,23 @@ void main() {
       matching: find.byType(SingleChildScrollView)).first;
     expect(tester.getBottomRight(scroll()).dy, lessThanOrEqualTo(280));
     expect(password.hitTestable(), findsOneWidget);
+    // Keep email focused while moving the form below it. A subsequent
+    // viewport change must scroll back UP, not just reveal fields below.
+    emit(0, 220);
+    await tester.pumpAndSettle();
+    final email = find.byType(TextFormField).first;
+    await tester.ensureVisible(email);
+    await tester.enterText(email, 'customer@example.invalid');
+    await tester.pumpAndSettle();
+    final position = Scrollable.of(tester.element(email)).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(email.hitTestable(), findsNothing);
+    emit(0, 200);
+    await tester.pumpAndSettle();
+    expect(email.hitTestable(), findsOneWidget);
+    emit(0, 280);
+    await tester.pumpAndSettle();
     final signup = find.widgetWithText(TextButton, 'Tạo tài khoản');
     await tester.ensureVisible(signup);
     await tester.pumpAndSettle();
