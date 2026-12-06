@@ -137,13 +137,19 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.ok(hiddenHistory.data.products.every((p:{priceVnd:number|null})=>p.priceVnd===null));
     for(const [path,method,body] of [
       ["cart","GET",undefined],["cart","PUT",{version:null,items:refs}],
-      ["cart/checkout","POST",{version:null,addressId:"no",invoice:false}],
+      ["cart/checkout","POST",{version:reorder.data.cart.version,addressId:addressA.data.address.id,invoice:false}],
       ["orders/"+order.id+"/reorder","POST",{version:null}],
     ] as const){
       const denied=await call(path,"a",method,body,true);
       assert.equal(denied.status,403);assert.equal(denied.data.error,"price_approval_required");
     }
     assert.equal((await call("orders/"+order.id,"a")).data.order.totalVnd,1400);
+    const historicalReplay=await call("cart/checkout","a","POST",body,true);
+    assert.equal(historicalReplay.status,200);
+    assert.equal(historicalReplay.data.order.id,order.id);
+    assert.equal(historicalReplay.data.order.totalVnd,1400);
+    assert.equal((await call("cart/checkout","a","POST",{...body,notes:"Different"},true)).data.error,"order_conflict");
+    assert.equal((await call("orders","a")).data.orders.length,1);
     await db.customerPriceAccess.update({where:{customerId:buyerId},data:{approved:true,revision:{increment:1}}});
     const disabled=purchasedReply.data.products.find((p:{sku:string})=>p.sku===v2.sku);
     assert.equal(disabled.available,false);assert.equal(disabled.priceVnd,null);

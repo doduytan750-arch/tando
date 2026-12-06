@@ -152,9 +152,11 @@ async function checkout(db:PrismaClient,customerId:string,userId:string,b:Record
   const notes=optionalField(b,"notes",1000)??null;
   const hash=createHash("sha256").update(JSON.stringify([addressId,wantsInvoice,notes])).digest("hex");
   return withOrderCode(code => db.$transaction(async tx=>{
-      await requireCustomerPrice(tx,customerId);
+      // A committed, exact replay returns only the customer's historical receipt.
+      // Approval is required before quoting or writing any new order.
       const previous=await existing(tx,customerId,revision,hash);
       if(previous) return previous;
+      await requireCustomerPrice(tx,customerId);
       const cart=await readCart(tx,customerId);
       checkVersion(cart,revision);
       if(!cart.lines.length) return bad("cart_empty");
@@ -249,7 +251,6 @@ export function orderingRoutes(db:PrismaClient,neon:NeonAuth,wakePush:()=>void=(
         send(res,200,result);
       }
     } else if(checkoutRoute){
-      await requireCustomerPrice(db,customerId);
       const order=await checkout(db,customerId,user.id,await json(req));
       wakePush(); // checkout returned only after commit (or a committed replay).
       send(res,200,{order:orderDetail(order)});

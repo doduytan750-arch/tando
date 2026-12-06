@@ -324,6 +324,7 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     await db.productVariant.deleteMany({where:{sku:{startsWith:prefix}}});
     await db.product.deleteMany({where:{sku:{startsWith:prefix}}});
     await db.productGroup.deleteMany({where:{name:{startsWith:prefix}}});
+    await db.customerChange.deleteMany({where:{customer:{user:{authSubject:{startsWith:prefix}}}}});
     await db.customer.deleteMany({where:{user:{authSubject:{startsWith:prefix}}}});
     await db.user.deleteMany({where:{authSubject:{startsWith:prefix}}});
     await db.$disconnect();
