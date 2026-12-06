@@ -73,6 +73,27 @@ class _RetainedProbeState extends State<_RetainedProbe> with RetainedReads<_Reta
 }
 
 void main(){
+  test('price revisions invalidate cached products and fence stale priced responses',()async{
+    final api=_Transport();
+    final delayed=Completer<AuthReply>();
+    final session=SessionManager(api,_Store(),'fixture.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+    api.respond=(path,method,body)async{
+      if(path.endsWith('/slow'))return delayed.future;
+      return const AuthReply({'canViewPrice':false,'priceAccessRevision':2,'product':{'priceVnd':null}});
+    };
+    final stale=session.call('/api/v1/catalog/products/slow',token:'fixture.signed');
+    final staleCheck=expectLater(stale,throwsA(isA<AuthFailure>()));
+    await Future<void>.delayed(Duration.zero);
+    final fresh=await session.call('/api/v1/catalog/products/fresh',token:'fixture.signed');
+    expect(fresh.data['canViewPrice'],isFalse);
+    expect(session.canViewPrice,isFalse);
+    expect(session.priceAccessViewEpoch,1);
+    delayed.complete(const AuthReply({'canViewPrice':true,'priceAccessRevision':1,'product':{'priceVnd':50000}}));
+    await staleCheck;
+    expect(session.canViewPrice,isFalse);
+    await session.close();
+  });
   test('expired filter keys are pruned once without invalidating fresh keys', () async {
     var clock = Duration.zero;
     final api = _Transport(), session = _session(api, now: () => clock);

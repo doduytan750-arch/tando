@@ -16,6 +16,12 @@ void main(){
       'unit':'Thùng','unitsPerCarton':6,'priceVnd':60000};
     final projected=offlineCatalog([<String,dynamic>{...product,'packs':[pack]}]).single;
     expect((projected['packs'] as List).single,pack);
+    final unpriced=offlineCatalog([<String,dynamic>{...product,'packs':[pack]}],hidePrices:true).single;
+    for(final key in ['priceVnd','minPriceVnd','maxPriceVnd','sellableMinPriceVnd','sellableMaxPriceVnd']){
+      expect(unpriced[key],isNull);
+    }
+    expect((unpriced['packs'] as List).single['priceVnd'],isNull);
+    expect((unpriced['searchVariants'] as List).single['priceVnd'],isNull);
     final detail={...projected,'variants':projected['searchVariants']};
     final draft=draftLines(detail,[
       {'productId':'p1','variantId':'v1','quantity':2},
@@ -49,6 +55,7 @@ void main(){
     await store.saveCatalog('catalog',offlineCatalog([product]));
     expect(store.memoryOnly,isTrue);
     expect((await store.readCatalog('catalog'))!.rows.single['id'],'p1');
+    expect((await store.readCatalog('catalog'))!.rows.single['priceVnd'],isNull);
     await expectLater(store.readDraft(),throwsA(isA<AuthFailure>()));
     store.close();
     await expectLater(store.readCatalog('catalog'),throwsA(isA<AuthFailure>()));

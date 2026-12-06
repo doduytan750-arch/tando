@@ -22,8 +22,8 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const address=server.address();assert.ok(address&&typeof address!=="string");
   const root="http://127.0.0.1:"+address.port+"/api/v1/me/";
-  async function call(path:string,key:string|undefined,method="GET",body?:object){
-    const response=await fetch(root+path,{method,headers:{"X-Tando-Client":"android",
+  async function call(path:string,key:string|undefined,method="GET",body?:object,hidden=false){
+    const response=await fetch(root+path,{method,headers:{"X-Tando-Client":"android",...(hidden?{"X-Tando-Price-View":"1"}:{}),
       ...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},
       ...(body?{body:JSON.stringify(body)}:{})});
     return {status:response.status,data:await response.json()};
@@ -129,6 +129,22 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     assert.equal(plainHistory.name,"Renamed");
     assert.equal(plainHistory.quantity,2);
     assert.equal(plainHistory.priceVnd,250);
+    const buyerId=profile.customer!.id;
+    await db.customerPriceAccess.update({where:{customerId:buyerId},data:{approved:false,revision:{increment:1}}});
+    const hiddenHistory=await call(purchased,"a","POST",{offset:0},true);
+    assert.equal(hiddenHistory.status,200);
+    assert.equal(hiddenHistory.data.canViewPrice,false);
+    assert.ok(hiddenHistory.data.products.every((p:{priceVnd:number|null})=>p.priceVnd===null));
+    for(const [path,method,body] of [
+      ["cart","GET",undefined],["cart","PUT",{version:null,items:refs}],
+      ["cart/checkout","POST",{version:null,addressId:"no",invoice:false}],
+      ["orders/"+order.id+"/reorder","POST",{version:null}],
+    ] as const){
+      const denied=await call(path,"a",method,body,true);
+      assert.equal(denied.status,403);assert.equal(denied.data.error,"price_approval_required");
+    }
+    assert.equal((await call("orders/"+order.id,"a")).data.order.totalVnd,1400);
+    await db.customerPriceAccess.update({where:{customerId:buyerId},data:{approved:true,revision:{increment:1}}});
     const disabled=purchasedReply.data.products.find((p:{sku:string})=>p.sku===v2.sku);
     assert.equal(disabled.available,false);assert.equal(disabled.priceVnd,null);
     assert.deepEqual((await call(purchased,"b","POST",{offset:0})).data.products,[]);

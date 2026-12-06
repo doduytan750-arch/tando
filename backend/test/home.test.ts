@@ -77,8 +77,8 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
   const address=server.address();assert.ok(address&&typeof address!=="string");
   const root="http://127.0.0.1:"+address.port+"/api/v1";
   const admin="/admin/settings/home",customer="/me/home";
-  async function call(path:string,key?:string,method="GET",body?:object){
-    const response=await fetch(root+path,{method,headers:{"X-Tando-Client":"android",...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  async function call(path:string,key?:string,method="GET",body?:object,hiddenPrices=false){
+    const response=await fetch(root+path,{method,headers:{"X-Tando-Client":"android",...(hiddenPrices?{"X-Tando-Price-View":"1"}:{}),...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
     assert.equal(response.headers.get("cache-control"),"no-store");
     return {status:response.status,data:await response.json()};
   }
@@ -126,6 +126,17 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal(live.promotions.length,1);
     assert.deepEqual(live.featuredProducts.map((x:{id:string})=>x.id),[p.id]);
     assert.equal(live.featuredProducts[0].priceVnd,1000);
+    const secondBuyer=await db.customer.findFirstOrThrow({where:{user:{authSubject:prefix+"two"}}});
+    await db.customerPriceAccess.update({where:{customerId:secondBuyer.id},data:{approved:false,revision:{increment:1}}});
+    const pendingHome=(await call(customer,"two","GET",undefined,true)).data;
+    assert.equal(pendingHome.canViewPrice,false);
+    assert.deepEqual(pendingHome.blocks,["featuredCategories","featuredProducts"]);
+    assert.equal(pendingHome.featuredProducts[0].priceVnd,null);
+    assert.equal(pendingHome.featuredProducts[0].minPriceVnd,null);
+    assert.deepEqual(pendingHome.banners,[]);assert.deepEqual(pendingHome.promotions,[]);
+    assert.deepEqual(pendingHome.popups,[]);
+    assert.deepEqual((await call(customer,"two")).data.featuredProducts,[]);
+    await db.customerPriceAccess.update({where:{customerId:secondBuyer.id},data:{approved:true,revision:{increment:1}}});
     assert.equal(live.popup.id,"campaign");
     assert.equal(live.popupSlideSeconds,3);
     assert.deepEqual(live.popups.map((x:{id:string})=>x.id),["campaign","second"]);

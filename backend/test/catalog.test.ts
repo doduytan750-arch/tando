@@ -22,15 +22,26 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const address=server.address();assert.ok(address&&typeof address!=="string");
   const root="http://127.0.0.1:"+address.port+"/api/v1";
-  async function call(path:string,key:string|undefined,method="GET",body?:object){
-    return fetch(root+path,{method,headers:{"X-Tando-Client":"android",...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  async function call(path:string,key:string|undefined,method="GET",body?:object,hidden=false){
+    return fetch(root+path,{method,headers:{"X-Tando-Client":"android",...(hidden?{"X-Tando-Price-View":"1"}:{}),...(key?{Authorization:"Bearer "+key+".signed"}:{}),...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
   }
   try{
     await db.user.create({data:{authSubject:prefix+"admin",email:"admin@lot04.example.invalid",role:"ADMIN"}});
     assert.equal((await call("/catalog/groups",undefined)).status,401);
     assert.equal((await call("/admin/catalog/groups","customer")).status,403);
     const buyer=await db.customer.findFirstOrThrow({where:{user:{authSubject:prefix+"customer"}}});
-    await db.customerPriceAccess.create({data:{customerId:buyer.id,approved:true}});
+    const pending=await (await call("/me","customer")).json();
+    assert.equal(pending.user.canViewPrice,false);
+    assert.equal(pending.user.priceAccessRevision,0);
+    const access="/admin/customers/"+buyer.id+"/price-access";
+    assert.equal((await call(access,"customer","POST",{approved:true,revision:0})).status,403);
+    assert.equal((await call(access,"admin","POST",{approved:"true",revision:0})).status,400);
+    const pendingList=await (await call("/admin/customers/search","admin","POST",{query:buyer.name,filter:"PENDING_PRICE",offset:0})).json();
+    assert.ok(pendingList.customers.some((c:{id:string;canViewPrice:boolean})=>c.id===buyer.id&&!c.canViewPrice));
+    const approved=await call(access,"admin","POST",{approved:true,revision:0});
+    assert.equal(approved.status,200);
+    assert.equal((await approved.json()).customer.canViewPrice,true);
+    assert.equal((await call(access,"admin","POST",{approved:false,revision:0})).status,409);
     const group=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});
     assert.equal(group.status,201);const gid=(await group.json()).group.id;
     const duplicate=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});
@@ -93,6 +104,40 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     assert.equal((await call("/catalog/products/"+pack.productId,"customer")).status,404);
     const packedDetail=(await (await call("/catalog/products/"+saved.id,"customer")).json()).product;
     assert.equal(packedDetail.packs[0].priceVnd,420000);
+    const revoked=await call(access,"admin","POST",{approved:false,revision:1});
+    assert.equal(revoked.status,200);
+    assert.equal((await revoked.json()).customer.priceAccessRevision,2);
+    assert.equal((await call("/catalog/products/"+saved.id,"customer")).status,403);
+    assert.equal((await call("/catalog/groups","customer")).status,200);
+    for(const [path,method,body] of [
+      ["/catalog/products/"+saved.id,"GET",undefined],
+      ["/catalog/products/"+saved.id+"/packs","GET",undefined],
+      ["/catalog/products/search","POST",{query:pack.sku,groupId:gid,offset:0}],
+      ["/catalog/search-index","POST",{cursor:null}],
+    ] as const){
+      const response=await call(path,"customer",method,body,true);
+      assert.equal(response.status,200);
+      const data=await response.json();
+      assert.equal(data.canViewPrice,false);assert.equal(data.priceAccessRevision,2);
+      let checked=0;
+      const inspect=(value:unknown)=>{
+        if(Array.isArray(value)){value.forEach(inspect);return;}
+        if(value&&typeof value==="object")for(const [key,entry] of Object.entries(value)){
+          if(/price.*vnd$/i.test(key)){assert.equal(entry,null,key);checked++;}
+          else inspect(entry);
+        }
+      };
+      inspect(data);assert.ok(checked>0,path);
+    }
+    const redacted=(await (await call("/catalog/products/"+saved.id,"customer","GET",undefined,true)).json()).product;
+    assert.equal(redacted.name,saved.name);
+    assert.equal(redacted.variants.length,2);
+    assert.equal(redacted.packs[0].productId,pack.productId);
+    assert.equal((await (await call("/admin/catalog/products/"+saved.id,"admin")).json()).product.packs[0].priceVnd,420000);
+    const granted=await call(access,"admin","POST",{approved:true,revision:2});
+    assert.equal(granted.status,200);
+    assert.equal((await granted.json()).customer.priceAccessRevision,3);
+    assert.equal(await db.customerChange.count({where:{customerId:buyer.id,kind:"PRICE_APPROVAL"}}),3);
     const packedIndex=(await (await call("/catalog/search-index","customer","POST",{cursor:null})).json()).products;
     assert.equal(packedIndex.find((x:{id:string})=>x.id===pack.productId),undefined);
     assert.equal(packedIndex.find((x:{id:string})=>x.id===saved.id)?.packs[0].sku,pack.sku);

@@ -228,7 +228,7 @@ jobs:
   sales-release-proof:
     # Only reviewed schema operations can produce an APK release receipt.
     needs: [gate, database]
-    if: needs.gate.outputs.mode == 'verify-sales-polish' || needs.gate.outputs.mode == 'migrate-sales-polish' || needs.gate.outputs.mode == 'migrate-price-access' || needs.gate.outputs.mode == 'verify-price-access'
+    if: needs.gate.outputs.mode == 'migrate-price-access' || needs.gate.outputs.mode == 'verify-price-access'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -246,14 +246,6 @@ jobs:
           set -euo pipefail
           test "$MODE" = "$RECHECKED_MODE"
           case "$MODE" in
-            verify-sales-polish)
-              test "$VERIFY_OUTCOME" = success
-              test "$VERIFY_SMOKE_OUTCOME" = success
-              ;;
-            migrate-sales-polish)
-              test "$MIGRATION_OUTCOME" = success
-              test "$MIGRATION_SMOKE_OUTCOME" = success
-              ;;
             migrate-price-access|verify-price-access)
               test "$MIGRATION_OUTCOME" = success
               test "$PRICE_ACCESS_SMOKE_OUTCOME" = success

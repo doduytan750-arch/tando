@@ -138,8 +138,9 @@ class DraftTransferNotDispatched extends AuthFailure {
 /// Local pre-dispatch rejection or exact HTTP 400 cart rejection proves no
 /// cart write. Network errors, malformed replies and unknown outcomes do not.
 bool draftTransferRejected(Object error)=>error is DraftTransferNotDispatched||
-    (error is AuthFailure&&error.status==400&&
-      const {'cart_changed','product_unavailable','cart_limit'}.contains(error.code));
+    (error is AuthFailure&&((error.status==400&&
+      const {'cart_changed','product_unavailable','cart_limit'}.contains(error.code))||
+      (error.status==403&&error.code=='price_approval_required')));
 
 /// One already online-validated login. Storage is never an auth authority.
 class CustomerOffline{
