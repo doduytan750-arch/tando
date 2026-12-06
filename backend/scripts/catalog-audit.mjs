@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 import { createClient } from "@libsql/client";
+import { auditPackaging } from "./packaging-audit.mjs";
 import { inspect, reviewedPlan, databaseToken, safeDiagnostic, TARGET } from "./turso-production.mjs";
 
 // This diagnostic uses the existing owner-authorized production connection.
@@ -135,6 +136,11 @@ export async function auditCatalog(client,plan=reviewedPlan()) {
     const details=(await tx.execute("SELECT productId,description,optionName1,optionName2 FROM product_details")).rows;
     const variants=(await tx.execute("SELECT id,productId,sku,value1,value2,priceVnd,active,sortOrder,imageKey FROM product_variants")).rows;
     const result=auditCatalogRows(groups,products,details,variants);
+    // Keep the existing audit usable on older schema baselines. Do not infer
+    // that missing pack/order/home tables mean there are no references.
+    result.packaging=state.packs&&state.ordering&&state.home
+      ? await auditPackaging(tx,groups,products,variants)
+      : {unavailable:true};
     await tx.rollback();
     return result;
   } finally {tx.close();}
