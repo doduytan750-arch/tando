@@ -57,8 +57,12 @@ class TandoAuthApi implements AuthApi {
         path == '/api/v1/admin/settings/home/publish' || path == '/api/v1/admin/settings/home/unpublish';
     final maxResponseBytes = homeAdmin ? 1100 * 1024 : path == '/api/v1/me/home' ? 768 * 1024 : 256 * 1024;
     // Publish may validate 100 images in sequential batches of eight (8s each).
+    // Login can include two live Neon calls and local account resolution.
+    // Allow its full server budget without changing ordinary API deadlines.
     final deadline = path == '/api/v1/admin/settings/home/publish' && method == 'POST'
-        ? const Duration(seconds: 120) : const Duration(seconds: 20);
+        ? const Duration(seconds: 120)
+        : path == '/api/v1/auth/login' && method == 'POST'
+          ? const Duration(seconds: 45) : const Duration(seconds: 20);
     final client = _client ??= (_clientFactory()..connectionTimeout = const Duration(seconds: 10));
     HttpClientRequest? request;
     StreamIterator<List<int>>? reader;

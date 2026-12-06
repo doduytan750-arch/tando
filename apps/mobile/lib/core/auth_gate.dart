@@ -250,19 +250,58 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
-  Future<(AuthAccount, String)> _validate(String token) async {
+  bool _retryableConfirmation(AuthFailure error) =>
+      const {'unavailable', 'auth_unavailable', 'service_unavailable'}.contains(error.code) &&
+      const {0, 502, 503, 504}.contains(error.status);
+
+  Future<(AuthAccount, String)> _validate(String token, {ValueChanged<String>? observe}) async {
+    void recordCandidate(String value) {
+      if (!validSessionToken(value) ||
+          (widget.store is BrowserSessionStore && value != token)) {
+        throw const AuthFailure('invalid_response');
+      }
+      observe?.call(value);
+    }
     AuthReply reply;
     try {
       reply = await widget.api.call(_sessionPath, token: token);
     } on AuthFailure catch (error) {
+      // A native error after authorization can include a renewed credential.
+      // Track it for a bounded retry or cleanup, never persist it unconfirmed.
+      final renewal = error.renewedToken;
+      if (renewal != null && observe != null && !error.invalidSession &&
+          error.status != 401 && error.status != 403) {
+        recordCandidate(renewal);
+      }
       if (error.status == 403 && error.code == 'forbidden') throw const AuthFailure('wrong_role', 403);
       rethrow;
     }
+    final renewed = reply.token ?? token;
+    recordCandidate(renewed);
     final account = AuthAccount.fromReply(reply);
     if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-    final renewed = reply.token ?? token;
-    if (!validSessionToken(renewed)) throw const AuthFailure('invalid_response');
     return (account, renewed);
+  }
+
+  // Login POST is never replayed. Retry only the exact candidate's live GET
+  // check once on a transport/service outage, not on denial or malformed data.
+  Future<(AuthAccount, String)> _confirmLogin(String token, AuthAccount expected,
+      ValueChanged<String> observe) async {
+    var current = token;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final result = await _validate(current, observe: (value) {
+          current = value;
+          observe(value);
+        });
+        if (result.$1.id != expected.id) throw const AuthFailure('invalid_response');
+        return result;
+      } on AuthFailure catch (error) {
+        if (attempt != 0 || !_retryableConfirmation(error) || !mounted) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted) throw const AuthFailure('session_changed');
+      }
+    }
   }
 
   void _installSession(AuthAccount account, String token) {
@@ -493,26 +532,28 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         case _Mode.login:
           final reply = await widget.api.call('/api/v1/auth/login', method: 'POST',
               body: {'email': email, 'password': password});
-          candidate = reply.token;
-          if (candidate == null || !validSessionToken(candidate)) {
+          final initial = reply.token;
+          candidate = initial;
+          if (initial == null || !validSessionToken(initial)) {
             throw const AuthFailure('invalid_response');
           }
           final account = AuthAccount.fromReply(reply);
           if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-          final (confirmed, renewed) = await _validate(candidate);
+          if (!mounted) throw const AuthFailure('session_changed');
+          _password.clear();
+          final (confirmed, renewed) = await _confirmLogin(initial, account, (value) => candidate = value);
           candidate = renewed;
-          if (confirmed.id != account.id) throw const AuthFailure('invalid_response');
+          if (!mounted) throw const AuthFailure('session_changed');
           try {
-            await widget.store.write(candidate);
+            await widget.store.write(renewed);
           } catch (_) {
             // Revoke the known candidate, never discover a replacement cookie.
-            if (widget.store is BrowserSessionStore) _token = candidate;
+            if (widget.store is BrowserSessionStore) _token = renewed;
             await _wipe();
             throw const AuthFailure('storage');
           }
           if (mounted) {
-            _installSession(confirmed, candidate);
-            _password.clear();
+            _installSession(confirmed, renewed);
           }
           candidate = null;
         case _Mode.signup:

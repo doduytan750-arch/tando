@@ -19,6 +19,13 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
       // Fence old tabs before dispatch, try durable cleanup again after the
       // cookie response, and never acknowledge cleanup that did not commit.
       const logout = path === "/api/v1/auth/logout" && method === "POST" && match;
+      const login = path === "/api/v1/auth/login" && method === "POST";
+      // Separate the bounded lock wait from the full login network budget.
+      // Never dispatch a second POST or bypass the generation/cookie lock.
+      if (login) {
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), 45000);
+      }
       const purge = async (op,scope) => {
         try {
           const result = JSON.parse(await globalThis.tandoOfflineRequest(op, scope, "", null));

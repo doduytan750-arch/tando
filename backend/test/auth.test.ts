@@ -21,11 +21,13 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
   const subject = (key: string) => "lot03-auth-" + key;
   const revoked: string[] = [];
   const rejectedRenewals: string[] = [];
+  let loginCalls = 0, providerChecks = 0, transientChecks = 0;
   const provider = new NeonAuth(config, async (url, init) => {
     const path = new URL(String(url)).pathname;
     const h = new Headers(init?.headers);
     assert.equal(h.get("origin"), config.origin);
     if (path.endsWith("/sign-in/email")) {
+      loginCalls++;
       const body = JSON.parse(String(init?.body));
       if (body.password !== "test-password") return Response.json({code: "INVALID_PASSWORD"}, {status: 401});
       return Response.json({}, {headers: {"Set-Cookie": "__Secure-neon-auth.session_token=" +
@@ -47,6 +49,11 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
       return Response.json({ok: true});
     }
     if (path.endsWith("/get-session")) {
+      providerChecks++;
+      if (transientChecks > 0) {
+        transientChecks--;
+        return Response.json({}, {status: 503});
+      }
       const key = h.get("cookie")?.split("=")[1]?.split(".")[0];
       if (key === "provider-forbidden") return Response.json({code:"ORIGIN_NOT_ALLOWED"}, {status:403});
       if (key === "malformed") return Response.json({unexpected:true});
@@ -112,8 +119,12 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal((await request("/me", "disabled")).status, 403);
     assert.equal((await request("/me", "collision")).status, 409);
     assert.equal((await request("/auth/signup", undefined, "POST", {email: "a@example.invalid", password: "test-password", name: "A", role: "ADMIN"})).status, 400);
+    transientChecks = 1;
+    const previousLogins = loginCalls, previousChecks = providerChecks;
     const login = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"});
     assert.equal(login.status, 200);
+    assert.equal(loginCalls - previousLogins, 1);
+    assert.equal(providerChecks - previousChecks, 2);
     assert.equal(login.headers.get("x-tando-session"), "a.signed");
     assert.equal((await login.json()).user.role, "CUSTOMER");
     const web = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: config.origin});

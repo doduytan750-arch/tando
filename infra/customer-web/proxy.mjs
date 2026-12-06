@@ -183,8 +183,10 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
         }finally{await revoked.body?.cancel().catch(()=>{});}
       }catch{} // The existing sign-out must still proceed; lease bounds orphan alerts.
     }
+    // Login has two sequential provider calls plus account resolution and
+    // a bounded transient retry. Keep the regular endpoint deadline unchanged.
     const upstream = await fetcher(api + path,{method,headers,body,redirect:"manual",
-      cache:"no-store",signal:AbortSignal.timeout(18000)});
+      cache:"no-store",signal:AbortSignal.timeout(auth === "login" ? 40000 : 18000)});
     if (auth === "logout") {
       // Browser logout succeeds locally even when Neon revocation failed.
       await upstream.body?.cancel().catch(() => {});
