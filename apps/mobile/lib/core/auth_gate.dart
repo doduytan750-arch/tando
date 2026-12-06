@@ -4,6 +4,8 @@ import 'ui_feedback.dart';
 import 'brand_logo.dart';
 import 'notification_panel.dart';
 import 'glass_surface.dart';
+import 'platform/auth_viewport_stub.dart'
+    if (dart.library.js_interop) 'platform/auth_viewport_web.dart';
 
 typedef AuthenticatedBuilder = Widget Function(
   AuthAccount account, String token, AuthApi api, VoidCallback logout,
@@ -14,13 +16,15 @@ enum _Mode { login, signup, verify, forgot, reset }
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key, required this.admin, required this.api,
-    required this.store, required this.builder, this.checkUpdate});
+    required this.store, required this.builder, this.checkUpdate,
+    this.viewportWatch = watchAuthViewport});
 
   final bool admin;
   final AuthApi api;
   final SessionStore store;
   final AuthenticatedBuilder builder;
   final VoidCallback? checkUpdate;
+  final VoidCallback Function(void Function(double, double)) viewportWatch;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -45,6 +49,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _revalidating = false;
   bool _resumeRejected = false;
   OverlayEntry? _resumeOverlay;
+  (double, double)? _visibleViewport;
+  late final VoidCallback _stopViewportWatch;
 
   String get _role => widget.admin ? 'ADMIN' : 'CUSTOMER';
   String get _title => widget.admin ? 'Tân Đô Sales' : 'Tân Đô Order';
@@ -54,12 +60,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _stopViewportWatch = widget.viewportWatch(_viewportChanged);
     _restore();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopViewportWatch();
     _removeResumeOverlay();
     // Fence late requests without deleting a valid credential on app shutdown.
     _scope?.close();
@@ -86,6 +94,49 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _revalidateResume();
     }
   }
+
+  void _viewportChanged(double top, double bottom) {
+    if (!mounted || !top.isFinite || !bottom.isFinite || top < 0 || bottom < top) return;
+    final previous = _visibleViewport;
+    final next = (top, bottom);
+    if (previous == next) return;
+    // Remember the geometry for logout but never relayout authenticated pages.
+    if (_account != null) {
+      _visibleViewport = next;
+      return;
+    }
+    setState(() => _visibleViewport = next);
+    if (previous != null && bottom - top >= previous.$2 - previous.$1 &&
+        top == previous.$1) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _account != null || _locked) return;
+      final field = FocusManager.instance.primaryFocus?.context;
+      if (field == null || !field.mounted ||
+          field.findAncestorWidgetOfExactType<Form>()?.key != _form) return;
+      // The embedded engine doesn't report the iOS keyboard inset, so the
+      // usual EditableText caret scroll may not run after the viewport shrinks.
+      Scrollable.ensureVisible(field,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+    });
+  }
+
+  Widget _authViewport(Widget Function(bool compact) child) =>
+    SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+      final bounds = _visibleViewport;
+      final maxHeight = constraints.maxHeight;
+      // Bounds are relative to the Flutter host; the Scaffold body starts
+      // below its standard AppBar. The outer web shell owns device safe areas.
+      final top = bounds == null ? 0.0 :
+        (bounds.$1 - kToolbarHeight).clamp(0.0, maxHeight).toDouble();
+      final bottom = bounds == null ? maxHeight :
+        (bounds.$2 - kToolbarHeight).clamp(top, maxHeight).toDouble();
+      final height = bottom - top;
+      final compact = bounds != null && height < 420;
+      return Padding(padding: EdgeInsets.only(top: top), child: Align(
+        alignment: Alignment.topCenter,
+        child: SizedBox(height: height, width: double.infinity,
+          child: Center(child: child(compact)))));
+    }));
 
   void _removeResumeOverlay() {
     final overlay = _resumeOverlay;
@@ -556,17 +607,20 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       body: Stack(fit: StackFit.expand, children: [
         if (widget.admin || (mode == _Mode.login && !_locked))
           LoginBackdrop(admin: widget.admin),
-        SafeArea(child: Center(child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
+        _authViewport((compact) => SingleChildScrollView(
+        padding: EdgeInsets.all(compact ? 8 : 16),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
           child: GlassSurface(opacity: .92, radius: 24, child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.all(compact ? 12 : 18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
-            const SizedBox(height: 12),
+            if (!compact) ...[
+              Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
+              const SizedBox(height: 12),
+            ],
             Text(_locked ? 'Kiểm tra phiên đăng nhập' : title,
-                style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
+                style: compact ? Theme.of(context).textTheme.titleLarge :
+                  Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
+            SizedBox(height: compact ? 8 : 16),
             if (_message != null) ...[
               Text(_message!, textAlign: TextAlign.center),
               const SizedBox(height: 12),
@@ -622,7 +676,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
             ])),
           ]))),
         ),
-      ))),
+      )),
       ]),
     );
   }
