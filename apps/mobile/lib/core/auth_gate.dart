@@ -107,12 +107,16 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
     setState(() => _visibleViewport = next);
     if (previous != null && bottom - top >= previous.$2 - previous.$1 &&
-        top == previous.$1) return;
+        top == previous.$1) {
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _account != null || _locked) return;
       final field = FocusManager.instance.primaryFocus?.context;
       if (field == null || !field.mounted ||
-          field.findAncestorWidgetOfExactType<Form>()?.key != _form) return;
+          field.findAncestorWidgetOfExactType<Form>()?.key != _form) {
+        return;
+      }
       // The embedded engine doesn't report the iOS keyboard inset, so the
       // usual EditableText caret scroll may not run after the viewport shrinks.
       Scrollable.ensureVisible(field,
