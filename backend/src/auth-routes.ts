@@ -12,6 +12,7 @@ import { manualCustomerRoutes } from "./manual-customer-routes";
 import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, authenticatedAccount, publicAccount } from "./accounts";
+import { loginBudget, loginStageRetry, traceAuth, transientAccount, transientProvider } from "./auth-diagnostics";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, native, sessionToken, setClientSession } from "./neon-auth";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
@@ -96,18 +97,26 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
           break;
         case "login": {
           keys(body, ["email", "password"]);
-          const signed = await neon.action("/sign-in/email", {email: email(body), password: password(body, 1)});
-          if (!signed) throw new ApiError(503, "auth_unavailable");
-          const identity = await neon.identity(signed);
-          const user = await accountFor(db, identity);
-          const credential = identity.renewedToken ?? signed;
-          if (!native(req) && user.role !== "CUSTOMER") {
-            try { await neon.action("/sign-out", {}, credential); }
-            catch { /* Never expose a rejected browser credential. */ }
-            throw new ApiError(403, "wrong_role");
-          }
-          setClientSession(req, res, credential);
-          send(res, 200, {user: publicAccount(user)});
+          await traceAuth("login", native(req) ? "android" : "browser", async step => {
+            const within = loginBudget();
+            // Sign-in is a mutation. Never automatically replay a password.
+            const signed = await step("sign_in", () => within(() =>
+              neon.action("/sign-in/email", {email: email(body), password: password(body, 1)})));
+            if (!signed) throw new ApiError(503, "auth_unavailable");
+            const retry = loginStageRetry();
+            const identity = await retry(() => step("provider_session",
+              () => within(() => neon.identity(signed))), transientProvider);
+            const user = await retry(() => step("local_account",
+              () => within(() => accountFor(db, identity))), transientAccount);
+            const credential = identity.renewedToken ?? signed;
+            if (!native(req) && user.role !== "CUSTOMER") {
+              try { await neon.action("/sign-out", {}, credential); }
+              catch { /* Never expose a rejected browser credential. */ }
+              throw new ApiError(403, "wrong_role");
+            }
+            setClientSession(req, res, credential);
+            send(res, 200, {user: publicAccount(user)});
+          });
           return true;
         }
         case "verify-email":
@@ -148,8 +157,12 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
 
     const token = sessionToken(req);
     if (!token) throw new ApiError(401, "unauthorized");
-    const user = await authenticatedAccount(db, neon, token, req, res,
-      isAdmin ? "ADMIN" : "CUSTOMER");
+    const role = isAdmin ? "ADMIN" : "CUSTOMER";
+    const user = isAdmin || route === "/api/v1/me"
+      ? await traceAuth(isAdmin ? "admin_session" : "customer_session",
+        native(req) ? "android" : "browser",
+        step => authenticatedAccount(db, neon, token, req, res, role, step))
+      : await authenticatedAccount(db, neon, token, req, res, role);
     if (isAdmin) {
       send(res, 200, {user: publicAccount(user)});
       return true;

@@ -183,8 +183,10 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
         }finally{await revoked.body?.cancel().catch(()=>{});}
       }catch{} // The existing sign-out must still proceed; lease bounds orphan alerts.
     }
+    // Backend login work is capped at 35s, with up to 10s denial cleanup.
+    // Allow transport margin; keep ordinary endpoint deadlines unchanged.
     const upstream = await fetcher(api + path,{method,headers,body,redirect:"manual",
-      cache:"no-store",signal:AbortSignal.timeout(18000)});
+      cache:"no-store",signal:AbortSignal.timeout(auth === "login" ? 50000 : 18000)});
     if (auth === "logout") {
       // Browser logout succeeds locally even when Neon revocation failed.
       await upstream.body?.cancel().catch(() => {});
