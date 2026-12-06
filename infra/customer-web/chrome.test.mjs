@@ -156,8 +156,27 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
       active:true,groupActive:true,imageKey:null,priceVnd:10000,minPriceVnd:11000,maxPriceVnd:11000,
       sellableMinPriceVnd:11000,sellableMaxPriceVnd:11000,hasVariants:true,
       searchVariants:[{id:"v1",sku:"DAU",value1:"Dâu",value2:"",active:true,priceVnd:11000}]}];
+    const hiddenCatalog=catalog.map(p=>({...p,priceVnd:null,minPriceVnd:null,maxPriceVnd:null,
+      sellableMinPriceVnd:null,sellableMaxPriceVnd:null,searchVariants:p.searchVariants.map(v=>({...v,priceVnd:null}))}));
     assert.equal((await offline("write",handle,"groups",groups)).state,"ok");
     assert.equal((await offline("write",handle,"catalog",catalog)).state,"ok");
+    // Low integer prices grow when replaced with null. Reject before committing
+    // a masked record too large to be read, preserving the previous snapshot.
+    const oversizedMask=await evaluate(`(async()=>{
+      const fields=["priceVnd","minPriceVnd","maxPriceVnd","sellableMinPriceVnd","sellableMaxPriceVnd"];
+      const row={...JSON.parse(${JSON.stringify(JSON.stringify(catalog[0]))}),id:"p0000",
+        sku:"S".repeat(512),name:"N".repeat(160),groupName:"G".repeat(120),
+        ...Object.fromEntries(fields.map(key=>[key,1])),searchVariants:[],hasVariants:false};
+      const n=Math.floor((4*1024*1024-1)/(JSON.stringify(row).length+1));
+      const rows=Array.from({length:n},(_,i)=>({...row,id:"p"+String(i).padStart(4,"0")}));
+      const raw=JSON.stringify(rows),masked=JSON.stringify(rows.map(p=>({...p,...Object.fromEntries(fields.map(key=>[key,null]))})));
+      const result=JSON.parse(await tandoOfflineRequest("write",${JSON.stringify(handle)},"catalog",raw));
+      return {raw:raw.length,masked:masked.length,state:result.state};
+    })()`);
+    assert.ok(oversizedMask.raw<=4*1024*1024);
+    assert.ok(oversizedMask.masked>4*1024*1024);
+    assert.equal(oversizedMask.state,"too_large");
+    assert.deepEqual((await offline("read",handle,"catalog")).value.data,hiddenCatalog);
     assert.equal((await offline("write",handle,"groups",[{...groups[0],email:"private@example.invalid"}])).state,"too_large");
     assert.deepEqual((await offline("read",handle,"groups")).value.data,groups);
     const line={productId:"p1",variantId:"v1",quantity:2,name:"Siro dâu",variantName:"Dâu"};
@@ -169,17 +188,17 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     assert.equal((await offline("draftAdd",handle,"draft",[{...line,quantity:999}])).state,"limit");
     await cdp.send("Page.reload");
     await until(()=>evaluate("typeof globalThis.tandoOfflineRequest === 'function'"));
-    assert.deepEqual((await offline("read",handle,"catalog")).value.data,catalog);
+    assert.deepEqual((await offline("read",handle,"catalog")).value.data,hiddenCatalog);
     assert.equal((await offline("read",handle,"draft")).value.data.items[0].quantity,4);
     // Disable network, read/edit local data without dispatching an API call.
     await cdp.send("Network.enable");
     await cdp.send("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
-    assert.deepEqual((await offline("read",handle,"catalog")).value.data,catalog);
+    assert.deepEqual((await offline("read",handle,"catalog")).value.data,hiddenCatalog);
     const edited=await offline("draftReplace",handle,"draft",{version:secondDraft.value.version,items:[{...line,quantity:7}]});
     assert.equal(edited.value.items[0].quantity,7);
     await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
     // Age a persisted catalog record and ensure it is not returned.
-    await evaluate("new Promise((resolve,reject)=>{const req=indexedDB.open('tando-customer-offline',1);req.onsuccess=()=>{const db=req.result,tx=db.transaction('records','readwrite'),store=tx.objectStore('records'),get=store.get('catalog-v2');get.onsuccess=()=>{const row=get.result;row.savedAt-=2*86400000;row.expiresAt-=2*86400000;store.put(row);};tx.oncomplete=()=>{db.close();resolve(true);};tx.onerror=reject;};req.onerror=reject;})");
+    await evaluate("new Promise((resolve,reject)=>{const req=indexedDB.open('tando-customer-offline',1);req.onsuccess=()=>{const db=req.result,tx=db.transaction('records','readwrite'),store=tx.objectStore('records'),get=store.get('catalog-v3');get.onsuccess=()=>{const row=get.result;row.savedAt-=2*86400000;row.expiresAt-=2*86400000;store.put(row);};tx.oncomplete=()=>{db.close();resolve(true);};tx.onerror=reject;};req.onerror=reject;})");
     assert.equal((await offline("read",handle,"catalog")).value,null);
     assert.equal(await evaluate("document.cookie.includes('__Host-tando-session')"),false);
     const cookies=async()=> (await cdp.send("Network.getCookies",{urls:[origin]})).cookies.filter(c=>c.name===name);

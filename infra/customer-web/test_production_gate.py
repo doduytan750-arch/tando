@@ -55,7 +55,7 @@ class ProductionGateTests(unittest.TestCase):
             return {"jobs":[{"name":"customer-web","conclusion":"success"}]}
         self.assertEqual(verify_web_release(env,event,get), "b" * 40)
         release.assert_called_once_with(SHA, "owner", OWNER_ID, get)
-        receipt.assert_called_once_with(SHA, get)
+        receipt.assert_called_once_with(SHA, get, schema=True)
         for reason in ("merged PR required", "exact main CI has not passed"):
             release.side_effect = RuntimeError(reason)
             receipt.reset_mock()

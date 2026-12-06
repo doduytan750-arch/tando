@@ -110,11 +110,13 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
         decoration:InputDecoration(labelText:'Tìm khách hàng',counterText:'',
           suffixIcon:IconButton(tooltip:'Tìm khách hàng',onPressed:busy?null:()=>load(),icon:const Icon(Icons.search)))),
       const SizedBox(height:12),
-      DropdownButtonFormField<String>(key:ValueKey(filter),initialValue:filter,isExpanded:true,decoration:const InputDecoration(labelText:'Tình trạng mua'),
+      DropdownButtonFormField<String>(key:ValueKey(filter),initialValue:filter,isExpanded:true,decoration:const InputDecoration(labelText:'Lọc khách hàng'),
         items:const [
           DropdownMenuItem(value:'ALL',child:Text('Tất cả')),
           DropdownMenuItem(value:'STALE',child:Text('Lâu chưa mua (>30 ngày)',maxLines:1,overflow:TextOverflow.ellipsis)),
           DropdownMenuItem(value:'NEVER',child:Text('Chưa từng mua')),
+          DropdownMenuItem(value:'PENDING_PRICE',child:Text('Chờ duyệt xem giá')),
+          DropdownMenuItem(value:'APPROVED_PRICE',child:Text('Đã duyệt xem giá')),
         ],onChanged:busy?null:(v){if(v!=null){setState(()=>filter=v);load();}}),
       if(busy)const LinearProgressIndicator(),
       _error(error),
@@ -125,6 +127,9 @@ class _AdminCrmPanelState extends State<AdminCrmPanel> with RetainedReads<AdminC
           ListTile(
             dense:true,visualDensity:VisualDensity.compact,
             contentPadding:const EdgeInsets.symmetric(horizontal:12),
+            leading:Tooltip(message:c['canViewPrice']==true?'Đã duyệt xem giá':'Chờ duyệt xem giá',
+              child:Icon(Icons.circle,size:12,color:c['canViewPrice']==true?Colors.green:Colors.amber,
+                key:ValueKey('price-status:${itemId(c)}'))),
             title:Text(_customerName(c),maxLines:1,overflow:TextOverflow.ellipsis,
               style:Theme.of(context).textTheme.titleSmall),
             subtitle:Text('${asText(c['phone']).trim().isEmpty?'Chưa có SĐT':asText(c['phone'])} · ${customerAccountLabel(c)}',
@@ -185,6 +190,22 @@ class _CustomerPageState extends State<_CustomerPage> with RetainedReads<_Custom
       if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
     }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
   }
+  Future<void> setPriceAccess(bool approved)async{
+    final before=customer;
+    if(busy||before==null||before['priceAccessRevision'] is! int)return;
+    setState((){busy=true;error=null;});
+    try{
+      final reply=await widget.client.call('customers/${widget.id}/price-access',method:'POST',
+        body:{'approved':approved,'revision':before['priceAccessRevision']});
+      final next=row(reply.data['customer']);
+      if(itemId(next)!=widget.id||priceAccessFrom(next)?.$1!=approved){
+        throw const AuthFailure('invalid_response');
+      }
+      if(mounted)setState(()=>customer=next);
+    }catch(e){
+      if(mounted){setState(()=>error=authMessage(e));_session(e,widget.sessionError);}
+    }finally{if(mounted){setState(()=>busy=false);retainedFinished();}}
+  }
   @override
   Widget build(BuildContext context){
     final c=customer;
@@ -234,6 +255,13 @@ class _CustomerPageState extends State<_CustomerPage> with RetainedReads<_Custom
             Text('Địa chỉ: ${asText(row(c['invoice'])['billingAddress'])}'),
             Text('Email hóa đơn: ${asText(row(c['invoice'])['invoiceEmail'])}'),
           ],
+          const Divider(),
+          if(busy)const LinearProgressIndicator(),
+          _error(error),
+          SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Cho phép xem giá'),
+            subtitle:Text(c['canViewPrice']==true?'Đã duyệt xem giá và đặt hàng':'Chờ duyệt · chỉ xem sản phẩm'),
+            value:c['canViewPrice']==true,
+            onChanged:busy||c['priceAccessRevision'] is! int?null:setPriceAccess),
         ]),
         _CustomerHistory(id:widget.id,kind:'orders',client:widget.client,sessionError:widget.sessionError),
         _CustomerHistory(id:widget.id,kind:'skus',client:widget.client,sessionError:widget.sessionError),

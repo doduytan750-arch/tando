@@ -210,7 +210,12 @@ class CatalogSearch {
   SearchProduct? localProduct(String id) {
     final rows=_localIndex;
     if(rows==null||_expired)return null;
-    for(final p in rows){if(p['id']==id)return {...p,'variants':p['searchVariants']};}
+    for(final p in rows){
+      if(p['id']==id){
+        final clean=offlineCatalog([p],hidePrices:true).single;
+        return {...clean,'variants':clean['searchVariants'],'offlinePriceHidden':true};
+      }
+    }
     return null;
   }
   SessionManager? get _manager => api is SessionManager ? api as SessionManager : null;
@@ -278,7 +283,7 @@ class CatalogSearch {
         final variants = _rows(product['searchVariants']);
         if (variants.length > 40 || variants.any((v) => v['sku'] is! String ||
             v['value1'] is! String || (v['value2'] != null && v['value2'] is! String) || v['active'] is! bool ||
-            v['priceVnd'] is! int || (v['priceVnd'] as int) < 0)) {
+            (v['priceVnd'] != null && (v['priceVnd'] is! int || (v['priceVnd'] as int) < 0)))) {
           throw const AuthFailure('invalid_response');
         }
         catalogPackRows(product);
@@ -303,7 +308,7 @@ class CatalogSearch {
     final offline=_offline;
     if(offline==null)return (await _loadNetwork(),null);
     final snapshot=await offline.readCatalog('catalog');
-    if(!forceNetwork&&snapshot?.fresh==true)return (snapshot!.rows,snapshot.savedAt+86400000);
+    // Durable snapshots contain no prices; use them only when offline.
     try {
       final rows=offlineCatalog(await _loadNetwork());
       await offline.saveCatalog('catalog',rows);
@@ -311,7 +316,7 @@ class CatalogSearch {
     } catch(error) {
       // Never mask a session/permission failure or splice partial pages.
       if(snapshot!=null&&offlineUnavailable(error)&&DateTime.now().millisecondsSinceEpoch<snapshot.savedAt+86400000){
-        return (snapshot.rows,snapshot.savedAt+86400000);
+        return ([for(final p in snapshot.rows) {...p,'offlinePriceHidden':true}],snapshot.savedAt+86400000);
       }
       rethrow;
     }

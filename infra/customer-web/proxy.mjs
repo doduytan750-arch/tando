@@ -70,7 +70,11 @@ function publicCustomer(data) {
   if (!user || typeof user.id !== "string" || !idPattern.test(user.id) ||
       typeof user.email !== "string" || !user.email || user.email.length > 254 ||
       user.role !== "CUSTOMER") return null;
-  return {id:user.id,email:user.email,role:"CUSTOMER"};
+  const approval = user.canViewPrice, revision = user.priceAccessRevision;
+  if ((approval !== undefined || revision !== undefined) &&
+      (typeof approval !== "boolean" || !Number.isSafeInteger(revision) || revision < 0 || revision > 2147483647)) return null;
+  return {id:user.id,email:user.email,role:"CUSTOMER",
+    ...(approval !== undefined ? {canViewPrice:approval,priceAccessRevision:revision} : {})};
 }
 function isRecord(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
 
@@ -154,6 +158,7 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
   // arbitrary Cookie headers, redirects or an attacker-selected destination.
   // Incoming Origin has been checked before using the configured backend origin.
   const headers = new Headers({"Accept":"application/json","Origin":authOrigin,"X-Tando-Client":"web"});
+  if (h.get("x-tando-price-view") === "1") headers.set("X-Tando-Price-View","1");
   if (body !== undefined) headers.set("Content-Type","application/json");
   if ((isCustomer || auth === "logout") && current) {
     headers.set("Cookie",COOKIE + "=" + current.token);
@@ -183,8 +188,10 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
         }finally{await revoked.body?.cancel().catch(()=>{});}
       }catch{} // The existing sign-out must still proceed; lease bounds orphan alerts.
     }
+    // Backend login work is capped at 35s, with up to 10s denial cleanup.
+    // Allow transport margin; keep ordinary endpoint deadlines unchanged.
     const upstream = await fetcher(api + path,{method,headers,body,redirect:"manual",
-      cache:"no-store",signal:AbortSignal.timeout(18000)});
+      cache:"no-store",signal:AbortSignal.timeout(auth === "login" ? 50000 : 18000)});
     if (auth === "logout") {
       // Browser logout succeeds locally even when Neon revocation failed.
       await upstream.body?.cancel().catch(() => {});

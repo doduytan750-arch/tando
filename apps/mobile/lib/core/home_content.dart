@@ -302,9 +302,13 @@ class CustomerHomeSnapshot {
       if (item['active'] != true) return _invalid('Mục nổi bật không hợp lệ.');
       final result = <String, dynamic>{'id': _id(item['id']), 'name': _text(item['name'], 160)};
       if (product) {
-        final min = _integer(item['minPriceVnd'], 0, 1000000000000);
+        final hidden = m['canViewPrice']==false;
+        if(hidden&&(item['minPriceVnd']!=null||item['maxPriceVnd']!=null||item['packPrices']!=null)){
+          return _invalid('Giá chưa được duyệt.');
+        }
+        final min = hidden?null:_integer(item['minPriceVnd'], 0, 1000000000000);
         result.addAll({'unit': _text(item['unit'], 40), 'minPriceVnd': min,
-          'maxPriceVnd': _integer(item['maxPriceVnd'], min, 1000000000000),
+          'maxPriceVnd': hidden?null:_integer(item['maxPriceVnd'], min!, 1000000000000),
           'imageKey': item['imageKey'] == null ? null : _image(item['imageKey'])});
         if(item['packPrices']!=null){
           final raw=_map(item['packPrices']), prices=<String,dynamic>{};

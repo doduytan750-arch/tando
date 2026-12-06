@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
+import { priceProjection, supportsHiddenPrices, userPriceAccess } from "./price-access";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys } from "./request-fields";
 import { presentSummary, summarySelect, retailVisible, withCatalogPacks, verifyImages } from "./catalog-routes";
@@ -203,7 +204,18 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
       const body=await json(req);keys(body,["revision"]);
       send(res,200,await publish(homeInteger(body.revision,1,2147483646),path===ADMIN+"/unpublish"));return true;
     }
-    if(path===CUSTOMER&&req.method==="GET"){send(res,200,await customerHome(user.id));return true;}
+    if(path===CUSTOMER&&req.method==="GET"){
+      const access=await userPriceAccess(db,user.id);
+      const home=await customerHome(user.id);
+      if(access.canViewPrice){send(res,200,{...home,...access});return true;}
+      // Published marketing copy/images can contain manually authored prices.
+      // Pending customers get categories and, on the new client, unpriced
+      // featured products rather than unreviewed marketing price artwork.
+      const featuredProducts=supportsHiddenPrices(req)?home.featuredProducts:[];
+      send(res,200,priceProjection({...home,featuredProducts,banners:[],promotions:[],popup:null,popups:[],
+        blocks:home.blocks.filter(kind=>kind==="featuredCategories"||(kind==="featuredProducts"&&featuredProducts.length>0))},access));
+      return true;
+    }
     if(dismissal&&req.method==="POST"){
       const body=await json(req);keys(body,["campaignId"]);
       send(res,200,await dismiss(user.id,homeId(body.campaignId)));return true;

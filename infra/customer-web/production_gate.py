@@ -41,7 +41,7 @@ def verify_web_release(env, event, get=api):
     # Automatic publication and manual recovery use the same actual merged
     # PR and exact-main CI checks. No review provider is a deployment gate.
     verify_release(sha, actor, actor_id, get)
-    revision = verify_compatible_api(sha, get)
+    revision = verify_compatible_api(sha, get, schema=True)
     return revision
 
 if __name__ == "__main__":
