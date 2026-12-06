@@ -34,10 +34,11 @@ SessionManager _session(_Transport api,{Duration Function()? now}) =>
       onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
 
 class _DraftSession extends SessionManager {
-  _DraftSession(_Transport api,this.offline):super(api,_Store(),'fixture.signed',
+  _DraftSession(_Transport api,this._offline):super(api,_Store(),'fixture.signed',
     priceAccess:(true,1),onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+  final CustomerOffline _offline;
   @override
-  final CustomerOffline offline;
+  CustomerOffline get offline => _offline;
 }
 
 class _RetainedProbe extends StatefulWidget {
