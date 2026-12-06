@@ -1,6 +1,7 @@
 import type {IncomingMessage, ServerResponse} from "node:http";
 import type {Prisma, PrismaClient} from "@prisma/client";
 import { authenticatedAccount, directSalesReady } from "./accounts";
+import { customerPriceAccess, hasPriceAccessSchema, pendingPrice, priceAccessForCustomers, setPriceApproval } from "./price-access";
 import {ApiError, NeonAuth, checkOrigin, sessionToken} from "./neon-auth";
 import {field, json, keys, optionalField} from "./request-fields";
 import {zaloNumbers,deliverySelect,deliveryLinks} from "./customer-contacts";
@@ -75,10 +76,15 @@ function staleBefore(now:Date){
 async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   keys(b,["query","filter","offset"]);
   const query=field(b,"query",100,0),skip=offset(b.offset);
-  const filter=choice(b.filter,["ALL","STALE","NEVER"] as const);
+  const filter=choice(b.filter,["ALL","STALE","NEVER","PENDING_PRICE","APPROVED_PRICE"] as const);
+  const priceReady=await hasPriceAccessSchema(tx);
+  if(!priceReady&&filter==="APPROVED_PRICE")return {customers:[],nextOffset:null,staleBefore:staleBefore(now)};
   const ready=await directSalesReady(tx);
   const where:Prisma.CustomerWhereInput={
-    AND:[crmCustomer,...(query?[{OR:[{code:{contains:query}},{name:{contains:query}},{storeName:{contains:query}},
+    AND:[crmCustomer,
+      ...(priceReady&&filter==="APPROVED_PRICE"?[{priceAccess:{is:{approved:true}}}]:
+        priceReady&&filter==="PENDING_PRICE"?[{OR:[{priceAccess:{is:null}},{priceAccess:{is:{approved:false}}}]}]:[]),
+      ...(query?[{OR:[{code:{contains:query}},{name:{contains:query}},{storeName:{contains:query}},
       {phone:{contains:query}},{user:{email:{contains:query.toLowerCase()}}},
       ...(ready?[{activation:{email:{contains:query.toLowerCase()}}}]:[]),
       {addresses:{some:{OR:[{phone:{contains:query}},{recipient:{contains:query}},{address:{contains:query}}]}}}]}]:[])],
@@ -96,7 +102,8 @@ async function customers(tx:Tx,b:Record<string,unknown>,now:Date){
   const stats=await customerStats(tx,ids,now);
   const pending=ready?await tx.customerActivation.findMany({where:{customerId:{in:ids}},select:{customerId:true,email:true,expiresAt:true}}):[];
   const phones=await zaloNumbers(tx,ids);
-  return {customers:page.map(({addresses,...c})=>({...customerInfo(c),zalo:phones.get(c.id)??null,addresses:deliveryLinks(addresses),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
+  const approvals=await priceAccessForCustomers(tx,ids,priceReady);
+  return {customers:page.map(({addresses,...c})=>({...customerInfo(c),...(approvals.get(c.id)??pendingPrice),zalo:phones.get(c.id)??null,addresses:deliveryLinks(addresses),...statsFor(stats,c.id),...activationInfo(pending.find(p=>p.customerId===c.id))})),
     nextOffset:data.length>pageSize?skip+pageSize:null,staleBefore:staleBefore(now)};
 }
 function activationInfo(pending:{email:string;expiresAt:Date}|null|undefined){
@@ -109,7 +116,7 @@ async function customerProfile(tx:Tx,id:string,now:Date){
   const {notes,invoice,addresses,...basic}=c;
   const stats=await customerStats(tx,[id],now);
   const pending=await directSalesReady(tx)?await tx.customerActivation.findUnique({where:{customerId:id}}):null;
-  return {customer:{...customerInfo(basic),...statsFor(stats,id),...activationInfo(pending),notes,zalo:(await zaloNumbers(tx,[id])).get(id)??null,addresses:deliveryLinks(addresses),
+  return {customer:{...customerInfo(basic),...await customerPriceAccess(tx,id),...statsFor(stats,id),...activationInfo(pending),notes,zalo:(await zaloNumbers(tx,[id])).get(id)??null,addresses:deliveryLinks(addresses),
     invoice:invoice?{legalName:invoice.legalName,taxCode:invoice.taxCode,billingAddress:invoice.billingAddress,invoiceEmail:invoice.invoiceEmail}:null}};
 }
 async function customerHistory(tx:Tx,id:string,kind:"orders"|"skus",b:Record<string,unknown>){
@@ -230,11 +237,11 @@ export function crmRoutes(db:PrismaClient,neon:NeonAuth){
     const route=req.url?.split("?")[0]??"";
     const list=route==="/api/v1/admin/customers/search";
     const sales=route==="/api/v1/admin/reports/sales";
-    const match=/^\/api\/v1\/admin\/customers\/([A-Za-z0-9_-]{1,100})(?:\/(orders|skus))?$/.exec(route);
+    const match=/^\/api\/v1\/admin\/customers\/([A-Za-z0-9_-]{1,100})(?:\/(orders|skus|price-access))?$/.exec(route);
     if(!list&&!sales&&!match)return false;
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);if(!token)throw new ApiError(401,"unauthorized");
-    await authenticatedAccount(db, neon, token, req, res, "ADMIN");
+    const actor=await authenticatedAccount(db, neon, token, req, res, "ADMIN");
     const method=list||sales||match?.[2]?"POST":"GET";
     if(req.method!==method){res.setHeader("Allow",method);throw new ApiError(405,"method_not_allowed");}
     const b=method==="POST"?await json(req):{};
@@ -243,6 +250,14 @@ export function crmRoutes(db:PrismaClient,neon:NeonAuth){
       if(list)return customers(tx,b,now);
       if(sales)return report(tx,b);
       const id=match![1]!,kind=match![2];
+      if(kind==="price-access"){
+        keys(b,["approved","revision"]);
+        const revision=b.revision;
+        if(typeof b.approved!=="boolean"||typeof revision!=="number"||!Number.isSafeInteger(revision)||revision<0||revision>2147483646)
+          throw new ApiError(400,"invalid_field");
+        await setPriceApproval(tx,id,actor.id,b.approved,revision);
+        return customerProfile(tx,id,now);
+      }
       return kind==="orders"||kind==="skus"?customerHistory(tx,id,kind,b):customerProfile(tx,id,now);
     },{timeout:15000});
     send(res,200,result);

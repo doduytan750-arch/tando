@@ -27,6 +27,8 @@ const POLISH_BLOB = "fbc184aa32278b2e96b943b9897aeb489a964e25";
 const HOME_MIGRATION = "20261202040000_home_content";
 const HOME_BLOB = "88734a4da8dea023b3bfe13902a2192ec92bb2ce";
 const PACK_MIGRATION = "20261205000000_product_packs";
+const PRICE_ACCESS_MIGRATION = "20261206000000_customer_price_access";
+const PRICE_ACCESS_BLOB = "35f1ab5285cfd5d5d46ca30e9ab72b567484cb7b";
 const PACK_BLOB = "c86e31602bdb4af0ef6e58babf7413d4cac6aa7d";
 // Reviewed one-time private data-operation receipts, not schema changes.
 export const PACK_CATALOG_DIGEST = "a70e8d859478ac9958dd11dd0c54dcb90e69a3d2ff806eff4d107242c6b2937c";
@@ -178,6 +180,16 @@ export function packPlan(){
   return {steps,schema,sha256:createHash("sha256").update(raw).digest("hex")};
 }
 
+export function priceAccessPlan(){
+  const raw=readFileSync(new URL("../prisma/migrations/20261206000000_customer_price_access/migration.sql",import.meta.url));
+  const blob=createHash("sha1").update("blob "+raw.length+"\0").update(raw).digest("hex");
+  if(blob!==PRICE_ACCESS_BLOB)throw new Refusal("Price access migration does not match reviewed Git blob.");
+  const steps=raw.toString("utf8").replace(/^--[^\r\n]*$/gm,"").split(";").map(x=>x.trim()).filter(Boolean);
+  if(steps.length!==1||!steps[0].startsWith('CREATE TABLE "customer_price_access" ('))
+    throw new Refusal("Unexpected price access migration.");
+  return {steps,schema:[{type:"table",name:"customer_price_access",sql:normalize(steps[0])}],sha256:createHash("sha256").update(raw).digest("hex")};
+}
+
 function exactSchema(rows, plan) {
   return rows.length === plan.schema.length && plan.schema.every(expected =>
     rows.some(row => row.type === expected.type && row.name === expected.name &&
@@ -204,7 +216,10 @@ export async function inspect(client, plan = reviewedPlan()) {
   const polishSchema=[...directSchema,...polish.schema];
   const pack=packPlan();
   const homeSchema=[...polishSchema,...home.schema];
-  const hasPacks=exactSchema(rows,{schema:[...homeSchema,...pack.schema]});
+  const priceAccess=priceAccessPlan();
+  const packSchema=[...homeSchema,...pack.schema];
+  const hasPriceAccess=exactSchema(rows,{schema:[...packSchema,...priceAccess.schema]});
+  const hasPacks=hasPriceAccess||exactSchema(rows,{schema:packSchema});
   const hasHome=hasPacks||exactSchema(rows,{schema:homeSchema});
   const hasPolish=hasHome||exactSchema(rows,{schema:polishSchema});
   const hasDirect=hasPolish||exactSchema(rows,{schema:directSchema});
@@ -227,11 +242,12 @@ export async function inspect(client, plan = reviewedPlan()) {
   const polishReceipt=receipt.rows.find(row=>row.migration===POLISH_MIGRATION);
   const homeReceipt=receipt.rows.find(row=>row.migration===HOME_MIGRATION);
   const packReceipt=receipt.rows.find(row=>row.migration===PACK_MIGRATION);
+  const priceReceipt=receipt.rows.find(row=>row.migration===PRICE_ACCESS_MIGRATION);
   const stageReceipt=receipt.rows.find(row=>row.migration===PACK_CATALOG_STAGE);
   const activationReceipt=receipt.rows.find(row=>row.migration===PACK_CATALOG_ACTIVATE);
   const packDigest=plan.packCatalogDigest??PACK_CATALOG_DIGEST;
   const applied = baseline?.sha256 === plan.sha256 &&
-    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) + Number(hasPacks) + Number(!!stageReceipt) + Number(!!activationReceipt) &&
+    receipt.rows.length === 1 + Number(!!admin) + Number(hasCatalog) + Number(hasOrdering) + Number(hasIntake) + Number(hasContact) + Number(hasDirect) + Number(hasPolish) + Number(hasHome) + Number(hasPacks) + Number(hasPriceAccess) + Number(!!stageReceipt) + Number(!!activationReceipt) &&
     (!admin || admin.sha256 === plan.adminGrantFingerprint) &&
     (hasCatalog ? !!admin && catalog?.sha256 === extension.sha256 : !catalog) &&
     (hasOrdering ? orderReceipt?.sha256 === ordering.sha256 : !orderReceipt) &&
@@ -241,6 +257,7 @@ export async function inspect(client, plan = reviewedPlan()) {
     (hasPolish ? polishReceipt?.sha256===polish.sha256 : !polishReceipt) &&
     (hasHome ? homeReceipt?.sha256===home.sha256 : !homeReceipt) &&
     (hasPacks ? packReceipt?.sha256===pack.sha256 : !packReceipt) &&
+    (hasPriceAccess ? priceReceipt?.sha256===priceAccess.sha256 : !priceReceipt) &&
     (!stageReceipt || (hasPacks && stageReceipt.sha256===packDigest)) &&
     (!activationReceipt || (!!stageReceipt && activationReceipt.sha256===packDigest));
   return { state: applied ? "INITIALIZED" : "RECEIPT_MISMATCH", objects: rows.length,
@@ -252,6 +269,7 @@ export async function inspect(client, plan = reviewedPlan()) {
     ...(hasPolish && applied ? {salesPolish:true} : {}),
     ...(hasHome && applied ? {home:true} : {}),
     ...(hasPacks && applied ? {packs:true} : {}),
+    ...(hasPriceAccess && applied ? {priceAccess:true} : {}),
     ...(stageReceipt && applied ? {packCatalogStaged:true} : {}),
     ...(activationReceipt && applied ? {packCatalogActivated:true} : {}) };
 }
@@ -921,6 +939,24 @@ export async function migratePacks(client,plan=reviewedPlan()){
   return after;
 }
 
+// Owner-authorized additive permission table; no automatic backfill or grant.
+export async function migratePriceAccess(client,plan=reviewedPlan()){
+  const extension=priceAccessPlan(),tx=await client.transaction("write");
+  try{
+    const before=await inspect(tx,plan);
+    if(before.state!=="INITIALIZED"||!before.packs)throw new Refusal("Price access requires verified pack schema and receipts.");
+    if((await tx.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Existing foreign key violation; no migration.");
+    if(!before.priceAccess)await tx.batch([...extension.steps,
+      {sql:'INSERT INTO "tando_schema_migrations" (migration,sha256) VALUES (?,?)',args:[PRICE_ACCESS_MIGRATION,extension.sha256]}]);
+    const after=await inspect(tx,plan),fk=await tx.execute("PRAGMA foreign_key_check");
+    if(after.state!=="INITIALIZED"||!after.priceAccess||fk.rows.length)throw new Refusal("Price access migration readback failed; no commit.");
+    await tx.commit();
+  }catch(e){try{await tx.rollback();}catch{}throw e;}finally{tx.close();}
+  const after=await inspect(client,plan);
+  if(after.state!=="INITIALIZED"||!after.priceAccess)throw new Refusal("Price access post-commit verification failed; inspect before retry.");
+  return after;
+}
+
 export async function runMaintenance(client, mode, plan = reviewedPlan()) {
   // Standalone LOT 07A migration/verification is no longer an authorized path.
   if(mode==="migrate-direct-sales"||mode==="verify-direct-sales")
@@ -960,6 +996,12 @@ export async function runMaintenance(client, mode, plan = reviewedPlan()) {
     return before;
   }
   if(mode==="migrate-packs")return migratePacks(client,plan);
+  if(mode==="verify-price-access"){
+    if(before.state!=="INITIALIZED"||!before.priceAccess)throw new Refusal("Verified price access schema and receipts required.");
+    if((await client.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Price access foreign key check failed.");
+    return before;
+  }
+  if(mode==="migrate-price-access")return migratePriceAccess(client,plan);
   if(mode==="verify-home"){
     if(before.state!=="INITIALIZED"||!before.home)throw new Refusal("Verified home schema and receipts required.");
     if((await client.execute("PRAGMA foreign_key_check")).rows.length)throw new Refusal("Home foreign key check failed.");
@@ -1014,7 +1056,7 @@ async function main() {
     }finally{client.close();}
     return;
   }
-  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home", "migrate-packs", "verify-packs"].includes(mode))
+  if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home", "migrate-packs", "verify-packs", "migrate-price-access", "verify-price-access"].includes(mode))
     throw new Refusal("Use an authorized inspect or initialize command.");
   const plan = reviewedPlan();
   console.log("Fixed Turso target: tan-do-tando; reviewed migration SHA256: " + plan.sha256);

@@ -29,6 +29,8 @@ test("catalog enforces roles, independent variant pricing, stable SKUs and custo
     await db.user.create({data:{authSubject:prefix+"admin",email:"admin@lot04.example.invalid",role:"ADMIN"}});
     assert.equal((await call("/catalog/groups",undefined)).status,401);
     assert.equal((await call("/admin/catalog/groups","customer")).status,403);
+    const buyer=await db.customer.findFirstOrThrow({where:{user:{authSubject:prefix+"customer"}}});
+    await db.customerPriceAccess.create({data:{customerId:buyer.id,approved:true}});
     const group=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});
     assert.equal(group.status,201);const gid=(await group.json()).group.id;
     const duplicate=await call("/admin/catalog/groups","admin","POST",{name:prefix,active:true,sortOrder:0});

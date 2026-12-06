@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { decodeInitialCatalog, initialCatalogOperation } from "./initial-catalog.mjs";
 import { decodePackCommand, importPackCatalog } from "./pack-catalog.mjs";
-import { packPlan, migratePacks, homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
+import { priceAccessPlan, migratePriceAccess, packPlan, migratePacks, homePlan, migrateHome, salesPolishPlan, migrateSalesPolish, directSalesPlan, contactPlan, migrateContact, intakePlan, migrateIntake, orderingPlan, migrateOrdering, migrateOrderingWithProviderRecovery, rehearseOrderingRecovery, catalogPlan, migrateCatalog, startAfterAdminGrant, grantInitialAdmin, adminGrantFingerprint, initialize, inspect, reviewedPlan, TARGET, safeDiagnostic, probeHttp, runMaintenance, databaseToken, classifyHttpBody, credentialParts, mintScopedDbJwt, resolveMigrationToken } from "./turso-production.mjs";
 
 async function local(run) {
   const dir = await mkdtemp(join(tmpdir(), "tando-baseline-"));
@@ -750,4 +750,24 @@ test("BB-02 regroup preserves all retail and carton SKU data, converts exact IDs
   assert.deepEqual(after.product_variants.map(v=>v.id).sort(),["td-bbv-bb-12","td-bbv-bb-6","td-bbv-bb-8"]);
   assert.equal((await db.execute("PRAGMA foreign_key_check")).rows.length,0);
   await assert.rejects(regroupPackaging(db,digest,plan,expected));
+}));
+
+test("price access additive migration defaults to no grant, preserves existing data and receipt",async()=>local(async db=>{
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await migrateContact(db,plan);await migrateSalesPolish(db,plan);await migrateHome(db,plan);
+  await assert.rejects(migratePriceAccess(db,plan),/pack schema/);
+  await migratePacks(db,plan);
+  await db.execute("INSERT INTO customers(id,name,updatedAt) VALUES ('price-fixture','Synthetic','2026-12-06T00:00:00Z')");
+  const old=(await db.execute("SELECT * FROM customers")).rows;
+  assert.equal(priceAccessPlan().schema.length,1);
+  const result=await migratePriceAccess(db,plan);
+  assert.equal(result.priceAccess,true);
+  assert.deepEqual((await db.execute("SELECT * FROM customers")).rows,old);
+  assert.equal((await db.execute("SELECT count(*) AS n FROM customer_price_access")).rows[0].n,0);
+  assert.deepEqual(await migratePriceAccess(db,plan),result);
+  assert.deepEqual(await runMaintenance(db,"verify-price-access",plan),result);
+  await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261206000000_customer_price_access'");
+  await assert.rejects(runMaintenance(db,"verify-price-access",plan));
 }));

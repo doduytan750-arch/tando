@@ -92,6 +92,11 @@ test("home draft/publish, roles, schedule boundaries, account cooldown and catal
     assert.equal((await call(customer,"admin")).status,403);
     assert.equal((await call(admin,"admin")).data.revision,0);
     assert.deepEqual((await call(customer,"one")).data.blocks,[]);
+    await call(customer,"two");
+    for(const who of ["one","two"]){
+      const buyer=await db.customer.findFirstOrThrow({where:{user:{authSubject:prefix+who}}});
+      await db.customerPriceAccess.create({data:{customerId:buyer.id,approved:true}});
+    }
     const content:HomeContent={...emptyHome(),blocks:[
       {kind:"featuredCategories",enabled:true},{kind:"hero",enabled:true},{kind:"promotions",enabled:true},
       {kind:"featuredProducts",enabled:true},{kind:"popup",enabled:true}],

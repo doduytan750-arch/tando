@@ -41,6 +41,7 @@ jobs:
       sales_verify_smoke_outcome: ${{ steps.sales_verify_smoke.outcome }}
       migration_outcome: ${{ steps.migration.outcome }}
       sales_migrate_smoke_outcome: ${{ steps.sales_migrate_smoke.outcome }}
+      price_access_smoke_outcome: ${{ steps.price_access_smoke.outcome }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -90,6 +91,11 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home
+      - name: Verify exact reviewed API revision before price access migration or verification
+        if: needs.gate.outputs.mode == 'migrate-price-access' || needs.gate.outputs.mode == 'verify-price-access'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
       - name: Verify exact reviewed pack API revision before pack migration
         if: needs.gate.outputs.mode == 'migrate-packs'
         env:
@@ -135,7 +141,7 @@ jobs:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
-          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery|migrate-intake|migrate-contact|migrate-sales-polish|migrate-home|verify-home|migrate-packs|verify-packs) ;; *) exit 1 ;; esac
+          case "$MODE" in inspect|initialize|initialize-empty|migrate-catalog|migrate-ordering|migrate-ordering-empty-recovery|migrate-ordering-provider-recovery|migrate-intake|migrate-contact|migrate-sales-polish|migrate-home|verify-home|migrate-packs|verify-packs|migrate-price-access|verify-price-access) ;; *) exit 1 ;; esac
           node scripts/turso-production.mjs "$MODE"
       - name: Verify existing intake schema and receipts (read only)
         if: steps.recheck.outputs.mode == 'verify-intake'
@@ -213,10 +219,16 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
+      - name: Verify exact reviewed API revision after price access operation
+        id: price_access_smoke
+        if: steps.recheck.outputs.mode == 'migrate-price-access' || steps.recheck.outputs.mode == 'verify-price-access'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
   sales-release-proof:
-    # Other maintenance commands must never produce an APK release receipt.
+    # Only reviewed schema operations can produce an APK release receipt.
     needs: [gate, database]
-    if: needs.gate.outputs.mode == 'verify-sales-polish' || needs.gate.outputs.mode == 'migrate-sales-polish'
+    if: needs.gate.outputs.mode == 'verify-sales-polish' || needs.gate.outputs.mode == 'migrate-sales-polish' || needs.gate.outputs.mode == 'migrate-price-access' || needs.gate.outputs.mode == 'verify-price-access'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -229,6 +241,7 @@ jobs:
           VERIFY_SMOKE_OUTCOME: ${{ needs.database.outputs.sales_verify_smoke_outcome }}
           MIGRATION_OUTCOME: ${{ needs.database.outputs.migration_outcome }}
           MIGRATION_SMOKE_OUTCOME: ${{ needs.database.outputs.sales_migrate_smoke_outcome }}
+          PRICE_ACCESS_SMOKE_OUTCOME: ${{ needs.database.outputs.price_access_smoke_outcome }}
         run: |
           set -euo pipefail
           test "$MODE" = "$RECHECKED_MODE"
@@ -240,6 +253,10 @@ jobs:
             migrate-sales-polish)
               test "$MIGRATION_OUTCOME" = success
               test "$MIGRATION_SMOKE_OUTCOME" = success
+              ;;
+            migrate-price-access|verify-price-access)
+              test "$MIGRATION_OUTCOME" = success
+              test "$PRICE_ACCESS_SMOKE_OUTCOME" = success
               ;;
             *) exit 1 ;;
           esac

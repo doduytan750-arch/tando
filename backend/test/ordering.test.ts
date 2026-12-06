@@ -32,6 +32,11 @@ test("customer cart, server pricing, checkout snapshots, retry and reorder are i
     await db.user.create({data:{authSubject:prefix+"admin",email:"admin@lot05.example.invalid",role:"ADMIN"}});
     assert.equal((await call("cart",undefined)).status,401);
     assert.equal((await call("cart","admin")).status,403);
+    for(const key of ["a","b"]){
+      assert.equal((await call("cart",key)).status,403);
+      const buyer=await db.customer.findFirstOrThrow({where:{user:{authSubject:prefix+key}}});
+      await db.customerPriceAccess.create({data:{customerId:buyer.id,approved:true}});
+    }
     const a=await call("cart","a");const b=await call("cart","b");
     assert.deepEqual(a.data.cart,{version:null,lines:[],totalVnd:0});
     assert.deepEqual(b.data.cart,a.data.cart);

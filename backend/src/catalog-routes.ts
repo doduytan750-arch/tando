@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { authenticatedAccount } from "./accounts";
+import { priceProjection, requirePriceApproval, supportsHiddenPrices, userPriceAccess } from "./price-access";
 import { ApiError, NeonAuth, checkOrigin, sessionToken } from "./neon-auth";
 import { json, keys, field, optionalField } from "./request-fields";
 import {assertLegacyProductEdit,listPacks,stagePack,editPack,discardPack,hasPackSchema,catalogPacks,groupedSearchPageIds,loadPackLinks,packImage} from "./product-packs";
@@ -227,7 +228,7 @@ async function importPrices(db:PrismaClient,body:Record<string,unknown>) {
   });
 }
 export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()=>{}) {
-  return async(req:IncomingMessage,res:ServerResponse,send:Send):Promise<boolean>=>{
+  return async(req:IncomingMessage,res:ServerResponse,respond:Send):Promise<boolean>=>{
     const route=req.url?.split("?")[0]??"";
     const admin=route.startsWith("/api/v1/admin/catalog/");
     const path=route.slice(admin?"/api/v1/admin/catalog/".length:"/api/v1/catalog/".length);
@@ -242,11 +243,16 @@ export function catalogRoutes(db:PrismaClient,neon:NeonAuth,onChange:()=>void=()
     checkOrigin(req,neon.config.origin);
     const token=sessionToken(req);
     if(!token) throw new ApiError(401,"unauthorized");
-    await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
+    const user=await authenticatedAccount(db, neon, token, req, res, admin?"ADMIN":"CUSTOMER");
     const allowed=packItem?(admin?["PUT","DELETE"]:[]):packBaseId?(admin?["GET","POST"]:["GET"]):searchIndex?["POST"]:priceImport?(admin?["POST"]:[]):path==="groups"?(admin?["GET","POST"]:["GET"]):
       path==="products/search"?["POST"]:path==="products"?(admin?["POST"]:[]):
       groupId?(admin?["PUT"]:[]):admin?["GET","PUT"]:["GET"];
     if(!allowed.includes(method)) throw new ApiError(405,"method_not_allowed");
+    const access=admin?null:await userPriceAccess(db,user.id);
+    // Old APK/PWA builds cannot safely render null prices. They may still
+    // browse groups/profile/history; upgrading enables the redacted catalog.
+    if(access&&path!=="groups"&&!supportsHiddenPrices(req))requirePriceApproval(access);
+    const send:Send=(response,status,data)=>respond(response,status,access?priceProjection(data,access):data);
     if(packItem){
       const b=await json(req);const baseId=packItem[1]!,cartonId=packItem[2]!;
       const expectedPriceVnd=integer(b.expectedPriceVnd,0,1_000_000_000_000);
