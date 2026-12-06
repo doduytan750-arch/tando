@@ -707,3 +707,47 @@ test("private SKU pack import stages exact retail/variant links once, keeps loca
   await db.execute("UPDATE tando_schema_migrations SET sha256='wrong' WHERE migration='20261205_pack_catalog_stage'");
   assert.equal((await inspect(db,plan)).state,"RECEIPT_MISMATCH");
 }));
+
+
+test("BB-02 regroup preserves all retail and carton SKU data, converts exact IDs and rolls back on new references or drift",async()=>local(async db=>{
+  const {packagingSnapshot,packagingDigest,buildPackagingRegroup,regroupPackaging}=await import("./packaging-regroup.mjs");
+  const plan=grantPlan();
+  await initialize(db,plan);await grantInitialAdmin(db,JSON.stringify(ownerFixture),plan);
+  await migrateCatalog(db,plan);await migrateOrdering(db,plan);await migrateIntake(db,plan);
+  await migrateContact(db,plan);await migrateSalesPolish(db,plan);await migrateHome(db,plan);await migratePacks(db,plan);
+  await db.execute("INSERT INTO product_groups(id,name,updatedAt) VALUES('bb-g','Ly/Bao bì',CURRENT_TIMESTAMP)");
+  const baseRows=[
+    ["bb-6","SYNTHETIC-BB6","Ống hút đen phi 6",100,1],
+    ["bb-8","SYNTHETIC-BB8","Hút đen phi 8",200,0],
+    ["bb-12","SYNTHETIC-BB12","Hút đen phi 12",0,1],
+  ];
+  for(const [id,sku,name,price,active] of baseRows){
+    await db.execute({sql:"INSERT INTO products(id,groupId,sku,name,unit,priceVnd,active,updatedAt) VALUES(?,'bb-g',?,?,'Bịch',?,?,CURRENT_TIMESTAMP)",args:[id,sku,name,price,active]});
+  }
+  await db.execute("INSERT INTO product_details(productId,description) VALUES('bb-6','Synthetic note')");
+  await db.execute("INSERT INTO products(id,groupId,sku,name,unit,priceVnd,active,updatedAt) VALUES('bb-carton','bb-g','SYNTHETIC-CARTON','Synthetic carton','Thùng',0,0,CURRENT_TIMESTAMP)");
+  await db.execute("INSERT INTO product_packs(cartonProductId,baseProductId,baseVariantId,unitsPerCarton) VALUES('bb-carton','bb-6',NULL,10)");
+  const expected={retail:3,matched:3,cartons:1,families:{blackStraws:["Synthetic straws","Kích thước",3,1]}};
+  const before=await packagingSnapshot(db),digest=packagingDigest(before);
+  const planned=buildPackagingRegroup(before,new Date().toISOString(),expected);
+  assert.equal(planned.newVariants.length,3);
+  assert.deepEqual(planned.newVariants.map(v=>[v.sku,Number(v.priceVnd),v.active]),[
+    ["SYNTHETIC-BB6",100,1],["SYNTHETIC-BB8",200,0],["SYNTHETIC-BB12",0,0]]);
+  assert.equal(planned.newDetails[0].description,"Phi 6: Synthetic note");
+  await assert.rejects(regroupPackaging(db,"0".repeat(64),plan,expected),/changed since recovery/);
+  assert.equal(packagingDigest(await packagingSnapshot(db)),digest);
+  await db.execute({sql:"INSERT INTO home_content(id,revision,draftJson,updatedAt) VALUES('test-home',1,?,CURRENT_TIMESTAMP)",args:[JSON.stringify({featuredProductIds:["bb-6"]})]});
+  await assert.rejects(regroupPackaging(db,digest,plan,expected),/new or unreadable/);
+  assert.equal(packagingDigest(await packagingSnapshot(db)),digest);
+  await db.execute("DELETE FROM home_content WHERE id='test-home'");
+  assert.deepEqual(await regroupPackaging(db,digest,plan,expected),{families:1,retailSkus:3,cartons:1});
+  const after=await packagingSnapshot(db);
+  assert.equal(after.products.length,2);
+  assert.deepEqual(after.products.find(p=>p.id==="bb-carton"),before.products.find(p=>p.id==="bb-carton"));
+  assert.equal(after.product_packs[0].cartonProductId,"bb-carton");
+  assert.equal(after.product_packs[0].baseVariantId,"td-bbv-bb-6");
+  assert.equal(Number(after.product_packs[0].unitsPerCarton),10);
+  assert.deepEqual(after.product_variants.map(v=>v.id).sort(),["td-bbv-bb-12","td-bbv-bb-6","td-bbv-bb-8"]);
+  assert.equal((await db.execute("PRAGMA foreign_key_check")).rows.length,0);
+  await assert.rejects(regroupPackaging(db,digest,plan,expected));
+}));

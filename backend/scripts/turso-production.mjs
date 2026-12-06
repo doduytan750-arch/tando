@@ -786,12 +786,13 @@ async function orderingBaselineCounts(client, plan) {
   return result.map(x => String(x.rows[0].n));
 }
 
-export async function createOrderingRecovery(raw, runId, plan = reviewedPlan(), request = fetch, clientFactory = createClient) {
+export async function createOrderingRecovery(raw, runId, plan = reviewedPlan(), request = fetch, clientFactory = createClient, purpose = "ordering") {
+  if(purpose!=="ordering"&&purpose!=="packaging")throw new Refusal("Unknown recovery purpose.");
   if (typeof runId !== "string" || !/^[1-9][0-9]{0,19}$/.test(runId))
     throw new Refusal("Fresh GitHub production run ID required for recovery branch.");
   const credential = credentialParts(raw).value;
   const collection = "/v1/organizations/tando/databases";
-  const name = "tan-do-lot05-recovery-" + runId;
+  const name = (purpose==="packaging"?"tan-do-bb-recovery-":"tan-do-lot05-recovery-") + runId;
   const path = collection + "/" + name;
   async function call(endpoint, method = "GET", body) {
     const response = await request(PLATFORM_URL + endpoint, {
@@ -835,16 +836,22 @@ export async function createOrderingRecovery(raw, runId, plan = reviewedPlan(), 
   if (!databaseJwtShape(token) || token.length > 4096)
     throw new Refusal("Recovery branch read-only token invalid.");
   const backup = clientFactory({url:"https://" + host,authToken:token});
-  let counts;
+  let counts,catalogDigest;
   try {
     const state = await inspect(backup, plan);
     const fk = await backup.execute("PRAGMA foreign_key_check");
-    if (state.state !== "INITIALIZED" || state.catalog !== true || state.ordering || fk.rows.length !== 0)
+    if (state.state !== "INITIALIZED" || state.catalog !== true || fk.rows.length !== 0 ||
+        (purpose==="ordering"?!!state.ordering:!(state.packs&&state.ordering&&state.home&&state.salesPolish)))
       throw new Refusal("Recovery branch schema, receipts or foreign keys invalid; production unchanged.");
-    counts = await orderingBaselineCounts(backup, plan);
+    if(purpose==="ordering")counts=await orderingBaselineCounts(backup,plan);
+    else {
+      const {packagingSnapshot,packagingDigest}=await import("./packaging-regroup.mjs");
+      const tx=await backup.transaction("read");
+      try{catalogDigest=packagingDigest(await packagingSnapshot(tx));await tx.rollback();}finally{tx.close();}
+    }
   } finally { backup.close(); }
   console.log("Verified Turso recovery branch: " + name + "; snapshot UTC " + new Date(branchedAt).toISOString());
-  return {name,branchedAt,counts};
+  return purpose==="ordering"?{name,branchedAt,counts}:{name,branchedAt,catalogDigest};
 }
 
 export async function migrateOrderingWithProviderRecovery(client, raw, runId, plan = reviewedPlan(), request = fetch, clientFactory = createClient) {
@@ -990,6 +997,21 @@ async function main() {
   const mode = process.argv[2];
   if(process.argv.length===3&&mode==="audit-catalog"){
     await launchCatalogAudit(process.env.TURSO_MIGRATION_TOKEN);
+    return;
+  }
+  if(process.argv.length===3&&mode==="regroup-packaging"){
+    const plan=reviewedPlan();
+    const raw=process.env.TURSO_MIGRATION_TOKEN;
+    const token=await resolveMigrationToken(raw);
+    const client=createClient({url:TARGET,authToken:token,intMode:"bigint"});
+    try{
+      const {packagingPreflight,regroupPackaging}=await import("./packaging-regroup.mjs");
+      const preflight=await packagingPreflight(client,plan);
+      console.log("Packaging preflight counts only: "+JSON.stringify(preflight));
+      const recovery=await createOrderingRecovery(raw,process.env.GITHUB_RUN_ID,plan,fetch,createClient,"packaging");
+      const result=await regroupPackaging(client,recovery.catalogDigest,plan);
+      console.log("Packaging regroup committed and verified (counts only): "+JSON.stringify(result));
+    }finally{client.close();}
     return;
   }
   if (process.argv.length !== 3 || !["inspect", "initialize", "initialize-empty", "migrate-catalog", "migrate-ordering", "migrate-ordering-empty-recovery", "migrate-ordering-provider-recovery", "migrate-intake", "verify-intake", "migrate-contact", "verify-contact", "migrate-sales-polish", "verify-sales-polish", "migrate-home", "verify-home", "migrate-packs", "verify-packs"].includes(mode))

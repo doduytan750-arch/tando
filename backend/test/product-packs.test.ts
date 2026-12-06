@@ -125,3 +125,32 @@ test("Admin can price and activate a staged variant carton in one write only whe
     assert.equal((await db.$transaction(tx=>quote(tx,[{productId:pack.productId,variantId:null,quantity:1}])))[0]?.unitPriceVnd,650);
   }finally{await db.$disconnect();}
 });
+
+
+test("BB-02 legacy standalone references resolve only to their exact migrated variant",async()=>{
+  const runtime=readConfig(process.env);assert.ok(runtime.url.startsWith("file:"));
+  const db=createDb(runtime);const key=randomUUID().replaceAll("-","");
+  const legacy="old-"+key, familyId="td-bbp-"+key, variantId="td-bbv-"+legacy;
+  try{
+    const g=await db.productGroup.create({data:{name:"Synthetic BB "+key}});
+    const family=await db.product.create({data:{id:familyId,groupId:g.id,sku:"TD-FAM-"+key.slice(0,12).toUpperCase(),
+      name:"Synthetic family",unit:"Bịch",priceVnd:100n,variants:{create:[
+        {id:variantId,sku:"BB-"+key+"-A",value1:"Phi 6",priceVnd:300n},
+        {sku:"BB-"+key+"-B",value1:"Phi 8",priceVnd:500n}
+      ]}}});
+    const original={productId:legacy,variantId:null,quantity:2};
+    const current={productId:family.id,variantId,quantity:2};
+    const [line]=await db.$transaction(tx=>quote(tx,[original]));
+    assert.deepEqual(line&&[line.productId,line.variantId,line.sku,line.unitPriceVnd,line.quantity],
+      [family.id,variantId,"BB-"+key+"-A",300,2]);
+    await assert.rejects(db.$transaction(tx=>quote(tx,[original,current])),/product_unavailable/);
+    await assert.rejects(db.$transaction(tx=>quote(tx,[{...original,variantId:"wrong"}])),/product_unavailable/);
+    await db.productVariant.update({where:{id:variantId},data:{active:false}});
+    await assert.rejects(db.$transaction(tx=>quote(tx,[original])),/product_unavailable/);
+    await db.productVariant.update({where:{id:variantId},data:{active:true}});
+    // An existing standalone product is authoritative, never an alias.
+    await db.product.create({data:{id:legacy,groupId:g.id,sku:"BB-"+key+"-C",name:"Real",unit:"Bịch",priceVnd:700n}});
+    const [real]=await db.$transaction(tx=>quote(tx,[original]));
+    assert.equal(real?.sku,"BB-"+key+"-C");
+  }finally{await db.$disconnect();}
+});
