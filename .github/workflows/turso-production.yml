@@ -95,6 +95,11 @@ jobs:
         env:
           TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
         run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
+      - name: Verify exact deployed API supports packaging aliases before regroup
+        if: needs.gate.outputs.mode == 'regroup-packaging'
+        env:
+          TANDO_DEPLOY_URL: https://ik5uf7pptx22qo81b0vzfr2e.sin.prisma.build
+        run: python3 infra/compute/smoke.py --catalog --ordering --intake --crm --polish --direct-sales --sales-polish --home --packs --revision "$GITHUB_SHA"
       - name: Recheck exact main and owner immediately before database operation
         id: recheck
         env:
@@ -115,9 +120,15 @@ jobs:
         env:
           TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
         run: node scripts/turso-production.mjs audit-catalog
+      - name: Verify private recovery branch and regroup packaging atomically
+        if: steps.recheck.outputs.mode == 'regroup-packaging'
+        working-directory: backend
+        env:
+          TURSO_MIGRATION_TOKEN: ${{ secrets.TURSO_MIGRATION_TOKEN }}
+        run: node scripts/turso-production.mjs regroup-packaging
       - name: Inspect or apply a pinned migration to the fixed Turso database
         id: migration
-        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog' && steps.recheck.outputs.mode != 'audit-catalog'
+        if: steps.recheck.outputs.mode != 'verify-intake' && steps.recheck.outputs.mode != 'verify-contact' && steps.recheck.outputs.mode != 'verify-sales-polish' && steps.recheck.outputs.mode != 'check-catalog' && steps.recheck.outputs.mode != 'seed-catalog' && steps.recheck.outputs.mode != 'audit-catalog' && steps.recheck.outputs.mode != 'regroup-packaging'
         working-directory: backend
         env:
           MODE: ${{ steps.recheck.outputs.mode }}

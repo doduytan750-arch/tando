@@ -68,15 +68,36 @@ async function saveCart(tx:Tx,customerId:string,previous:Cart,lines:Line[]):Prom
 export async function quote(tx:Tx,refs:Ref[],prior:Line[]=[]):Promise<Line[]> {
   const products=await tx.product.findMany({where:{id:{in:[...new Set(refs.map(r=>r.productId))]}},
     include:{group:true,variants:true}});
+  // BB-02 moves audited standalone SKUs into existing variant families.
+  // Only a missing standalone ID can resolve through the reserved, immutable
+  // migration variant ID. Never reinterpret an existing product or a supplied
+  // variant ID. This also covers cached native and offline PWA draft lines.
+  const missing=[...new Set(refs.filter(r=>r.variantId===null&&!products.some(p=>p.id===r.productId)).map(r=>r.productId))];
+  const aliases=new Map<string,{productId:string;variantId:string}>();
+  if(missing.length){
+    const matches=await tx.productVariant.findMany({
+      where:{id:{in:missing.map(id=>"td-bbv-"+id)},productId:{startsWith:"td-bbp-"}},
+      include:{product:{include:{group:true,variants:true}}},
+    });
+    for(const v of matches){
+      const legacy=v.id.slice("td-bbv-".length);
+      aliases.set(legacy,{productId:v.productId,variantId:v.id});
+      if(!products.some(p=>p.id===v.productId))products.push(v.product);
+    }
+  }
+  const normalized=refs.map(ref=>ref.variantId===null&&aliases.has(ref.productId)?{...ref,...aliases.get(ref.productId)!}:ref);
+  // Do not silently double-charge when a stale and current ID refer to one SKU.
+  // product_unavailable is an explicit non-commit result understood by offline drafts.
+  if(new Set(normalized.map(key)).size!==normalized.length)return bad("product_unavailable");
   const packs=await loadPackLinks(tx,products.map(p=>p.id));
-  return refs.map(ref=>{
+  return normalized.map((ref,index)=>{
     const pack=packs.get(ref.productId);
     const p=products.find(x=>x.id===ref.productId);
     const v=p?.variants.find(x=>x.id===ref.variantId);
     const price=v?.priceVnd??p?.priceVnd;
     if(!p?.active || !p.group.active || (p.variants.length>0?!v?.active:ref.variantId!==null) ||
         (pack&&!packAvailable(pack)) || price===undefined || price<0n || price>1_000_000_000_000n){
-      const old=prior.find(x=>key(x)===key(ref));
+      const old=prior.find(x=>key(x)===key(ref)||key(x)===key(refs[index]!));
       if(!old) return bad("product_unavailable");
       return {...old,quantity:ref.quantity,available:false};
     }

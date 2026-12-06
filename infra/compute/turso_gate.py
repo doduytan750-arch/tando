@@ -20,6 +20,9 @@ def authorize(env, event):
     elif body == "/turso audit-catalog " + sha:
         mode = "audit-catalog"
         args = gate.event_authorization(env, event, command="/turso audit-catalog", require_sha=True)
+    elif body == "/turso regroup-packaging " + sha + " provider-recovery":
+        mode = "regroup-packaging"
+        args = gate.event_authorization(env, event, command="/turso regroup-packaging", require_sha=True, suffix=" provider-recovery")
     elif body == "/turso check-catalog " + sha:
         mode = "check-catalog"
         args = gate.event_authorization(env, event, command="/turso check-catalog", require_sha=True)

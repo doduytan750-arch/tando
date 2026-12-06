@@ -25,7 +25,7 @@ const rules=[
   {key:"thickPrintedCups",parent:/^LY IN DAY$/,pattern:/^LY IN (500|700)(?:\s*ML)? DAY$/,values:["500","700"],unit:"THUNG"},
 ];
 
-function classify(name) {
+export function classify(name) {
   const label=normalize(name);
   for(const rule of rules) {
     const match=rule.pattern.exec(label);
@@ -34,7 +34,7 @@ function classify(name) {
   }
   return null;
 }
-function scopedRetail(groups,products,packs){
+export function scopedRetail(groups,products,packs){
   const groupIds=new Set(groups.filter(g=>category(g.name)).map(g=>g.id));
   const cartons=new Set(packs.map(p=>p.cartonProductId));
   return products.filter(p=>groupIds.has(p.groupId)&&!cartons.has(p.id));
