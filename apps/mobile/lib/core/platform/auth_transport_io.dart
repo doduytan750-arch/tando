@@ -108,7 +108,7 @@ class TandoAuthApi implements AuthApi {
         if (res.statusCode < 200 || res.statusCode >= 300) {
           final error = decoded['error'];
           throw AuthFailure(error is String ? error : 'auth_rejected', res.statusCode,
-            res.statusCode == 401 || res.statusCode == 403 ? null : signed);
+            sessionRenewalAllowed(res.statusCode, error) ? signed : null);
         }
         return AuthReply(decoded, token: signed);
       })().timeout(deadline, onTimeout: () {

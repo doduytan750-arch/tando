@@ -98,6 +98,23 @@ test("login, account binding, renewal, error and logout do not expose credential
   const missing=await handleRequest(request("/api/v1/auth/session"),env,provider);
   assert.deepEqual(await missing.json(),{session:null});
 });
+test("only price-approval business denial renews a bound customer cookie on 403",async()=>{
+  const generation="12345678-1234-4234-8234-123456789abc";
+  const headers={Cookie:cookie+"=customer1:"+generation+":first.signed",
+    "X-Tando-Account":"customer1","X-Tando-Login-Id":generation};
+  for(const [status,error] of [[403,"price_approval_required"],[403,"wrong_role"],
+    [403,"account_unavailable"],[403,"forbidden"],[401,"price_approval_required"]]){
+    const denied=await handleRequest(request("/api/v1/me/cart",{headers}),env,async(_,init)=>{
+      assert.equal(init.headers.get("cookie"),cookie+"=first.signed");
+      return Response.json({error},{status,headers:header("rotated.signed")});
+    });
+    assert.equal(denied.status,status);
+    assert.deepEqual(await denied.json(),{error});
+    assert.equal(denied.headers.get("set-cookie"),status===403&&error==="price_approval_required"
+      ?cookie+"=customer1:"+generation+":rotated.signed"+flags:null);
+    assert.equal(denied.headers.get("x-tando-session"),null);
+  }
+});
 test("reject admin login and unexpected upstream credential channels; OTP routes remain public",async()=>{
   const denied=await handleRequest(request("/api/v1/auth/login",{method:"POST"}),env,async()=>Response.json({user:{...customer,role:"ADMIN"}},{headers:header("admin.signed")}));
   assert.equal(denied.status,403);assert.equal(denied.headers.get("set-cookie"),null);

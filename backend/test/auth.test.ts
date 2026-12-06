@@ -107,6 +107,19 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal(rotated.status, 200);
     assert.deepEqual(await rotated.json(), await refreshed.json());
     assert.equal(rotated.headers.get("x-tando-session"), null);
+    // Pending price access is a business denial after live identity checks.
+    const pendingCart = await request("/me/cart", "renew");
+    assert.equal(pendingCart.status,403);
+    assert.deepEqual(await pendingCart.json(),{error:"price_approval_required"});
+    assert.equal(pendingCart.headers.get("x-tando-session"),"rotated.signed");
+    const renewUser = await db.user.findUniqueOrThrow({where:{authSubject:subject("renew")}});
+    const pendingWeb = await request("/me/cart",undefined,"GET",undefined,{
+      Origin:config.origin,"X-Tando-Client":"web",
+      Cookie:"__Host-tando-session=renew.signed","X-Tando-Account":renewUser.id});
+    assert.equal(pendingWeb.status,403);
+    assert.deepEqual(await pendingWeb.json(),{error:"price_approval_required"});
+    assert.match(pendingWeb.headers.get("set-cookie")??"",/^__Host-tando-session=rotated\.signed; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    assert.equal(pendingWeb.headers.get("x-tando-session"),null);
     const wrongApp = await request("/admin/session", "renew");
     assert.equal(wrongApp.status, 403);
     assert.equal(wrongApp.headers.get("x-tando-session"), null);

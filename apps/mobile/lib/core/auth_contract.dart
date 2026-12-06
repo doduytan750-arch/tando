@@ -1,3 +1,8 @@
+// A price approval denial is a business restriction, not loss of identity.
+// Other 401/403 replies must never supply a replacement credential.
+bool sessionRenewalAllowed(int status, Object? code) =>
+    status != 401 && (status != 403 || code == 'price_approval_required');
+
 class AuthFailure implements Exception {
   const AuthFailure(this.code, [this.status = 0, this.renewedToken]);
   final String code;

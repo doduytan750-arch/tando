@@ -65,12 +65,13 @@ const renewals = new WeakMap<ServerResponse, {req: IncomingMessage; token: strin
 export function stageSessionRenewal(req: IncomingMessage, res: ServerResponse, token: string) {
   renewals.set(res, {req, token});
 }
-export function applySessionRenewal(res: ServerResponse, status: number) {
+export function applySessionRenewal(res: ServerResponse, status: number, errorCode?: unknown) {
   const renewal = renewals.get(res);
   renewals.delete(res);
-  // Never return a credential on an authentication/authorization rejection.
-  // A business error after authorization may still have refreshed the session.
-  if (renewal && status !== 401 && status !== 403) setClientSession(renewal.req, res, renewal.token);
+  // Keep the already validated session on this specific business denial.
+  // Authentication/role/origin rejections still must not expose a credential.
+  if (renewal && status !== 401 && (status !== 403 || errorCode === "price_approval_required"))
+    setClientSession(renewal.req, res, renewal.token);
 }
 function renewedCookie(response: Response): string | undefined {
   const cookies = response.headers.getSetCookie().filter(x => x.startsWith(NEON_COOKIE + "="));

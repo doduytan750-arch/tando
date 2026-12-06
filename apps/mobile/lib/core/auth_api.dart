@@ -283,7 +283,7 @@ class SessionManager implements AuthApi {
       if (_closed || invalidated) throw const AuthFailure('session_changed');
       return reply;
     } on AuthFailure catch (error) {
-      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+      if (!error.invalidSession && sessionRenewalAllowed(error.status,error.code)) {
         _observeRenewal(used, error.renewedToken);
       }
       if (_closed) throw const AuthFailure('session_changed');
@@ -292,7 +292,7 @@ class SessionManager implements AuthApi {
         await _writes;
         if (_closed || used != _token) throw const AuthFailure('session_changed');
         _reject(error);
-      } else {
+      } else if (sessionRenewalAllowed(error.status,error.code)) {
         await _renew(used, error.renewedToken);
       }
       rethrow;
@@ -327,7 +327,7 @@ class SessionManager implements AuthApi {
       _observePriceAccess(account.priceAccess, priceEpoch);
       return account;
     } on AuthFailure catch (error) {
-      if (!error.invalidSession && error.status != 401 && error.status != 403) {
+      if (!error.invalidSession && sessionRenewalAllowed(error.status,error.code)) {
         _observeRenewal(used, error.renewedToken);
       }
       await _writes;

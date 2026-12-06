@@ -220,7 +220,8 @@ export async function handleRequest(request, env, fetcher = fetch, site = WEB_OR
       if (!user || user.id !== current?.id) return fail(401,"unauthorized");
       result = {user,session:handle(current)};
     }
-    if (isCustomer && current && renewed && upstream.status !== 401 && upstream.status !== 403)
+    if (isCustomer && current && renewed && upstream.status !== 401 &&
+        (upstream.status !== 403 || data.error === "price_approval_required"))
       cookie = issueCookie(current.id, current.generation, renewed);
     if (isAuth && !upstream.ok) result = {error:typeof data.error === "string" ? data.error : "auth_rejected"};
     else if (isAuth && auth !== "login") result = {ok:true};
