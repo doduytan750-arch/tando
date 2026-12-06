@@ -48,7 +48,7 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
         return failure(409,"session_changed");
       const purged=logout?await purge("purge",handle):null;
       if(logout)timer=setTimeout(()=>controller.abort(),30000);
-      const headers = {"Accept": "application/json", "X-Tando-Client": "web"};
+      const headers = {"Accept": "application/json", "X-Tando-Client": "web", "X-Tando-Price-View": "1"};
       if (match) {
         headers["X-Tando-Account"] = match[1];
         headers["X-Tando-Login-Id"] = match[2];

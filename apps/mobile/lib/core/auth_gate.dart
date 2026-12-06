@@ -307,6 +307,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   void _installSession(AuthAccount account, String token) {
     late final SessionManager scope;
     scope = SessionManager(widget.api, widget.store, token,
+      priceAccess: account.priceAccess,
+      onPriceAccessChanged: () {
+        if (!mounted || !identical(scope, _scope)) return;
+        // Drop price-bearing screens and open dialogs on permission changes.
+        _closeDialogs();
+        setState(() {});
+      },
       onInvalid: (error) => _sessionError(scope, error),
       onStorageFailure: () {
         if (mounted && identical(scope, _scope) && !_busy) _revalidateResume();
@@ -626,8 +633,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         Offstage(offstage: _revalidating || _locked, child: TickerMode(
           enabled: !_revalidating && !_locked,
           child: ExcludeFocus(excluding: _revalidating || _locked,
-            child: widget.builder(account, scope.handle, scope,
-              () => _logout(), (error) => _sessionError(scope, error)),
+            child: KeyedSubtree(key: ValueKey(scope.priceAccessViewEpoch),
+              child: widget.builder(account, scope.handle, scope,
+                () => _logout(), (error) => _sessionError(scope, error))),
           ),
         )),
         // In the unlikely absence of a root overlay, still hide protected content.

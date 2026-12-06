@@ -37,8 +37,39 @@ Future<void> rotateSession(SessionStore store, String expected, String token) as
 /// No auth cache, no automatic replay of a business mutation.
 class SessionManager implements AuthApi {
   SessionManager(this.transport, this.store, this.handle,
-    {required this.onInvalid, required this.onStorageFailure, Duration Function()? cacheClock})
-      : _token = handle, _reads = _SessionReadCache(cacheClock);
+    {required this.onInvalid, required this.onStorageFailure, Duration Function()? cacheClock,
+      PriceAccess? priceAccess, this.onPriceAccessChanged})
+      : _token = handle, _reads = _SessionReadCache(cacheClock), _priceAccess = priceAccess;
+  final void Function()? onPriceAccessChanged;
+  PriceAccess? _priceAccess;
+  bool _priceDenied = false;
+  bool? get canViewPrice => _priceDenied ? false : _priceAccess?.$1;
+  int priceAccessViewEpoch = 0;
+
+  void _priceChanged() {
+    priceAccessViewEpoch++;
+    invalidateReads({ReadDomain.products, ReadDomain.cart, ReadDomain.history});
+    onPriceAccessChanged?.call();
+  }
+
+  // Never reopen a price-bearing page from a superseded response.
+  void _observePriceAccess(PriceAccess? next, int startedAt) {
+    final old = _priceAccess;
+    if (next == null) return;
+    if (old != null && (next.$2 < old.$2 ||
+        (next.$2 == old.$2 && next.$1 != old.$1))) {
+      throw const AuthFailure('data_changed');
+    }
+    if (_priceDenied && next.$1 && startedAt != priceAccessViewEpoch &&
+        (old == null || next.$2 <= old.$2)) {
+      throw const AuthFailure('data_changed');
+    }
+    if (next != old || _priceDenied) {
+      _priceAccess = next;
+      _priceDenied = false;
+      _priceChanged();
+    }
+  }
   final AuthApi transport;
   final SessionStore store;
   final String handle;
@@ -227,6 +258,7 @@ class SessionManager implements AuthApi {
     final rejection = _rejection;
     if (rejection != null) throw rejection;
     final used = _token;
+    final priceEpoch = priceAccessViewEpoch;
     if (await store.read() != used) throw const AuthFailure('storage');
     if (_closed) throw const AuthFailure('session_changed');
     final pending = Completer<void>();
@@ -242,6 +274,7 @@ class SessionManager implements AuthApi {
       if (_closed) throw const AuthFailure('session_changed');
       final lateRejection = _rejection;
       if (lateRejection != null) throw lateRejection;
+      _observePriceAccess(account.priceAccess, priceEpoch);
       return account;
     } on AuthFailure catch (error) {
       if (!error.invalidSession && error.status != 401 && error.status != 403) {
@@ -282,10 +315,23 @@ class SessionManager implements AuthApi {
   Future<AuthReply> _call(String path, {required String method,
       Map<String,Object?>? body,String? token,void Function()? onDispatch}) async {
     final policy = _readPolicy(path, method, body);
-    Future<AuthReply> send() => request(token, (used) {
-      onDispatch?.call();
-      return transport.call(path, method: method, body: body, token: used);
-    });
+    Future<AuthReply> send() async {
+      final priceEpoch = priceAccessViewEpoch;
+      try {
+        final reply = await request(token, (used) {
+          onDispatch?.call();
+          return transport.call(path, method: method, body: body, token: used);
+        });
+        _observePriceAccess(priceAccessFrom(reply.data), priceEpoch);
+        return reply;
+      } on AuthFailure catch (error) {
+        if (error.code == 'price_approval_required' && error.status == 403 && canViewPrice != false) {
+          _priceDenied = true;
+          _priceChanged();
+        }
+        rethrow;
+      }
+    }
     if (policy != null) {
       // A cache hit must not bypass the existing session barrier, including
       // storage rotation and foreground revalidation. Never key on a bearer.
