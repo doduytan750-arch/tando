@@ -195,7 +195,7 @@ test("transparent popup references accept PNG only for popups and verify the mat
   const png=image.replace(/\.jpg$/,".png");
   const base=emptyHome();
   const popup={...schedule,id:"alpha",title:"Transparent",description:"",imageKey:png,buttonLabel:"",action:{type:"none"},cooldownSeconds:60};
-  assert.equal(parseHome({...base,popups:[popup]}).popups[0].imageKey,png);
+  assert.equal(parseHome({...base,popups:[popup]}).popups[0]?.imageKey,png);
   assert.throws(()=>parseHome({...base,banners:[{...schedule,id:"b",title:"b",imageKey:png,action:{type:"none"}}]}),ApiError);
   assert.throws(()=>parseHome({...base,popups:[{...popup,imageKey:png+"\n"}]}),ApiError);
   let wrong=false;
