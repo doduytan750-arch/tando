@@ -160,19 +160,17 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
     const token = sessionToken(req);
     if (!token) throw new ApiError(401, "unauthorized");
     const role = isAdmin ? "ADMIN" : "CUSTOMER";
-    const user = isAdmin || route === "/api/v1/me"
-      ? await traceAuth(isAdmin ? "admin_session" : "customer_session",
-        native(req) ? "android" : "browser",
-        step => authenticatedAccount(db, neon, token, req, res, role, step))
-      : await authenticatedAccount(db, neon, token, req, res, role);
-    if (isAdmin) {
-      send(res, 200, {user: publicAccount(user)});
+    if (isAdmin || route === "/api/v1/me") {
+      const account = await traceAuth(isAdmin ? "admin_session" : "customer_session",
+        native(req) ? "android" : "browser", async step => {
+          const user = await authenticatedAccount(db, neon, token, req, res, role, step);
+          return isAdmin ? publicAccount(user) :
+            await step("local_account", () => publicSessionAccount(db,user));
+        });
+      send(res, 200, {user: account});
       return true;
     }
-    if (route === "/api/v1/me") {
-      send(res, 200, {user: await publicSessionAccount(db,user)});
-      return true;
-    }
+    const user = await authenticatedAccount(db, neon, token, req, res, role);
     const customer = await db.customer.findUnique({where: {userId: user.id}, select: profileSelect});
     if (!customer) throw new ApiError(403, "account_unavailable");
     if (route === "/api/v1/me/profile") {

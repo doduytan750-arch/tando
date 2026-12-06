@@ -217,8 +217,10 @@
         }
         if(op==="read"){result=status("ok",old?{savedAt:old.savedAt,data:old.value}:null);return;}
         if(op==="write"&&key!=="draft"){
-          if(!valid(key,payload)||!sizeOk(key,payload)){result=status("too_large");return;}
-          const saved=entry(scope,key,key==="catalog"?hiddenCatalog(payload):payload);
+          if(!valid(key,payload)){result=status("too_large");return;}
+          const value=key==="catalog"?hiddenCatalog(payload):payload;
+          if(!sizeOk(key,value)){result=status("too_large");return;}
+          const saved=entry(scope,key,value);
           await request(store.put(saved));result=status("ok",saved.savedAt);return;
         }
         if(key!=="draft"){result=status("error");return;}

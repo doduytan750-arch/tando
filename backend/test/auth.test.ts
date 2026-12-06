@@ -86,8 +86,22 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal((await request("/me", "expired")).status, 401);
     assert.equal((await request("/me", "provider-forbidden")).status, 503);
     assert.equal((await request("/me", "malformed")).status, 503);
-    const refreshed = await request("/me", "renew");
+    const traces: string[] = [];
+    const originalLog = console.info;
+    console.info = (value: string) => { traces.push(value); };
+    let refreshed: Response;
+    try {
+      refreshed = await request("/me", "renew");
+    } finally {
+      console.info = originalLog;
+    }
     assert.equal(refreshed.status, 200);
+    assert.equal(traces.length, 1);
+    const trace = JSON.parse(traces[0]!);
+    assert.equal(trace.route, "customer_session");
+    assert.equal(trace.status, 200);
+    assert.deepEqual(trace.stages.map((s: {stage:string;ok:boolean}) => [s.stage,s.ok]),
+      [["provider_session",true],["local_account",true],["local_account",true]]);
     assert.equal(refreshed.headers.get("x-tando-session"), "rotated.signed");
     const rotated = await request("/me", "rotated");
     assert.equal(rotated.status, 200);

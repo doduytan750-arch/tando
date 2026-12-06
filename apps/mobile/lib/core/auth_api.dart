@@ -89,6 +89,9 @@ class SessionManager implements AuthApi {
   final checkoutAttempt = CheckoutAttempt();
   PriceAccess? _priceAccess;
   bool _priceDenied = false;
+  // An explicit denial has no revision. Fence every request started before
+  // observing it, including responses newer than the last known approval.
+  int _priceDenialEpoch = 0;
   bool? get canViewPrice => _priceDenied ? false : _priceAccess?.$1;
   int priceAccessViewEpoch = 0;
 
@@ -106,8 +109,7 @@ class SessionManager implements AuthApi {
         (next.$2 == old.$2 && next.$1 != old.$1))) {
       throw const AuthFailure('data_changed');
     }
-    if (_priceDenied && next.$1 && startedAt != priceAccessViewEpoch &&
-        (old == null || next.$2 <= old.$2)) {
+    if (next.$1 && startedAt != _priceDenialEpoch) {
       throw const AuthFailure('data_changed');
     }
     if (next != old || _priceDenied) {
@@ -306,7 +308,7 @@ class SessionManager implements AuthApi {
     final rejection = _rejection;
     if (rejection != null) throw rejection;
     final used = _token;
-    final priceEpoch = priceAccessViewEpoch;
+    final priceEpoch = _priceDenialEpoch;
     if (await store.read() != used) throw const AuthFailure('storage');
     if (_closed) throw const AuthFailure('session_changed');
     final pending = Completer<void>();
@@ -364,7 +366,7 @@ class SessionManager implements AuthApi {
       Map<String,Object?>? body,String? token,void Function()? onDispatch}) async {
     final policy = _readPolicy(path, method, body);
     Future<AuthReply> send() async {
-      final priceEpoch = priceAccessViewEpoch;
+      final priceEpoch = _priceDenialEpoch;
       try {
         final reply = await request(token, (used) {
           onDispatch?.call();
@@ -373,9 +375,11 @@ class SessionManager implements AuthApi {
         _observePriceAccess(priceAccessFrom(reply.data), priceEpoch);
         return reply;
       } on AuthFailure catch (error) {
-        if (error.code == 'price_approval_required' && error.status == 403 && canViewPrice != false) {
+        if (error.code == 'price_approval_required' && error.status == 403 && !_closed && !invalidated) {
+          final changed = canViewPrice != false;
+          _priceDenialEpoch++;
           _priceDenied = true;
-          _priceChanged();
+          if (changed) _priceChanged();
         }
         rethrow;
       }

@@ -160,6 +160,23 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
       sellableMinPriceVnd:null,sellableMaxPriceVnd:null,searchVariants:p.searchVariants.map(v=>({...v,priceVnd:null}))}));
     assert.equal((await offline("write",handle,"groups",groups)).state,"ok");
     assert.equal((await offline("write",handle,"catalog",catalog)).state,"ok");
+    // Low integer prices grow when replaced with null. Reject before committing
+    // a masked record too large to be read, preserving the previous snapshot.
+    const oversizedMask=await evaluate(`(async()=>{
+      const fields=["priceVnd","minPriceVnd","maxPriceVnd","sellableMinPriceVnd","sellableMaxPriceVnd"];
+      const row={...JSON.parse(${JSON.stringify(JSON.stringify(catalog[0]))}),id:"p0000",
+        sku:"S".repeat(512),name:"N".repeat(160),groupName:"G".repeat(120),
+        ...Object.fromEntries(fields.map(key=>[key,1])),searchVariants:[],hasVariants:false};
+      const n=Math.floor((4*1024*1024-1)/(JSON.stringify(row).length+1));
+      const rows=Array.from({length:n},(_,i)=>({...row,id:"p"+String(i).padStart(4,"0")}));
+      const raw=JSON.stringify(rows),masked=JSON.stringify(rows.map(p=>({...p,...Object.fromEntries(fields.map(key=>[key,null]))})));
+      const result=JSON.parse(await tandoOfflineRequest("write",${JSON.stringify(handle)},"catalog",raw));
+      return {raw:raw.length,masked:masked.length,state:result.state};
+    })()`);
+    assert.ok(oversizedMask.raw<=4*1024*1024);
+    assert.ok(oversizedMask.masked>4*1024*1024);
+    assert.equal(oversizedMask.state,"too_large");
+    assert.deepEqual((await offline("read",handle,"catalog")).value.data,hiddenCatalog);
     assert.equal((await offline("write",handle,"groups",[{...groups[0],email:"private@example.invalid"}])).state,"too_large");
     assert.deepEqual((await offline("read",handle,"groups")).value.data,groups);
     const line={productId:"p1",variantId:"v1",quantity:2,name:"Siro dâu",variantName:"Dâu"};

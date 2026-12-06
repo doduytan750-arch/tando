@@ -183,13 +183,14 @@ class _CartPanelState extends State<CartPanel> with RetainedReads<CartPanel> {
   Future<void> openDraft() async {
     final manager=_manager;
     if(manager==null||manager.offline==null||manager.canViewPrice==false||pending!=null)return;
+    final client=widget.client, sessionError=widget.sessionError;
     await Navigator.of(context).push<void>(MaterialPageRoute(builder:(_)=>OfflineDraftPanel(
-      manager:manager,token:widget.client.token,sessionError:widget.sessionError,readOnlineCart:()async{
+      manager:manager,token:client.token,sessionError:sessionError,readOnlineCart:()async{
         // Force an online read; never trust a cached cart revision or price.
-        refreshReads(widget.client.api,{ReadDomain.cart});
-        return widget.client.readCart();
+        refreshReads(client.api,{ReadDomain.cart});
+        return client.readCart();
       },apply:(current,items)async{
-        final reply=await manager.transferDraftCart(widget.client.token,
+        final reply=await manager.transferDraftCart(client.token,
           {'version':current['version'],'items':items});
         row(reply.data['cart']);
       })));

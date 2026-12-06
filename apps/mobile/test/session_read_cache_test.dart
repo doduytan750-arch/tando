@@ -6,6 +6,7 @@ import 'package:tando/core/admin_order_panel.dart';
 import 'package:tando/core/crm_panel.dart';
 import 'package:tando/core/retained_tabs.dart';
 import 'package:tando/core/ordering_panel.dart';
+import 'package:tando/core/offline_draft_panel.dart';
 
 class _Store implements SessionStore {
   String? token = 'fixture.signed';
@@ -31,6 +32,13 @@ class _Transport implements AuthApi {
 SessionManager _session(_Transport api,{Duration Function()? now}) =>
     SessionManager(api,_Store(),'fixture.signed',cacheClock:now,
       onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+
+class _DraftSession extends SessionManager {
+  _DraftSession(_Transport api,this.offline):super(api,_Store(),'fixture.signed',
+    priceAccess:(true,1),onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+  @override
+  final CustomerOffline offline;
+}
 
 class _RetainedProbe extends StatefulWidget {
   const _RetainedProbe({required this.session, required this.path});
@@ -150,6 +158,77 @@ void main(){
     expect(session.canViewPrice,isFalse);
     await session.close();
   });
+  test('explicit price denial fences even a higher-revision approval already in flight',()async{
+    final api=_Transport();
+    final session=SessionManager(api,_Store(),'fixture.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+    final started=Completer<void>(), delayed=Completer<AuthReply>();
+    api.respond=(path,method,body)async{
+      if(path.endsWith('/slow')){
+        started.complete();
+        return delayed.future;
+      }
+      if(path.endsWith('/cart'))throw const AuthFailure('price_approval_required',403);
+      return const AuthReply({'canViewPrice':true,'priceAccessRevision':4});
+    };
+    final stale=session.call('/api/v1/catalog/products/slow',token:session.handle);
+    final rejected=expectLater(stale,throwsA(isA<AuthFailure>().having((e)=>e.code,'code','data_changed')));
+    await started.future;
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),throwsA(isA<AuthFailure>()));
+    expect(session.canViewPrice,isFalse);
+    delayed.complete(const AuthReply({'canViewPrice':true,'priceAccessRevision':2,'product':{'priceVnd':50000}}));
+    await rejected;
+    expect(session.canViewPrice,isFalse);
+    await session.call('/api/v1/catalog/products/fresh',token:session.handle);
+    expect(session.canViewPrice,isTrue);
+    await session.close();
+  });
+
+  testWidgets('revoked draft PUT releases the claim and browser lock after route disposal',(tester)async{
+    const items=[{'productId':'p1','variantId':null,'quantity':1,'name':'Fixture','variantName':''}];
+    final calls=<String>[];
+    final store=CustomerOffline('fixture.signed',operation:(op,scope,key,[value])async{
+      calls.add(op);
+      switch(op){
+        case 'read':
+          return {'state':'ok','value':{'savedAt':DateTime.now().millisecondsSinceEpoch,
+            'data':{'version':'original','items':items,'claimed':false}}};
+        case 'draftClaim':
+          expect(value,{'version':'original'});
+          return {'state':'ok','value':{'version':'claimed','items':items,'claimed':true}};
+        case 'draftRelease':
+          expect(value,{'version':'claimed'});
+          return {'state':'ok','value':{'version':'released','items':items,'claimed':false}};
+        case 'draftFinish':
+          expect(value,{'version':'claimed'});
+          return {'state':'ok'};
+      }
+      fail('Unexpected operation $op');
+    });
+    final api=_Transport();
+    final session=_DraftSession(api,store);
+    final reply=Completer<AuthReply>();
+    api.respond=(path,method,body)=>reply.future;
+    await tester.pumpWidget(MaterialApp(home:OfflineDraftPanel(manager:session,token:session.handle,
+      sessionError:(_)=>fail('session'),readOnlineCart:()async=>{'version':'online'},apply:(cart,refs)async{
+        await session.transferDraftCart(session.handle,{'version':cart['version'],'items':refs});
+      })));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chuyển nháp vào giỏ online'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xác nhận'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:350));
+    expect(api.calls,contains('PUT /api/v1/me/cart'));
+    expect(calls,['read','draftClaim']);
+    await tester.pumpWidget(const SizedBox());
+    reply.completeError(const AuthFailure('price_approval_required',403));
+    await tester.pumpAndSettle();
+    expect(session.canViewPrice,isFalse);
+    expect(calls,['read','draftClaim','draftRelease','draftFinish']);
+    await session.close();
+  });
+
   test('expired filter keys are pruned once without invalidating fresh keys', () async {
     var clock = Duration.zero;
     final api = _Transport(), session = _session(api, now: () => clock);
