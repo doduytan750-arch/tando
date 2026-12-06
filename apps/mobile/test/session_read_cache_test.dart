@@ -5,6 +5,7 @@ import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/admin_order_panel.dart';
 import 'package:tando/core/crm_panel.dart';
 import 'package:tando/core/retained_tabs.dart';
+import 'package:tando/core/ordering_panel.dart';
 
 class _Store implements SessionStore {
   String? token = 'fixture.signed';
@@ -73,6 +74,59 @@ class _RetainedProbeState extends State<_RetainedProbe> with RetainedReads<_Reta
 }
 
 void main(){
+  testWidgets('permission remount preserves exact checkout retry without replaying while in flight',(tester)async{
+    final api=_Transport();
+    final session=SessionManager(api,_Store(),'fixture.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'));
+    const payload=<String,Object?>{'version':'original','addressId':'address','invoice':false,'notes':'exact note'};
+    final first=Completer<Map<String,dynamic>>();
+    var sends=0;
+    final attempt=session.checkoutAttempt;
+    final running=attempt.submit(payload,(exact){
+      sends++;
+      expect(exact,payload);
+      return first.future;
+    });
+    final initialFailure=expectLater(running,throwsA(isA<AuthFailure>()));
+    api.respond=(path,method,body)async{
+      if(path=='/api/v1/me')return const AuthReply({'user':{
+        'id':'buyer','email':'buyer@example.invalid','role':'CUSTOMER','canViewPrice':false,'priceAccessRevision':2}});
+      if(path=='/api/v1/me/cart/checkout'){
+        sends++;
+        expect(body,payload);
+        return const AuthReply({'order':{'id':'committed','code':'ORDER'}});
+      }
+      if(path=='/api/v1/me/cart')throw const AuthFailure('price_approval_required',403);
+      throw const AuthFailure('not_found',404);
+    };
+    var opened=0;
+    Future<void> mount()async{
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:CartPanel(
+        key:ValueKey(session.priceAccessViewEpoch),client:OrderingClient(session,session.handle),
+        sessionError:(_)=>fail('session'),openAccount:()=>fail('account'),openOrders:()=>opened++))));
+      await tester.pumpAndSettle();
+    }
+    await mount();
+    final retry=find.widgetWithText(FilledButton,'Thử lại gửi đơn');
+    expect(tester.widget<FilledButton>(retry).onPressed,isNull);
+    await session.validate('/api/v1/me',const AuthAccount(id:'buyer',email:'buyer@example.invalid',role:'CUSTOMER'));
+    await mount();
+    expect(session.canViewPrice,isFalse);
+    expect(attempt.pending,payload);
+    expect(tester.widget<FilledButton>(retry).onPressed,isNull);
+    expect(sends,1);
+    first.completeError(const AuthFailure('unavailable',503));
+    await initialFailure;
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(retry).onPressed,isNotNull);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(sends,2);
+    expect(attempt.pending,isNull);
+    expect(opened,1);
+    await tester.pumpWidget(const SizedBox());
+    await session.close();
+  });
   test('price revisions invalidate cached products and fence stale priced responses',()async{
     final api=_Transport();
     final delayed=Completer<AuthReply>();

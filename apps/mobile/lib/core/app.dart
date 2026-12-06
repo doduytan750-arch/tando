@@ -126,7 +126,10 @@ class _FoundationShell extends StatefulWidget {
 
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
-  bool cartOpen = false;
+  // A permission-triggered remount must keep the exact-checkout retry
+  // reachable even when the newly rendered cart is no longer priced.
+  late bool cartOpen = widget.api is SessionManager &&
+      (widget.api as SessionManager).checkoutAttempt.pending != null;
   String? targetOrderId;
   int orderSerial = 0;
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
