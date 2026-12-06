@@ -12,7 +12,7 @@ import { manualCustomerRoutes } from "./manual-customer-routes";
 import { zaloField, zaloNumbers, saveZalo } from "./customer-contacts";
 import { json, keys, field, optionalField } from "./request-fields";
 import { accountFor, authenticatedAccount, publicAccount } from "./accounts";
-import { loginStageRetry, traceAuth, transientAccount, transientProvider } from "./auth-diagnostics";
+import { loginBudget, loginStageRetry, traceAuth, transientAccount, transientProvider } from "./auth-diagnostics";
 import { ApiError, NeonAuth, checkOrigin, clearClientSession, native, sessionToken, setClientSession } from "./neon-auth";
 
 type Send = (res: ServerResponse, status: number, data: Record<string, unknown>) => void;
@@ -98,13 +98,16 @@ export function createAuthRoutes(db: PrismaClient, neon: NeonAuth, wakePush:()=>
         case "login": {
           keys(body, ["email", "password"]);
           await traceAuth("login", native(req) ? "android" : "browser", async step => {
+            const within = loginBudget();
             // Sign-in is a mutation. Never automatically replay a password.
-            const signed = await step("sign_in", () =>
-              neon.action("/sign-in/email", {email: email(body), password: password(body, 1)}));
+            const signed = await step("sign_in", () => within(() =>
+              neon.action("/sign-in/email", {email: email(body), password: password(body, 1)})));
             if (!signed) throw new ApiError(503, "auth_unavailable");
             const retry = loginStageRetry();
-            const identity = await retry(() => step("provider_session", () => neon.identity(signed)), transientProvider);
-            const user = await retry(() => step("local_account", () => accountFor(db, identity)), transientAccount);
+            const identity = await retry(() => step("provider_session",
+              () => within(() => neon.identity(signed))), transientProvider);
+            const user = await retry(() => step("local_account",
+              () => within(() => accountFor(db, identity))), transientAccount);
             const credential = identity.renewedToken ?? signed;
             if (!native(req) && user.role !== "CUSTOMER") {
               try { await neon.action("/sign-out", {}, credential); }

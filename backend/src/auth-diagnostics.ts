@@ -41,10 +41,44 @@ export function transientProvider(error: unknown): boolean {
 // Retry only known transient database connectivity/contention errors. Never
 // retry an authorization, uniqueness, schema, or other unknown failure.
 export function transientAccount(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error &&
-    typeof error.code === "string" &&
+  if (typeof error !== "object" || error === null) return false;
+  const e = error as {code?: unknown; meta?: {code?: unknown;
+    driverAdapterError?: {cause?: {originalCode?: unknown; code?: unknown}}}};
+  // Match the adapter's raw-query busy representation used by order-code.ts.
+  // P2010 alone also covers permanent SQL/schema errors and is not retryable.
+  if (e.code === "P2010") {
+    const busy = new Set(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT",
+      "SQLITE_BUSY_TIMEOUT", "5", "261", "517", "773"]);
+    const cause = e.meta?.driverAdapterError?.cause;
+    return [e.meta?.code, cause?.originalCode, cause?.code].some(code =>
+      (typeof code === "number" || typeof code === "string") && busy.has(String(code)));
+  }
+  return typeof e.code === "string" &&
     new Set(["P1001", "P1002", "P1008", "P1017", "P2024", "P2034",
-      "SQLITE_BUSY", "SQLITE_LOCKED"]).has(error.code);
+      "SQLITE_BUSY", "SQLITE_LOCKED"]).has(e.code);
+}
+
+// A single wall-clock budget for sign-in, live identity and account lookup.
+// Prisma cannot cancel an already dispatched query/transaction here. A late
+// completion may provision the verified account but cannot issue a session
+// or start another retry; the subject-keyed reconciliation remains in place.
+export function loginBudget(ms = 35000) {
+  const deadline = performance.now() + ms;
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new ApiError(503, "login_timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ApiError(503, "login_timeout")), remaining);
+      });
+      const value = await Promise.race([timeout, Promise.resolve().then(work)]);
+      if (performance.now() >= deadline) throw new ApiError(503, "login_timeout");
+      return value;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
 }
 
 // At most one retry across the post-sign-in stages, not one per stage.

@@ -12,19 +12,23 @@ globalThis.tandoBrowserRequest = async function(path, method, body, handle) {
     return failure(503, "browser_unsupported");
   }
   const controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), 30000);
+  const logout = path === "/api/v1/auth/logout" && method === "POST" && !!match;
+  const sessionSnapshot = path === "/api/v1/auth/session" && method === "GET";
+  const login = path === "/api/v1/auth/login" && method === "POST";
+  // A cleanup/snapshot can queue behind a slow login plus bounded local
+  // activation and push cleanup. Allow that holder to finish, without
+  // bypassing the lock or acknowledging cleanup before it really commits.
+  let timer = setTimeout(() => controller.abort(), logout || sessionSnapshot ? 100000 : 30000);
   try {
     return await navigator.locks.request("tando-cookie-session-v1", {signal: controller.signal}, async () => {
       // Always attempt server logout, even if browser storage is unavailable.
       // Fence old tabs before dispatch, try durable cleanup again after the
       // cookie response, and never acknowledge cleanup that did not commit.
-      const logout = path === "/api/v1/auth/logout" && method === "POST" && match;
-      const login = path === "/api/v1/auth/login" && method === "POST";
-      // Separate the bounded lock wait from the full login network budget.
-      // Never dispatch a second POST or bypass the generation/cookie lock.
-      if (login) {
+      // Separate acquisition from the network deadline for login and the
+      // local session snapshot. Logout resets its deadline after local cleanup.
+      if (login || sessionSnapshot) {
         clearTimeout(timer);
-        timer = setTimeout(() => controller.abort(), 45000);
+        timer = setTimeout(() => controller.abort(), login ? 55000 : 30000);
       }
       const purge = async (op,scope) => {
         try {

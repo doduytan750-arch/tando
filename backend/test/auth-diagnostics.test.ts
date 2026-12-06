@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "../src/neon-auth";
-import { loginStageRetry, traceAuth, transientAccount, transientProvider } from "../src/auth-diagnostics";
+import { loginBudget, loginStageRetry, traceAuth, transientAccount, transientProvider } from "../src/auth-diagnostics";
 
 test("one shared retry for transient post-login stages, no retry for authorization or rate limit", async () => {
   const retry = loginStageRetry();
@@ -45,4 +45,34 @@ test("auth diagnostics report only fixed fields, stage timing and status, never 
   assert.equal(log.status, 503);
   assert.deepEqual(log.stages.map((s: {stage:string; ok:boolean}) => [s.stage,s.ok]),
     [["sign_in",true],["local_account",false]]);
+});
+
+test("raw query retry is restricted to explicit SQLite busy codes", () => {
+  for (const code of ["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "5", 261, 773]) {
+    assert.equal(transientAccount({code:"P2010",meta:{code}}),true);
+    assert.equal(transientAccount({code:"P2010",meta:{driverAdapterError:{cause:{originalCode:code}}}}),true);
+  }
+  for (const code of ["SQLITE_ERROR","SQLITE_CONSTRAINT",1,undefined]) {
+    assert.equal(transientAccount({code:"P2010",meta:{code}}),false);
+  }
+  assert.equal(transientAccount({code:"P2010"}),false);
+});
+
+test("login work shares a finite deadline; late work cannot resume the login or retry", async () => {
+  const within = loginBudget(20);
+  let complete!: (value: string) => void;
+  let calls = 0, issued = false;
+  const late = new Promise<string>(resolve => { complete = resolve; });
+  const run = async () => {
+    await loginStageRetry()(() => within(() => { calls++; return late; }), transientAccount);
+    issued = true;
+  };
+  await assert.rejects(run(), (error: unknown) =>
+    error instanceof ApiError && error.status === 503 && error.code === "login_timeout");
+  assert.equal(calls,1);
+  complete("late-account");
+  await Promise.resolve();
+  assert.equal(issued,false);
+  await assert.rejects(within(async () => { calls++; return "never"; }), /login_timeout/);
+  assert.equal(calls,1);
 });
