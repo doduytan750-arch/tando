@@ -104,7 +104,7 @@ test('production PWA can decode public JPEGs without granting browser uploads',a
 });
 
 test('popup PNG upload preserves bytes and MIME on public GET and HEAD',async()=>{
- const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=','base64'));
+ const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=','base64'));
  const {upload,call,objects}=setup();
  const headers={'content-type':'image/png'};
  assert.equal((await upload(jpeg,headers)).status,400);
