@@ -64,16 +64,23 @@ export function transientAccount(error: unknown): boolean {
 // or start another retry; the subject-keyed reconciliation remains in place.
 export function loginBudget(ms = 35000) {
   const deadline = performance.now() + ms;
+  let expired = false;
+  const timeoutError = () => {
+    expired = true;
+    return new ApiError(503, "login_timeout");
+  };
   return async <T>(work: () => Promise<T>): Promise<T> => {
     const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new ApiError(503, "login_timeout");
+    // Node may round fractional timer delays down. Once timeout wins, the
+    // budget stays closed even if the monotonic deadline is not yet reached.
+    if (expired || remaining <= 0) throw timeoutError();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ApiError(503, "login_timeout")), remaining);
+        timer = setTimeout(() => reject(timeoutError()), Math.ceil(remaining));
       });
       const value = await Promise.race([timeout, Promise.resolve().then(work)]);
-      if (performance.now() >= deadline) throw new ApiError(503, "login_timeout");
+      if (expired || performance.now() >= deadline) throw timeoutError();
       return value;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
