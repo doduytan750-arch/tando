@@ -173,8 +173,8 @@ async function ownedPack(tx:Tx,baseProductId:string,cartonProductId:string){
   return pack;
 }
 
-// No activation before the grouped customer catalog ships. Price updates and
-// withdrawal from sale preserve IDs, links, quantities and order snapshots.
+// After grouped catalog rollout, the admin can explicitly open or stop sale.
+// Price and activation change atomically; identity and historical orders stay unchanged.
 export async function editPack(tx:Tx,baseProductId:string,cartonProductId:string,input:PackEdit){
   const pack=await ownedPack(tx,baseProductId,cartonProductId),c=pack.cartonProduct;
   if(!Number.isSafeInteger(input.priceVnd)||input.priceVnd<0||input.priceVnd>maxPrice||
@@ -182,8 +182,9 @@ export async function editPack(tx:Tx,baseProductId:string,cartonProductId:string
     typeof input.active!=="boolean"||typeof input.expectedActive!=="boolean")throw new ApiError(400,"invalid_field");
   if(c.priceVnd!==BigInt(input.expectedPriceVnd)||c.active!==input.expectedActive)
     throw new ApiError(409,"pack_changed");
-  if(input.active&&!c.active)throw new ApiError(400,"pack_activation_pending");
   if(input.active&&input.priceVnd===0)throw new ApiError(400,"pack_price_required");
+  if(input.active&&!c.active&&!packAvailable({...pack,cartonProduct:{...c,active:true,priceVnd:BigInt(input.priceVnd)}}))
+    throw new ApiError(400,"pack_activation_unavailable");
   const changed=await tx.product.updateMany({where:{id:c.id,priceVnd:c.priceVnd,active:c.active},
     data:{priceVnd:BigInt(input.priceVnd),active:input.active}});
   if(changed.count!==1)throw new ApiError(409,"pack_changed");
