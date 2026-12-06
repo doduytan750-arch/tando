@@ -89,8 +89,10 @@ void main(){
     });
     final initialFailure=expectLater(running,throwsA(isA<AuthFailure>()));
     api.respond=(path,method,body)async{
-      if(path=='/api/v1/me')return const AuthReply({'user':{
-        'id':'buyer','email':'buyer@example.invalid','role':'CUSTOMER','canViewPrice':false,'priceAccessRevision':2}});
+      if(path=='/api/v1/me'){
+        return const AuthReply({'user':{
+          'id':'buyer','email':'buyer@example.invalid','role':'CUSTOMER','canViewPrice':false,'priceAccessRevision':2}});
+      }
       if(path=='/api/v1/me/cart/checkout'){
         sends++;
         expect(body,payload);
