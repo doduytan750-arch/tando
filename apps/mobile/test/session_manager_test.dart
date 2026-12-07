@@ -257,6 +257,26 @@ void main() {
     await session.close();
   });
 
+  test('price denial hides prices even when saving its renewed credential fails', () async {
+    final store=MemoryStore('old.signed')..failWrite=true;
+    final api=FixtureApi();
+    var changes=0, storageFailures=0;
+    final session=SessionManager(api,store,'old.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('invalid'),onStorageFailure:()=>storageFailures++,
+      onPriceAccessChanged:()=>changes++);
+    final revision=session.readRevision(ReadDomain.products);
+    api.reply=(_)async=>throw const AuthFailure('price_approval_required',403,'rotated.signed');
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','storage')));
+    expect(session.canViewPrice,isFalse);
+    expect(changes,1);
+    expect(session.readRevision(ReadDomain.products),greaterThan(revision));
+    expect(storageFailures,1);
+    expect(store.value,'old.signed');
+    expect(session.invalidated,isFalse);
+    await session.close();
+  });
+
   test('secure renewal write failure locks the scope rather than losing credential silently', () async {
     final store = MemoryStore('old.signed')..failWrite=true;
     final api = FixtureApi()..reply=(_) async => const AuthReply({'ok':true},token:'new.signed');

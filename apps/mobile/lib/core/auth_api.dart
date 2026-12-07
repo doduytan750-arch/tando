@@ -101,6 +101,15 @@ class SessionManager implements AuthApi {
     onPriceAccessChanged?.call();
   }
 
+  // Apply a server denial before any credential persistence can fail.
+  void _observePriceDenial(AuthFailure error) {
+    if (error.code != 'price_approval_required' || error.status != 403 || _closed || invalidated) return;
+    final changed = canViewPrice != false;
+    _priceDenialEpoch++;
+    _priceDenied = true;
+    if (changed) _priceChanged();
+  }
+
   // Never reopen a price-bearing page from a superseded response.
   void _observePriceAccess(PriceAccess? next, int startedAt) {
     final old = _priceAccess;
@@ -287,6 +296,7 @@ class SessionManager implements AuthApi {
         _observeRenewal(used, error.renewedToken);
       }
       if (_closed) throw const AuthFailure('session_changed');
+      _observePriceDenial(error);
       // A late rejection from a superseded credential cannot wipe its successor.
       if (error.invalidSession) {
         await _writes;
@@ -367,22 +377,12 @@ class SessionManager implements AuthApi {
     final policy = _readPolicy(path, method, body);
     Future<AuthReply> send() async {
       final priceEpoch = _priceDenialEpoch;
-      try {
-        final reply = await request(token, (used) {
-          onDispatch?.call();
-          return transport.call(path, method: method, body: body, token: used);
-        });
-        _observePriceAccess(priceAccessFrom(reply.data), priceEpoch);
-        return reply;
-      } on AuthFailure catch (error) {
-        if (error.code == 'price_approval_required' && error.status == 403 && !_closed && !invalidated) {
-          final changed = canViewPrice != false;
-          _priceDenialEpoch++;
-          _priceDenied = true;
-          if (changed) _priceChanged();
-        }
-        rethrow;
-      }
+      final reply = await request(token, (used) {
+        onDispatch?.call();
+        return transport.call(path, method: method, body: body, token: used);
+      });
+      _observePriceAccess(priceAccessFrom(reply.data), priceEpoch);
+      return reply;
     }
     if (policy != null) {
       // A cache hit must not bypass the existing session barrier, including
