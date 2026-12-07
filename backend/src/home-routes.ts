@@ -208,12 +208,13 @@ export function homeRoutes(db:PrismaClient,neon:NeonAuth,options:Options={}){
       const access=await userPriceAccess(db,user.id);
       const home=await customerHome(user.id);
       if(access.canViewPrice){send(res,200,{...home,...access});return true;}
-      // Published marketing copy/images can contain manually authored prices.
-      // Pending customers get categories and, on the new client, unpriced
-      // featured products rather than unreviewed marketing price artwork.
+      // Published marketing is visible to every authenticated customer.
+      // Only current catalog prices and product descriptions are restricted;
+      // administrators must not put confidential prices in marketing artwork/copy.
       const featuredProducts=supportsHiddenPrices(req)?home.featuredProducts:[];
-      send(res,200,priceProjection({...home,featuredProducts,banners:[],promotions:[],popup:null,popups:[],
-        blocks:home.blocks.filter(kind=>kind==="featuredCategories"||(kind==="featuredProducts"&&featuredProducts.length>0))},access));
+      const projected=priceProjection({featuredProducts},access);
+      send(res,200,{...home,...projected,
+        blocks:home.blocks.filter(kind=>kind!=="featuredProducts"||featuredProducts.length>0)});
       return true;
     }
     if(dismissal&&req.method==="POST"){

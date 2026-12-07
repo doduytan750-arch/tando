@@ -126,8 +126,8 @@ class _FoundationShell extends StatefulWidget {
 
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
-  // A permission-triggered remount must keep the exact-checkout retry
-  // reachable even when the newly rendered cart is no longer priced.
+  // Preserve navigation and exact-checkout access across permission changes.
+  // Only the customer page stack is replaced to discard stale priced data.
   late bool cartOpen = widget.api is SessionManager &&
       (widget.api as SessionManager).checkoutAttempt.pending != null;
   String? targetOrderId;
@@ -238,7 +238,10 @@ class _FoundationShellState extends State<_FoundationShell> {
                       ])),
                     ]),
                   ])
-                : LazyPageStack(index:cartOpen?5:selected,pages:[
+                : LazyPageStack(
+                    key: ValueKey(widget.api is SessionManager
+                      ? (widget.api as SessionManager).priceAccessViewEpoch : 0),
+                    index:cartOpen?5:selected,pages:[
                     CustomerHomePanel(key:ObjectKey(widget.api),api:widget.api,token:widget.token,
                       sessionError:widget.sessionError,openOrders:openOrders,
                       openOrder:openNotifiedOrder),

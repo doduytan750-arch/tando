@@ -633,9 +633,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         Offstage(offstage: _revalidating || _locked, child: TickerMode(
           enabled: !_revalidating && !_locked,
           child: ExcludeFocus(excluding: _revalidating || _locked,
-            child: KeyedSubtree(key: ValueKey(scope.priceAccessViewEpoch),
-              child: widget.builder(account, scope.handle, scope,
-                () => _logout(), (error) => _sessionError(scope, error))),
+            child: widget.builder(account, scope.handle, scope,
+              () => _logout(), (error) => _sessionError(scope, error)),
           ),
         )),
         // In the unlikely absence of a root overlay, still hide protected content.

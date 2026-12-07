@@ -159,6 +159,28 @@ void main(){
     expect(session.canViewPrice,isFalse);
     await session.close();
   });
+  test('repeated pending cart denials and home replies do not remount or invalidate',()async{
+    final api=_Transport();
+    var changes=0;
+    final session=SessionManager(api,_Store(),'fixture.signed',priceAccess:(false,0),
+      onInvalid:(_)=>fail('unexpected auth failure'),onStorageFailure:()=>fail('storage'),
+      onPriceAccessChanged:()=>changes++);
+    api.respond=(path,method,body)async{
+      if(path.endsWith('/cart'))throw const AuthFailure('price_approval_required',403);
+      return const AuthReply({'canViewPrice':false,'priceAccessRevision':0});
+    };
+    for(var i=0;i<5;i++){
+      await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+        throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+      await session.call('/api/v1/me/home',token:session.handle);
+      expect(session.canViewPrice,isFalse);
+      expect(session.priceAccessViewEpoch,0);
+      expect(session.readRevision(ReadDomain.products),0);
+    }
+    expect(changes,0);
+    await session.close();
+  });
+
   test('explicit price denial fences even a higher-revision approval already in flight',()async{
     final api=_Transport();
     final session=SessionManager(api,_Store(),'fixture.signed',priceAccess:(true,1),

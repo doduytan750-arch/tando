@@ -112,6 +112,27 @@ class FakeApi implements AuthApi {
   }
 }
 
+class PriceApprovalApi extends FakeApi {
+  PriceApprovalApi():super('CUSTOMER');
+  bool approved=false;
+  int revision=0, cartReads=0;
+  Map<String,Object?> get access=>{'canViewPrice':approved,'priceAccessRevision':revision};
+  @override
+  AuthReply get user=>AuthReply({'user':{'id':'one','email':'test@example.invalid','role':role,...access}});
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/cart'){
+      cartReads++;
+      if(!approved)throw const AuthFailure('price_approval_required',403);
+    }
+    final reply=await super.call(path,method:method,body:body,token:token);
+    if(path=='/api/v1/me/home'||path.startsWith('/api/v1/catalog/')){
+      return AuthReply({...reply.data,...access},token:reply.token);
+    }
+    return reply;
+  }
+}
+
 class BadgeCartApi extends FakeApi {
   BadgeCartApi() : super('CUSTOMER');
   int quantity = 2, cartReads = 0, cartWrites = 0;
@@ -230,6 +251,46 @@ void backgroundAndResume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('pending price approval keeps bottom navigation stable across denial and approval changes',(tester)async{
+    final api=PriceApprovalApi(),store=FakeStore('test.signed');
+    await open(tester,AppChannel.customer,api,store);
+    final session=tester.widget<CartBadgeButton>(find.byType(CartBadgeButton)).session;
+    int selected()=>tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    expect(session.canViewPrice,isFalse);
+    expect(api.cartReads,0);
+    await tap(tester,find.text('Sản phẩm'));
+    expect(selected(),1);
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(selected(),1);
+    expect(session.priceAccessViewEpoch,0);
+    expect(api.cartReads,1);
+    api.approved=true;api.revision=1;
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(session.canViewPrice,isTrue);
+    expect(selected(),1);
+    await tap(tester,find.text('Đặt nhanh'));
+    expect(selected(),2);
+    api.approved=false;api.revision=2;
+    // Force a live cart read instead of a previously approved cached result.
+    session.invalidateReads({ReadDomain.cart},notify:false);
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(session.canViewPrice,isFalse);
+    expect(session.priceAccessViewEpoch,2);
+    expect(selected(),2);
+    await tap(tester,find.text('Đơn hàng'));
+    expect(selected(),3);
+    await tap(tester,find.text('Tài khoản'));
+    expect(selected(),4);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('customer tabs retain draft and reuse fresh shared product queries',(tester)async{
     final api=FakeApi('CUSTOMER'),store=FakeStore('test.signed');
     await open(tester,AppChannel.customer,api,store);
