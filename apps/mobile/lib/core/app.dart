@@ -126,7 +126,10 @@ class _FoundationShell extends StatefulWidget {
 
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
-  bool cartOpen = false;
+  // A permission-triggered remount must keep the exact-checkout retry
+  // reachable even when the newly rendered cart is no longer priced.
+  late bool cartOpen = widget.api is SessionManager &&
+      (widget.api as SessionManager).checkoutAttempt.pending != null;
   String? targetOrderId;
   int orderSerial = 0;
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
@@ -238,7 +241,7 @@ class _FoundationShellState extends State<_FoundationShell> {
                 : LazyPageStack(index:cartOpen?5:selected,pages:[
                     CustomerHomePanel(key:ObjectKey(widget.api),api:widget.api,token:widget.token,
                       sessionError:widget.sessionError,openOrders:openOrders,
-                      openOrder:openNotifiedOrder,openCart:openCart),
+                      openOrder:openNotifiedOrder),
                     for(final quick in [false,true])
                       CatalogPanel(admin:false,quick:quick,api:widget.api,token:widget.token,
                         sessionError:widget.sessionError,onAdd:(items)async{

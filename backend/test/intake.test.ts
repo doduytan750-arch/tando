@@ -36,6 +36,8 @@ test("LOT 06: admin intake, revision/idempotency, history, per-account inbox and
     assert.equal((await call("me/notifications","other")).status,200);
     const buyer=await db.user.findUniqueOrThrow({where:{authSubject:prefix+"buyer"}});
     const other=await db.user.findUniqueOrThrow({where:{authSubject:prefix+"other"}});
+    const approvedBuyer=await db.customer.findUniqueOrThrow({where:{userId:buyer.id}});
+    await db.customerPriceAccess.create({data:{customerId:approvedBuyer.id,approved:true}});
     const adminDevice=randomUUID(),buyerDevice=randomUUID();
     const adminToken="synthetic_admin_token_12345",buyerToken="synthetic_buyer_token_12345";
     for(const [who,installationId,token] of [["admin",adminDevice,adminToken],["buyer",buyerDevice,buyerToken]]){

@@ -21,11 +21,13 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
   const subject = (key: string) => "lot03-auth-" + key;
   const revoked: string[] = [];
   const rejectedRenewals: string[] = [];
+  let loginCalls = 0, providerChecks = 0, transientChecks = 0;
   const provider = new NeonAuth(config, async (url, init) => {
     const path = new URL(String(url)).pathname;
     const h = new Headers(init?.headers);
     assert.equal(h.get("origin"), config.origin);
     if (path.endsWith("/sign-in/email")) {
+      loginCalls++;
       const body = JSON.parse(String(init?.body));
       if (body.password !== "test-password") return Response.json({code: "INVALID_PASSWORD"}, {status: 401});
       return Response.json({}, {headers: {"Set-Cookie": "__Secure-neon-auth.session_token=" +
@@ -47,6 +49,11 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
       return Response.json({ok: true});
     }
     if (path.endsWith("/get-session")) {
+      providerChecks++;
+      if (transientChecks > 0) {
+        transientChecks--;
+        return Response.json({}, {status: 503});
+      }
       const key = h.get("cookie")?.split("=")[1]?.split(".")[0];
       if (key === "provider-forbidden") return Response.json({code:"ORIGIN_NOT_ALLOWED"}, {status:403});
       if (key === "malformed") return Response.json({unexpected:true});
@@ -79,13 +86,40 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal((await request("/me", "expired")).status, 401);
     assert.equal((await request("/me", "provider-forbidden")).status, 503);
     assert.equal((await request("/me", "malformed")).status, 503);
-    const refreshed = await request("/me", "renew");
+    const traces: string[] = [];
+    const originalLog = console.info;
+    console.info = (value: string) => { traces.push(value); };
+    let refreshed: Response;
+    try {
+      refreshed = await request("/me", "renew");
+    } finally {
+      console.info = originalLog;
+    }
     assert.equal(refreshed.status, 200);
+    assert.equal(traces.length, 1);
+    const trace = JSON.parse(traces[0]!);
+    assert.equal(trace.route, "customer_session");
+    assert.equal(trace.status, 200);
+    assert.deepEqual(trace.stages.map((s: {stage:string;ok:boolean}) => [s.stage,s.ok]),
+      [["provider_session",true],["local_account",true],["local_account",true]]);
     assert.equal(refreshed.headers.get("x-tando-session"), "rotated.signed");
     const rotated = await request("/me", "rotated");
     assert.equal(rotated.status, 200);
     assert.deepEqual(await rotated.json(), await refreshed.json());
     assert.equal(rotated.headers.get("x-tando-session"), null);
+    // Pending price access is a business denial after live identity checks.
+    const pendingCart = await request("/me/cart", "renew");
+    assert.equal(pendingCart.status,403);
+    assert.deepEqual(await pendingCart.json(),{error:"price_approval_required"});
+    assert.equal(pendingCart.headers.get("x-tando-session"),"rotated.signed");
+    const renewUser = await db.user.findUniqueOrThrow({where:{authSubject:subject("renew")}});
+    const pendingWeb = await request("/me/cart",undefined,"GET",undefined,{
+      Origin:config.origin,"X-Tando-Client":"web",
+      Cookie:"__Host-tando-session=renew.signed","X-Tando-Account":renewUser.id});
+    assert.equal(pendingWeb.status,403);
+    assert.deepEqual(await pendingWeb.json(),{error:"price_approval_required"});
+    assert.match(pendingWeb.headers.get("set-cookie")??"",/^__Host-tando-session=rotated\.signed; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    assert.equal(pendingWeb.headers.get("x-tando-session"),null);
     const wrongApp = await request("/admin/session", "renew");
     assert.equal(wrongApp.status, 403);
     assert.equal(wrongApp.headers.get("x-tando-session"), null);
@@ -112,8 +146,12 @@ test("auth endpoints verify live identity, reject role injection and isolate pro
     assert.equal((await request("/me", "disabled")).status, 403);
     assert.equal((await request("/me", "collision")).status, 409);
     assert.equal((await request("/auth/signup", undefined, "POST", {email: "a@example.invalid", password: "test-password", name: "A", role: "ADMIN"})).status, 400);
+    transientChecks = 1;
+    const previousLogins = loginCalls, previousChecks = providerChecks;
     const login = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"});
     assert.equal(login.status, 200);
+    assert.equal(loginCalls - previousLogins, 1);
+    assert.equal(providerChecks - previousChecks, 2);
     assert.equal(login.headers.get("x-tando-session"), "a.signed");
     assert.equal((await login.json()).user.role, "CUSTOMER");
     const web = await request("/auth/login", undefined, "POST", {email: "a@lot03.example.invalid", password: "test-password"}, {Origin: config.origin});

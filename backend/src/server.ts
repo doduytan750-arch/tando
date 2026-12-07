@@ -5,7 +5,7 @@ type ReleaseIdentity = {revision:string; origin:string; edgeKey?:string; webPush
 type Routes = (req: IncomingMessage, res: ServerResponse, respond: typeof send) => Promise<boolean>;
 
 function send(res: ServerResponse, status: number, body: Record<string, unknown>) {
-  applySessionRenewal(res, status);
+  applySessionRenewal(res, status, body.error);
   res.writeHead(status, {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
   res.end(JSON.stringify(body));
 }

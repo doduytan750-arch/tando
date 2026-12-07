@@ -16,7 +16,9 @@ class OfflineDraftPanel extends StatefulWidget {
   State<OfflineDraftPanel> createState()=>_OfflineDraftPanelState();
 }
 class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
-  CustomerOffline get store=>widget.manager.offline!;
+  // Retain the scope's store even if a permission change disposes this route
+  // before the online transfer finishes. Cleanup must not read a dead widget.
+  late final CustomerOffline store;
   DraftSnapshot draft=DraftSnapshot.empty;
   bool busy=true;
   String? error;
@@ -24,7 +26,7 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
   // again from this panel. Retrying cleanup is a local-only operation.
   DraftSnapshot? transferred;
   @override
-  void initState(){super.initState();load();}
+  void initState(){super.initState();store=widget.manager.offline!;load();}
   void fail(Object e){
     if(!mounted)return;
     setState(()=>error=authMessage(e));
@@ -60,20 +62,28 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Hủy')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Xác nhận'))]));
     if(!mounted||confirmed!=true||busy)return;
+    final manager=widget.manager, token=widget.token;
+    final readOnlineCart=widget.readOnlineCart, apply=widget.apply;
     setState((){busy=true;error=null;});
     DraftSnapshot? activeClaim;
     try{
-      await widget.manager.credential(widget.token);
+      await manager.credential(token);
+      if(!mounted)return;
       // Read the current server cart BEFORE claiming. A failed/offline GET
       // leaves the draft editable. The subsequent PUT uses exactly this
       // revision; server CAS rejects intervening online cart changes.
-      final online=await widget.readOnlineCart();
+      final online=await readOnlineCart();
+      if(!mounted)return;
       final claimed=await store.claimDraft(selected);
       activeClaim=claimed;
-      if(!mounted)return;
+      if(!mounted){
+        // No PUT has been dispatched; the exact claim is safe to release.
+        await store.releaseDraft(claimed);
+        return;
+      }
       setState(()=>draft=claimed);
       try{
-        await widget.apply(online,[for(final x in claimed.items){
+        await apply(online,[for(final x in claimed.items){
           'productId':x['productId'],'variantId':x['variantId'],'quantity':x['quantity']}]);
       }on AuthFailure catch(e){
         // Only a proven pre-dispatch rejection or explicit non-commit
@@ -91,7 +101,12 @@ class _OfflineDraftPanelState extends State<OfflineDraftPanel>{
         }
         rethrow;
       }
-      if(!mounted)return;
+      if(!mounted){
+        // Acknowledged PUT: attempt exact durable cleanup even without a view.
+        // Failure leaves the existing claimed draft available for reconciliation.
+        await store.clearTransferredDraft(claimed);
+        return;
+      }
       setState(()=>transferred=claimed);
       await finishCleanup();
     }catch(e){

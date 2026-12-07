@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/app.dart';
 import 'package:tando/core/auth_api.dart';
+import 'package:tando/core/auth_gate.dart';
 import 'package:tando/core/platform/native_channel.dart';
 import 'package:tando/core/update_gate.dart';
 
@@ -141,6 +142,78 @@ void main() {
     expect(find.byType(TextFormField), findsWidgets);
     expect(store.reads, 1);
     expect(api.calls, 0);
+  });
+
+  testWidgets('auth form fits the visible iPhone area even if Flutter keeps its old size',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = _FixtureApi();
+    final store = _FixtureStore();
+    late void Function(double, double) emit;
+    bool stopped = false;
+    await tester.pumpWidget(MaterialApp(home: AuthGate(admin: false,
+      api: api, store: store, builder: (_, _, _, _, _) => const SizedBox.shrink(),
+      viewportWatch: (changed) {
+        emit = changed;
+        return () { stopped = true; };
+      })));
+    await tester.pumpAndSettle();
+    emit(0, 640);
+    await tester.pumpAndSettle();
+    final password = find.byType(TextFormField).last;
+    await tester.ensureVisible(password);
+    await tester.enterText(password, 'fixture-password');
+    emit(0, 280);
+    await tester.pumpAndSettle();
+    Finder scroll() => find.ancestor(of: find.byType(TextFormField).first,
+      matching: find.byType(SingleChildScrollView)).first;
+    expect(tester.getBottomRight(scroll()).dy, lessThanOrEqualTo(280));
+    expect(password.hitTestable(), findsOneWidget);
+    // Keep email focused while moving the form below it. A subsequent
+    // viewport change must scroll back UP, not just reveal fields below.
+    emit(0, 220);
+    await tester.pumpAndSettle();
+    final email = find.byType(TextFormField).first;
+    await tester.ensureVisible(email);
+    await tester.enterText(email, 'customer@example.invalid');
+    await tester.pumpAndSettle();
+    final position = Scrollable.of(tester.element(email)).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(email.hitTestable(), findsNothing);
+    emit(0, 200);
+    await tester.pumpAndSettle();
+    expect(email.hitTestable(), findsOneWidget);
+    emit(0, 280);
+    await tester.pumpAndSettle();
+    final signup = find.widgetWithText(TextButton, 'Tạo tài khoản');
+    await tester.ensureVisible(signup);
+    await tester.pumpAndSettle();
+    expect(signup.hitTestable(), findsOneWidget);
+    await tester.tap(signup);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextFormField), findsNWidgets(3));
+    // Safari may pan the visual viewport while editing; keep the form inside it.
+    emit(100, 350);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(scroll()).dy, greaterThanOrEqualTo(100));
+    expect(tester.getBottomRight(scroll()).dy, lessThanOrEqualTo(350));
+    final submit = find.widgetWithText(FilledButton, 'Đăng ký');
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    expect(submit.hitTestable(), findsOneWidget);
+    final back = find.widgetWithText(TextButton, 'Về đăng nhập');
+    await tester.ensureVisible(back);
+    await tester.pumpAndSettle();
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    emit(0, 640);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(api.calls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(stopped, isTrue);
   });
 
   testWidgets('pending browser logout blocks session restoration until proxy responds', (tester) async {

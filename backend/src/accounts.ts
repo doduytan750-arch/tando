@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient, User } from "@prisma/client";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ApiError, type Identity, type NeonAuth, native, stageSessionRenewal } from "./neon-auth";
+import { type AuthStep, withoutAuthTrace } from "./auth-diagnostics";
 
 export async function directSalesReady(db: Prisma.TransactionClient) {
   const rows=await db.$queryRaw<{name:string}[]>`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('customer_activations','customer_changes')`;
@@ -43,10 +44,10 @@ export function requireRole(user: User, role: "ADMIN" | "CUSTOMER") {
   if (user.role !== role) throw new ApiError(403, "wrong_role");
 }
 export async function authenticatedAccount(db: PrismaClient, neon: NeonAuth, token: string,
-  req: IncomingMessage, res: ServerResponse, role?: "ADMIN" | "CUSTOMER") {
-  const identity = await neon.identity(token);
+  req: IncomingMessage, res: ServerResponse, role?: "ADMIN" | "CUSTOMER", step: AuthStep = withoutAuthTrace) {
+  const identity = await step("provider_session", () => neon.identity(token));
   try {
-    const user = await accountFor(db, identity);
+    const user = await step("local_account", () => accountFor(db, identity));
     // Cookie clients are Customer-only, including direct API requests.
     if (!native(req)) requireRole(user, "CUSTOMER");
     if (role) requireRole(user, role);

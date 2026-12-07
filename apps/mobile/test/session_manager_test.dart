@@ -79,6 +79,29 @@ void main() {
     await session.close();
   });
 
+  test('price denial preserves a renewed credential without unlocking prices', () async {
+    final store=MemoryStore('old.signed');
+    final api=FixtureApi();
+    final session=SessionManager(api,store,'old.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('invalid'),onStorageFailure:()=>fail('storage'));
+    api.reply=(_)async=>throw const AuthFailure('price_approval_required',403,'rotated.signed');
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+    expect(store.value,'rotated.signed');
+    expect(session.canViewPrice,isFalse);
+    expect(session.invalidated,isFalse);
+    api.reply=(_)async=>throw const AuthFailure('forbidden',403,'rejected.signed');
+    await expectLater(session.call('/api/v1/me/profile',token:session.handle),throwsA(isA<AuthFailure>()));
+    expect(store.value,'rotated.signed');
+    api.reply=(_)async=>const AuthReply({'orders':[]});
+    await session.call('/api/v1/me/orders',token:session.handle);
+    expect(api.used,['old.signed','rotated.signed','rotated.signed']);
+    expect(sessionRenewalAllowed(403,'price_approval_required'),isTrue);
+    expect(sessionRenewalAllowed(401,'price_approval_required'),isFalse);
+    expect(sessionRenewalAllowed(403,'wrong_role'),isFalse);
+    await session.close();
+  });
+
   test('late rejection or success cannot overwrite or invalidate a renewed token', () async {
     final store = MemoryStore('old.signed');
     final api = FixtureApi();
@@ -147,7 +170,7 @@ void main() {
     expect(drained,isFalse);
     expect(store.value,isNull);
     success.complete(const AuthReply({'ok':true},token:'late.signed'));
-    failure.completeError(const AuthFailure('invalid_field',400,'error.signed'));
+    failure.completeError(const AuthFailure('price_approval_required',403,'error.signed'));
     await aCheck;
     await bCheck;
     expect(await cleanup,unorderedEquals(['old.signed','late.signed','error.signed']));
@@ -231,6 +254,26 @@ void main() {
     await expectLater(session.transferDraftCart(session.handle,body),
       throwsA(isA<AuthFailure>().having(draftTransferRejected,'safe to release',isTrue)));
     expect(api.used.length,2);
+    await session.close();
+  });
+
+  test('price denial hides prices even when saving its renewed credential fails', () async {
+    final store=MemoryStore('old.signed')..failWrite=true;
+    final api=FixtureApi();
+    var changes=0, storageFailures=0;
+    final session=SessionManager(api,store,'old.signed',priceAccess:(true,1),
+      onInvalid:(_)=>fail('invalid'),onStorageFailure:()=>storageFailures++,
+      onPriceAccessChanged:()=>changes++);
+    final revision=session.readRevision(ReadDomain.products);
+    api.reply=(_)async=>throw const AuthFailure('price_approval_required',403,'rotated.signed');
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','storage')));
+    expect(session.canViewPrice,isFalse);
+    expect(changes,1);
+    expect(session.readRevision(ReadDomain.products),greaterThan(revision));
+    expect(storageFailures,1);
+    expect(store.value,'old.signed');
+    expect(session.invalidated,isFalse);
     await session.close();
   });
 

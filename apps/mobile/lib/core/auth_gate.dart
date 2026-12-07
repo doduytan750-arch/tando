@@ -4,6 +4,8 @@ import 'ui_feedback.dart';
 import 'brand_logo.dart';
 import 'notification_panel.dart';
 import 'glass_surface.dart';
+import 'platform/auth_viewport_stub.dart'
+    if (dart.library.js_interop) 'platform/auth_viewport_web.dart';
 
 typedef AuthenticatedBuilder = Widget Function(
   AuthAccount account, String token, AuthApi api, VoidCallback logout,
@@ -14,13 +16,15 @@ enum _Mode { login, signup, verify, forgot, reset }
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key, required this.admin, required this.api,
-    required this.store, required this.builder, this.checkUpdate});
+    required this.store, required this.builder, this.checkUpdate,
+    this.viewportWatch = watchAuthViewport});
 
   final bool admin;
   final AuthApi api;
   final SessionStore store;
   final AuthenticatedBuilder builder;
   final VoidCallback? checkUpdate;
+  final VoidCallback Function(void Function(double, double)) viewportWatch;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -45,6 +49,8 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _revalidating = false;
   bool _resumeRejected = false;
   OverlayEntry? _resumeOverlay;
+  (double, double)? _visibleViewport;
+  late final VoidCallback _stopViewportWatch;
 
   String get _role => widget.admin ? 'ADMIN' : 'CUSTOMER';
   String get _title => widget.admin ? 'Tân Đô Sales' : 'Tân Đô Order';
@@ -54,12 +60,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _stopViewportWatch = widget.viewportWatch(_viewportChanged);
     _restore();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopViewportWatch();
     _removeResumeOverlay();
     // Fence late requests without deleting a valid credential on app shutdown.
     _scope?.close();
@@ -86,6 +94,54 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _revalidateResume();
     }
   }
+
+  void _viewportChanged(double top, double bottom) {
+    if (!mounted || !top.isFinite || !bottom.isFinite || top < 0 || bottom < top) return;
+    final previous = _visibleViewport;
+    final next = (top, bottom);
+    if (previous == next) return;
+    // Remember the geometry for logout but never relayout authenticated pages.
+    if (_account != null) {
+      _visibleViewport = next;
+      return;
+    }
+    setState(() => _visibleViewport = next);
+    if (previous != null && bottom - top >= previous.$2 - previous.$1 &&
+        top == previous.$1) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _account != null || _locked) return;
+      final field = FocusManager.instance.primaryFocus?.context;
+      if (field == null || !field.mounted ||
+          field.findAncestorWidgetOfExactType<Form>()?.key != _form) {
+        return;
+      }
+      // The embedded engine doesn't report the iOS keyboard inset, so the
+      // usual EditableText caret scroll may not run after the viewport shrinks.
+      // Compact mode can move the field above the old scroll position.
+      // Explicit alignment allows scrolling in either direction.
+      Scrollable.ensureVisible(field, alignment: 0.5);
+    });
+  }
+
+  Widget _authViewport(Widget Function(bool compact) child) =>
+    SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+      final bounds = _visibleViewport;
+      final maxHeight = constraints.maxHeight;
+      // Bounds are relative to the Flutter host; the Scaffold body starts
+      // below its standard AppBar. The outer web shell owns device safe areas.
+      final top = bounds == null ? 0.0 :
+        (bounds.$1 - kToolbarHeight).clamp(0.0, maxHeight).toDouble();
+      final bottom = bounds == null ? maxHeight :
+        (bounds.$2 - kToolbarHeight).clamp(top, maxHeight).toDouble();
+      final height = bottom - top;
+      final compact = bounds != null && height < 420;
+      return Padding(padding: EdgeInsets.only(top: top), child: Align(
+        alignment: Alignment.topCenter,
+        child: SizedBox(height: height, width: double.infinity,
+          child: Center(child: child(compact)))));
+    }));
 
   void _removeResumeOverlay() {
     final overlay = _resumeOverlay;
@@ -194,24 +250,70 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
-  Future<(AuthAccount, String)> _validate(String token) async {
+  bool _retryableConfirmation(AuthFailure error) =>
+      const {'unavailable', 'auth_unavailable', 'service_unavailable'}.contains(error.code) &&
+      const {0, 502, 503, 504}.contains(error.status);
+
+  Future<(AuthAccount, String)> _validate(String token, {ValueChanged<String>? observe}) async {
+    void recordCandidate(String value) {
+      if (!validSessionToken(value) ||
+          (widget.store is BrowserSessionStore && value != token)) {
+        throw const AuthFailure('invalid_response');
+      }
+      observe?.call(value);
+    }
     AuthReply reply;
     try {
       reply = await widget.api.call(_sessionPath, token: token);
     } on AuthFailure catch (error) {
+      // A native error after authorization can include a renewed credential.
+      // Track it for a bounded retry or cleanup, never persist it unconfirmed.
+      final renewal = error.renewedToken;
+      if (renewal != null && observe != null && !error.invalidSession &&
+          error.status != 401 && error.status != 403) {
+        recordCandidate(renewal);
+      }
       if (error.status == 403 && error.code == 'forbidden') throw const AuthFailure('wrong_role', 403);
       rethrow;
     }
+    final renewed = reply.token ?? token;
+    recordCandidate(renewed);
     final account = AuthAccount.fromReply(reply);
     if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-    final renewed = reply.token ?? token;
-    if (!validSessionToken(renewed)) throw const AuthFailure('invalid_response');
     return (account, renewed);
+  }
+
+  // Login POST is never replayed. Retry only the exact candidate's live GET
+  // check once on a transport/service outage, not on denial or malformed data.
+  Future<(AuthAccount, String)> _confirmLogin(String token, AuthAccount expected,
+      ValueChanged<String> observe) async {
+    var current = token;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final result = await _validate(current, observe: (value) {
+          current = value;
+          observe(value);
+        });
+        if (result.$1.id != expected.id) throw const AuthFailure('invalid_response');
+        return result;
+      } on AuthFailure catch (error) {
+        if (attempt != 0 || !_retryableConfirmation(error) || !mounted) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted) throw const AuthFailure('session_changed');
+      }
+    }
   }
 
   void _installSession(AuthAccount account, String token) {
     late final SessionManager scope;
     scope = SessionManager(widget.api, widget.store, token,
+      priceAccess: account.priceAccess,
+      onPriceAccessChanged: () {
+        if (!mounted || !identical(scope, _scope)) return;
+        // Drop price-bearing screens and open dialogs on permission changes.
+        _closeDialogs();
+        setState(() {});
+      },
       onInvalid: (error) => _sessionError(scope, error),
       onStorageFailure: () {
         if (mounted && identical(scope, _scope) && !_busy) _revalidateResume();
@@ -437,26 +539,28 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         case _Mode.login:
           final reply = await widget.api.call('/api/v1/auth/login', method: 'POST',
               body: {'email': email, 'password': password});
-          candidate = reply.token;
-          if (candidate == null || !validSessionToken(candidate)) {
+          final initial = reply.token;
+          candidate = initial;
+          if (initial == null || !validSessionToken(initial)) {
             throw const AuthFailure('invalid_response');
           }
           final account = AuthAccount.fromReply(reply);
           if (account.role != _role) throw const AuthFailure('wrong_role', 403);
-          final (confirmed, renewed) = await _validate(candidate);
+          if (!mounted) throw const AuthFailure('session_changed');
+          _password.clear();
+          final (confirmed, renewed) = await _confirmLogin(initial, account, (value) => candidate = value);
           candidate = renewed;
-          if (confirmed.id != account.id) throw const AuthFailure('invalid_response');
+          if (!mounted) throw const AuthFailure('session_changed');
           try {
-            await widget.store.write(candidate);
+            await widget.store.write(renewed);
           } catch (_) {
             // Revoke the known candidate, never discover a replacement cookie.
-            if (widget.store is BrowserSessionStore) _token = candidate;
+            if (widget.store is BrowserSessionStore) _token = renewed;
             await _wipe();
             throw const AuthFailure('storage');
           }
           if (mounted) {
-            _installSession(confirmed, candidate);
-            _password.clear();
+            _installSession(confirmed, renewed);
           }
           candidate = null;
         case _Mode.signup:
@@ -529,8 +633,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         Offstage(offstage: _revalidating || _locked, child: TickerMode(
           enabled: !_revalidating && !_locked,
           child: ExcludeFocus(excluding: _revalidating || _locked,
-            child: widget.builder(account, scope.handle, scope,
-              () => _logout(), (error) => _sessionError(scope, error)),
+            child: KeyedSubtree(key: ValueKey(scope.priceAccessViewEpoch),
+              child: widget.builder(account, scope.handle, scope,
+                () => _logout(), (error) => _sessionError(scope, error))),
           ),
         )),
         // In the unlikely absence of a root overlay, still hide protected content.
@@ -556,17 +661,20 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       body: Stack(fit: StackFit.expand, children: [
         if (widget.admin || (mode == _Mode.login && !_locked))
           LoginBackdrop(admin: widget.admin),
-        SafeArea(child: Center(child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
+        _authViewport((compact) => SingleChildScrollView(
+        padding: EdgeInsets.all(compact ? 8 : 16),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440),
           child: GlassSurface(opacity: .92, radius: 24, child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: EdgeInsets.all(compact ? 12 : 18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
-            const SizedBox(height: 12),
+            if (!compact) ...[
+              Center(child: TandoBrandLogo(admin: widget.admin, size: 64)),
+              const SizedBox(height: 12),
+            ],
             Text(_locked ? 'Kiểm tra phiên đăng nhập' : title,
-                style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
+                style: compact ? Theme.of(context).textTheme.titleLarge :
+                  Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
+            SizedBox(height: compact ? 8 : 16),
             if (_message != null) ...[
               Text(_message!, textAlign: TextAlign.center),
               const SizedBox(height: 12),
@@ -622,7 +730,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
             ])),
           ]))),
         ),
-      ))),
+      )),
       ]),
     );
   }
