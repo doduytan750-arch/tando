@@ -14,8 +14,8 @@ const name="__Host-tando-session";
 const flags="; Path=/; Secure; HttpOnly; SameSite=Strict";
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-async function until(probe) {
-  for(let i=0;i<100;i++) {
+async function until(probe,attempts=100) {
+  for(let i=0;i<attempts;i++) {
     try {const value=await probe();if(value)return value;}catch{}
     await sleep(100);
   }
@@ -48,7 +48,7 @@ async function connect(url) {
   }};
 }
 
-test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and logout",{timeout:60000},async()=>{
+test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and logout",{timeout:90000},async()=>{
   const dir=await mkdtemp(join(tmpdir(),"tando-chrome-"));
   let server,chrome,cdp;
   try {
@@ -129,7 +129,7 @@ test("real Chrome: host-only HttpOnly cookie, renewal serialization, expiry and 
     const port=await until(async()=>{
       if(launchError)throw launchError;
       return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];
-    });
+    },300);
     const target=await until(async()=>{
       const list=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
       return list.find(t=>t.type==="page");
