@@ -121,11 +121,13 @@ class SessionManager implements AuthApi {
     if (next.$1 && startedAt != _priceDenialEpoch) {
       throw const AuthFailure('data_changed');
     }
-    if (next != old || _priceDenied) {
-      _priceAccess = next;
-      _priceDenied = false;
-      _priceChanged();
-    }
+    // A denial followed by an equally unpriced reply is confirmation, not
+    // a permission change. Remounting on that pair creates a cart/home loop.
+    final visibleChanged = canViewPrice != next.$1;
+    final approvedRevisionChanged = next.$1 && next != old;
+    _priceAccess = next;
+    _priceDenied = false;
+    if (visibleChanged || approvedRevisionChanged) _priceChanged();
   }
   final AuthApi transport;
   final SessionStore store;

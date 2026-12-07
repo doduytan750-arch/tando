@@ -60,7 +60,9 @@ class _CartBadgeButtonState extends State<CartBadgeButton> with WidgetsBindingOb
   }
 
   Future<void> _refresh() async {
-    if (!mounted || _backgrounded) return;
+    // The badge is not an approval probe. Pending users cannot read a
+    // priced cart; home/catalog and session validation refresh approval.
+    if (!mounted || _backgrounded || widget.session.canViewPrice == false) return;
     if (_reading) { _again = true; return; }
     _reading = true;
     try {

@@ -8,6 +8,7 @@ import 'package:tando/core/auth_api.dart';
 import 'package:tando/core/auth_gate.dart';
 import 'package:tando/core/glass_surface.dart';
 import 'package:tando/core/count_badge.dart';
+import 'package:tando/core/notification_panel.dart';
 import 'package:tando/core/ordering_panel.dart';
 
 class FakeStore implements SessionStore {
@@ -109,6 +110,33 @@ class FakeApi implements AuthApi {
     }
     expect(body?.containsKey('role'), isFalse);
     return const AuthReply({'ok': true});
+  }
+}
+
+class PriceApprovalApi extends FakeApi {
+  PriceApprovalApi():super('CUSTOMER');
+  bool approved=false;
+  int revision=0, cartReads=0, orderReads=0;
+  Map<String,Object?> get access=>{'canViewPrice':approved,'priceAccessRevision':revision};
+  @override
+  AuthReply get user=>AuthReply({'user':{'id':'one','email':'test@example.invalid','role':role,...access}});
+  @override
+  Future<AuthReply> call(String path,{String method='GET',Map<String,Object?>? body,String? token})async{
+    if(path=='/api/v1/me/cart'){
+      cartReads++;
+      if(!approved)throw const AuthFailure('price_approval_required',403);
+    }
+    if(path=='/api/v1/me/orders/notification-order'){
+      orderReads++;
+      return const AuthReply({'order':{'id':'notification-order','code':'NOTIFIED-ORDER',
+        'status':'COMPLETED','recipient':'Fixture','phone':'000','address':'Fixture',
+        'items':[],'totalVnd':12000}});
+    }
+    final reply=await super.call(path,method:method,body:body,token:token);
+    if(path=='/api/v1/me/home'||path.startsWith('/api/v1/catalog/')){
+      return AuthReply({...reply.data,...access},token:reply.token);
+    }
+    return reply;
   }
 }
 
@@ -230,6 +258,71 @@ void backgroundAndResume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('pending price approval keeps bottom navigation stable across denial and approval changes',(tester)async{
+    final api=PriceApprovalApi(),store=FakeStore('test.signed');
+    await open(tester,AppChannel.customer,api,store);
+    final session=tester.widget<CartBadgeButton>(find.byType(CartBadgeButton)).session;
+    int selected()=>tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    expect(session.canViewPrice,isFalse);
+    expect(api.cartReads,0);
+    await tap(tester,find.text('Sản phẩm'));
+    expect(selected(),1);
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(selected(),1);
+    expect(session.priceAccessViewEpoch,0);
+    expect(api.cartReads,1);
+    api.approved=true;api.revision=1;
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(session.canViewPrice,isTrue);
+    expect(selected(),1);
+    await tap(tester,find.text('Đặt nhanh'));
+    expect(selected(),2);
+    api.approved=false;api.revision=2;
+    // Force a live cart read instead of a previously approved cached result.
+    session.invalidateReads({ReadDomain.cart},notify:false);
+    await expectLater(session.call('/api/v1/me/cart',token:session.handle),
+      throwsA(isA<AuthFailure>().having((e)=>e.code,'code','price_approval_required')));
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(session.canViewPrice,isFalse);
+    expect(session.priceAccessViewEpoch,2);
+    expect(selected(),2);
+    await tap(tester,find.text('Đơn hàng'));
+    expect(selected(),3);
+    await tap(tester,find.text('Tài khoản'));
+    expect(selected(),4);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a consumed order notification does not reopen after a permission remount',(tester)async{
+    final api=PriceApprovalApi(),store=FakeStore('test.signed');
+    await open(tester,AppChannel.customer,api,store);
+    final session=tester.widget<CartBadgeButton>(find.byType(CartBadgeButton)).session;
+    void notifyOrder()=>tester.widget<NotificationBell>(find.byType(NotificationBell)).openOrder('notification-order');
+    notifyOrder();
+    await tester.pumpAndSettle();
+    expect(find.text('NOTIFIED-ORDER'),findsOneWidget);
+    expect(api.orderReads,1);
+    await tap(tester,find.widgetWithText(TextButton,'Đóng'));
+    expect(find.text('NOTIFIED-ORDER'),findsNothing);
+    api.approved=true;api.revision=1;
+    await session.call('/api/v1/me/home',token:session.handle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,3);
+    expect(find.text('NOTIFIED-ORDER'),findsNothing);
+    expect(api.orderReads,1);
+    // An explicit new notification of the same order still opens normally.
+    notifyOrder();
+    await tester.pumpAndSettle();
+    expect(find.text('NOTIFIED-ORDER'),findsOneWidget);
+    await tap(tester,find.widgetWithText(TextButton,'Đóng'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('customer tabs retain draft and reuse fresh shared product queries',(tester)async{
     final api=FakeApi('CUSTOMER'),store=FakeStore('test.signed');
     await open(tester,AppChannel.customer,api,store);

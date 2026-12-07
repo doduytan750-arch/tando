@@ -126,12 +126,17 @@ class _FoundationShell extends StatefulWidget {
 
 class _FoundationShellState extends State<_FoundationShell> {
   int selected = 0;
-  // A permission-triggered remount must keep the exact-checkout retry
-  // reachable even when the newly rendered cart is no longer priced.
+  // Preserve navigation and exact-checkout access across permission changes.
+  // Only the customer page stack is replaced to discard stale priced data.
   late bool cartOpen = widget.api is SessionManager &&
       (widget.api as SessionManager).checkoutAttempt.pending != null;
   String? targetOrderId;
   int orderSerial = 0;
+  // Keep undelivered notification targets across a permission remount, but
+  // never reopen one that the user has already seen or attempted to open.
+  void consumeOrderTarget(String id,int serial) {
+    if(targetOrderId==id && orderSerial==serial) targetOrderId=null;
+  }
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
   void openCart() => setState(() => cartOpen = true);
   void openAccount() => setState(() { cartOpen = false; selected = 4; });
@@ -238,7 +243,10 @@ class _FoundationShellState extends State<_FoundationShell> {
                       ])),
                     ]),
                   ])
-                : LazyPageStack(index:cartOpen?5:selected,pages:[
+                : LazyPageStack(
+                    key: ValueKey(widget.api is SessionManager
+                      ? (widget.api as SessionManager).priceAccessViewEpoch : 0),
+                    index:cartOpen?5:selected,pages:[
                     CustomerHomePanel(key:ObjectKey(widget.api),api:widget.api,token:widget.token,
                       sessionError:widget.sessionError,openOrders:openOrders,
                       openOrder:openNotifiedOrder),
@@ -249,7 +257,8 @@ class _FoundationShellState extends State<_FoundationShell> {
                           if(context.mounted)tandoToast(context,'Đã thêm vào giỏ hàng.');
                         }),
                     CustomerOrdersTabs(client:ordering,sessionError:widget.sessionError,
-                      openCart:openCart,initialOrderId:targetOrderId,orderSerial:orderSerial),
+                      openCart:openCart,initialOrderId:targetOrderId,orderSerial:orderSerial,
+                      onOrderTargetConsumed:consumeOrderTarget),
                     AccountPanel(account:widget.account,token:widget.token,api:widget.api,
                       logout:widget.logout,sessionError:widget.sessionError,checkUpdate:widget.checkUpdate),
                     CartPanel(client:ordering,sessionError:widget.sessionError,
