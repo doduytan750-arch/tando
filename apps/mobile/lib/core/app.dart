@@ -132,6 +132,11 @@ class _FoundationShellState extends State<_FoundationShell> {
       (widget.api as SessionManager).checkoutAttempt.pending != null;
   String? targetOrderId;
   int orderSerial = 0;
+  // Keep undelivered notification targets across a permission remount, but
+  // never reopen one that the user has already seen or attempted to open.
+  void consumeOrderTarget(String id,int serial) {
+    if(targetOrderId==id && orderSerial==serial) targetOrderId=null;
+  }
   OrderingClient get ordering => OrderingClient(widget.api, widget.token);
   void openCart() => setState(() => cartOpen = true);
   void openAccount() => setState(() { cartOpen = false; selected = 4; });
@@ -252,7 +257,8 @@ class _FoundationShellState extends State<_FoundationShell> {
                           if(context.mounted)tandoToast(context,'Đã thêm vào giỏ hàng.');
                         }),
                     CustomerOrdersTabs(client:ordering,sessionError:widget.sessionError,
-                      openCart:openCart,initialOrderId:targetOrderId,orderSerial:orderSerial),
+                      openCart:openCart,initialOrderId:targetOrderId,orderSerial:orderSerial,
+                      onOrderTargetConsumed:consumeOrderTarget),
                     AccountPanel(account:widget.account,token:widget.token,api:widget.api,
                       logout:widget.logout,sessionError:widget.sessionError,checkUpdate:widget.checkUpdate),
                     CartPanel(client:ordering,sessionError:widget.sessionError,

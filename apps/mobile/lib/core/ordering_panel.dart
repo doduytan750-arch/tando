@@ -390,7 +390,8 @@ class _CartQuantityDialogState extends State<_CartQuantityDialog> {
 
 class CustomerOrdersTabs extends StatelessWidget {
   const CustomerOrdersTabs({super.key,required this.client,required this.sessionError,
-    required this.openCart,this.initialOrderId,this.orderSerial=0});
+    required this.openCart,this.initialOrderId,this.orderSerial=0,this.onOrderTargetConsumed});
+  final void Function(String,int)? onOrderTargetConsumed;
   final int orderSerial;
   final OrderingClient client;
   final ValueChanged<AuthFailure> sessionError;
@@ -398,7 +399,8 @@ class CustomerOrdersTabs extends StatelessWidget {
   final String? initialOrderId;
   @override
   Widget build(BuildContext context) => RetainedTabs(labels:const ['Đơn','SP đã mua'],selectFirstSerial:orderSerial,pages:[
-      OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId,orderSerial:orderSerial),
+      OrdersPanel(client:client,sessionError:sessionError,openCart:openCart,initialOrderId:initialOrderId,
+        orderSerial:orderSerial,onOrderTargetConsumed:onOrderTargetConsumed),
       PurchasedProductsPanel(client:client,sessionError:sessionError,openCart:openCart),
     ]);
 }
@@ -494,7 +496,9 @@ class _PurchasedProductsPanelState extends State<PurchasedProductsPanel> with Re
 }
 
 class OrdersPanel extends StatefulWidget {
-  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,this.initialOrderId,this.orderSerial=0});
+  const OrdersPanel({super.key,required this.client,required this.sessionError,required this.openCart,
+    this.initialOrderId,this.orderSerial=0,this.onOrderTargetConsumed});
+  final void Function(String,int)? onOrderTargetConsumed;
   final int orderSerial;
   final OrderingClient client;
   final ValueChanged<AuthFailure> sessionError;
@@ -551,7 +555,8 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
     if(id==null)return;
     _pendingOrder=null;
     _openingOrder=true;
-    open({'id':id}).whenComplete((){
+    final serial=widget.orderSerial, consumed=widget.onOrderTargetConsumed;
+    open({'id':id},onTargetConsumed:()=>consumed?.call(id,serial)).whenComplete((){
       _openingOrder=false;
       _deliverOrder();
       if(mounted)retainedFinished();
@@ -581,14 +586,18 @@ class _OrdersPanelState extends State<OrdersPanel> with RetainedReads<OrdersPane
     } catch (e) { fail(e); }
     finally { if (mounted) {setState(() => busy=false); _deliverOrder(); retainedFinished();} }
   }
-  Future<void> open(Map<String,dynamic> summary) async {
+  Future<void> open(Map<String,dynamic> summary,{VoidCallback? onTargetConsumed}) async {
     if (busy) return;
     setState(() {busy=true;error=null;});
     Map<String,dynamic>? order;
     try { order = row((await widget.client.call('orders/${itemId(summary)}')).data['order']); }
     catch(e) { fail(e); }
     finally { if(mounted) {setState(() => busy=false);retainedFinished();} }
-    if (!mounted || order == null) return;
+    if (!mounted) return;
+    // A disposed stack cannot consume a still-undelivered target. A live
+    // attempt (including a displayed error) consumes only its own serial.
+    onTargetConsumed?.call();
+    if (order == null) return;
     final detail = order;
     final items = rows(detail['items']);
     final bill = detail['invoice'] == null ? null : row(detail['invoice']);
