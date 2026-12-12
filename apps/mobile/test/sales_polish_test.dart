@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tando/core/customer_actions.dart';
+import 'package:tando/core/crm_panel.dart' show salesQuantityLabels;
 import 'package:tando/core/order_share.dart';
 import 'package:tando/core/sales_filters.dart';
 
@@ -54,6 +55,17 @@ void main(){
     expect(text,contains('2 Cái × 1.000đ = 2.000đ'));
     expect(text,isNot(contains('SECRET')));
     expect(text,isNot(contains('private@example.invalid')));
+  });
+  test('sales quantities show original units without combining them',(){
+    final data=<String,dynamic>{'quantity':4,'quantityByUnit':[
+      {'unit':'Thùng','quantity':1},{'unit':'Gói','quantity':3},
+    ]};
+    expect(salesQuantityLabels(data),['ĐVT: Thùng | SL: 1','ĐVT: Gói | SL: 3']);
+    expect(salesQuantityLabels(data,summary:true),['1 Thùng','3 Gói']);
+    expect(salesQuantityLabels({'quantityByUnit':[{'unit':'','quantity':2}]}),
+      ['ĐVT: Không rõ | SL: 2']);
+    expect(salesQuantityLabels({'quantity':4}),['SL: 4 (chưa tách ĐVT)']);
+    expect(salesQuantityLabels({'quantity':null,'quantityByUnit':[]}),isEmpty);
   });
   test('filter payload preserves snapshot SKU and stable sort',(){
     expect(const SalesFilters().data,isEmpty);
