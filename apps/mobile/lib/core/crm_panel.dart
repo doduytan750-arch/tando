@@ -18,6 +18,24 @@ String crmMoney(Object? value) {
   }
   return '${parts.join('.')}đ';
 }
+// Never describe a mixed-unit scalar as a count of a particular selling unit.
+List<String> salesQuantityLabels(Map<String,dynamic> data,{bool summary=false}){
+  final units=data['quantityByUnit'];
+  if(units is List){
+    final labels=<String>[];
+    for(final item in units){
+      if(item is! Map||item['unit'] is! String||item['quantity'] is! int)continue;
+      final saved=(item['unit'] as String).trim();
+      final unit=saved.isEmpty?'Không rõ':saved;
+      final quantity=item['quantity'];
+      labels.add(summary?'$quantity $unit':'ĐVT: $unit | SL: $quantity');
+    }
+    return labels;
+  }
+  // An older backend/cache has only the ambiguous aggregate.
+  final quantity=data['quantity'];
+  return quantity is int?['SL: $quantity (chưa tách ĐVT)']:[];
+}
 DateTime vietnamToday() {
   final now = DateTime.now().toUtc().add(const Duration(hours: 7));
   return DateTime(now.year, now.month, now.day);
@@ -530,7 +548,9 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
           Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text('Doanh số đơn hoàn thành',style:Theme.of(context).textTheme.labelMedium),
             Text(crmMoney(r['totalVnd']),style:Theme.of(context).textTheme.headlineSmall),
-            Text('${asText(r['completedOrders'])} đơn hoàn thành${r['quantity']!=null?' · SL ${asText(r['quantity'])}':''}'),
+            Text('${asText(r['completedOrders'])} đơn hoàn thành'),
+            if(salesQuantityLabels(r,summary:true).isNotEmpty)
+              Text(salesQuantityLabels(r,summary:true).join(' · ')),
             if(r['filtered']==true)const Text('Chỉ mặt hàng đã lọc.'),
             if(r['reconciled']!=true)Text('CẢNH BÁO: Số liệu chưa khớp',
               style:TextStyle(fontWeight:FontWeight.bold,color:Theme.of(context).colorScheme.error)),
@@ -559,8 +579,9 @@ class _AdminSalesPageState extends State<AdminSalesPage> with RetainedReads<Admi
                   const SizedBox(width:8),
                   Expanded(flex:2,child:Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
                     Text(crmMoney(e['totalVnd']),textAlign:TextAlign.end,style:const TextStyle(fontWeight:FontWeight.w600)),
-                    if(e['orders']!=null||e['quantity']!=null)Text(
-                      [if(e['orders']!=null)'${asText(e['orders'])} đơn',if(e['quantity']!=null)'SL ${asText(e['quantity'])}'].join(' · '),
+                    if(e['orders']!=null)Text('${asText(e['orders'])} đơn',
+                      textAlign:TextAlign.end,style:Theme.of(context).textTheme.bodySmall),
+                    for(final label in salesQuantityLabels(e))Text(label,
                       textAlign:TextAlign.end,style:Theme.of(context).textTheme.bodySmall),
                   ])),
                 ])),

@@ -172,6 +172,45 @@ test("LOT 07 CRM and five report dimensions reconcile snapshots, authorization a
     assert.deepEqual(months.data.rows.map((x:{label:string})=>x.label),["2038-01","2038-02"]);
     const empty=await call("reports/sales","admin",{...body,date:"2038-03-01"});
     assert.equal(empty.data.totalVnd,"0");assert.deepEqual(empty.data.rows,[]);assert.equal(empty.data.reconciled,true);
+    assert.deepEqual(empty.data.quantityByUnit,[]);
+    assert.deepEqual(p1.data.quantityByUnit,[{unit:"Chai",quantity:42}]);
+    assert.deepEqual(p2.data.quantityByUnit,p1.data.quantityByUnit);
+
+    // Historical units must survive catalog changes and mixed-unit orders.
+    const carton=await db.product.create({data:{groupId:group.id,sku:prefix+"BOX",name:"Carton",unit:"Thùng",priceVnd:9999n}});
+    const mixedDay="2039-01-01",mixedAt=salesWindow("DAY",mixedDay).from.toISOString();
+    await order(buyer.id,"COMPLETED",mixedAt,[plain,{...plain,unit:"Gói",quantity:3,price:70n},
+      {productId:carton.id,sku:carton.sku,name:"Carton",unit:"Thùng",quantity:1,price:1000n}]);
+    await order(other.id,"COMPLETED",mixedAt,[{...plain,quantity:4},{...missing,unit:"",price:5n}]);
+    await order(buyer.id,"CANCELLED",mixedAt,[{...plain,unit:"Bao",quantity:9}]);
+    const byUnit=(value:{quantityByUnit:{unit:string;quantity:number}[]})=>
+      Object.fromEntries(value.quantityByUnit.map(x=>[x.unit,x.quantity]));
+    for(const dimension of ["TIME","CUSTOMER","PRODUCT","SKU","GROUP"]){
+      const mixed=await call("reports/sales","admin",{...body,date:mixedDay,dimension});
+      assert.equal(mixed.status,200,JSON.stringify(mixed.data));
+      assert.equal(mixed.data.totalVnd,"1815");assert.equal(mixed.data.completedOrders,2);
+      assert.equal(mixed.data.quantity,11);assert.equal(mixed.data.reconciled,true);
+      assert.deepEqual(byUnit(mixed.data),{"":1,Chai:6,"Gói":3,"Thùng":1});
+      if(dimension==="PRODUCT"||dimension==="SKU"){
+        const row=mixed.data.rows.find((x:{id:string})=>x.id===(dimension==="PRODUCT"?p.id:p.sku));
+        assert.equal(row.totalVnd,"810");assert.deepEqual(byUnit(row),{Chai:6,"Gói":3});
+        const box=mixed.data.rows.find((x:{id:string})=>x.id===(dimension==="PRODUCT"?carton.id:carton.sku));
+        assert.equal(box.totalVnd,"1000");assert.deepEqual(byUnit(box),{"Thùng":1});
+      }
+      if(dimension==="GROUP"){
+        const row=mixed.data.rows.find((x:{id:string})=>x.id===group.id);
+        assert.equal(row.totalVnd,"1810");assert.deepEqual(byUnit(row),{Chai:6,"Gói":3,"Thùng":1});
+      }
+      const selected=await call("reports/sales","admin",{...body,date:mixedDay,dimension,sku:p.sku});
+      assert.equal(selected.status,200,JSON.stringify(selected.data));
+      assert.equal(selected.data.totalVnd,"810");assert.equal(selected.data.completedOrders,2);
+      assert.equal(selected.data.reconciled,true);assert.deepEqual(byUnit(selected.data),{Chai:6,"Gói":3});
+      const counts:Record<string,number>={};
+      for(const row of selected.data.rows)for(const [unit,count] of Object.entries(byUnit(row)))counts[unit]=(counts[unit]??0)+count;
+      assert.deepEqual(counts,{Chai:6,"Gói":3});
+      if(dimension==="TIME"||dimension==="CUSTOMER")
+        assert.equal(selected.data.rows.reduce((sum:number,x:{orders:number})=>sum+x.orders,0),2);
+    }
   }finally{
     server.close();await once(server,"close");await db.$disconnect();
   }

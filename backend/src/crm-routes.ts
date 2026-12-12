@@ -136,14 +136,26 @@ async function customerHistory(tx:Tx,id:string,kind:"orders"|"skus",b:Record<str
   return {skus:data.slice(0,pageSize).map(x=>({sku:x.skuSnapshot,name:x.nameSnapshot,unit:x.unitSnapshot,
     quantity:x._sum.quantity??0,totalVnd:decimal(x._sum.lineTotalVnd)})),nextOffset:data.length>pageSize?skip+pageSize:null};
 }
-type SalesRow={id:string;label:string;amount:bigint;quantity:number|null;orders:number|null};
-function add(rows:Map<string,SalesRow>,id:string,label:string,amount:bigint,quantity:number|null,orders:number|null){
-  const prior=rows.get(id);
+type UnitCounts=Map<string,number>;
+function addUnit(counts:UnitCounts,unit:string,quantity:number){
+  const key=unit.trim();
+  counts.set(key,(counts.get(key)??0)+quantity);
+}
+function unitList(counts:UnitCounts){
+  return [...counts].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([unit,quantity])=>({unit,quantity}));
+}
+type SalesRow={id:string;label:string;amount:bigint;quantity:number|null;orders:number|null;units:UnitCounts};
+function add(rows:Map<string,SalesRow>,id:string,label:string,amount:bigint,quantity:number|null,orders:number|null,units?:UnitCounts){
+  let prior=rows.get(id);
   if(prior){
     prior.amount+=amount;
     if(quantity!==null)prior.quantity=(prior.quantity??0)+quantity;
     if(orders!==null)prior.orders=(prior.orders??0)+orders;
-  }else rows.set(id,{id,label,amount,quantity,orders});
+  }else{
+    prior={id,label,amount,quantity,orders,units:new Map()};
+    rows.set(id,prior);
+  }
+  if(units)for(const [unit,count] of units)addUnit(prior.units,unit,count);
 }
 async function report(tx:Tx,b:Record<string,unknown>){
   keys(b,["period","date","toDate","dimension","offset","productId","sku","sort"]);
@@ -163,6 +175,11 @@ async function report(tx:Tx,b:Record<string,unknown>){
   const orderTotal=await tx.order.aggregate({where:orderWhere,_sum:{totalVnd:true},_count:{_all:true}});
   const lineTotal=await tx.orderItem.aggregate({where:itemWhere,_sum:{lineTotalVnd:true,quantity:true}});
   const lines=lineTotal._sum.lineTotalVnd??0n;
+  // Quantities are meaningful only within the original selling unit.
+  // Keep the existing scalar for older clients, but expose the full-period breakdown.
+  const totalsByUnit:UnitCounts=new Map();
+  const unitGroups=await tx.orderItem.groupBy({by:["unitSnapshot"],where:itemWhere,_sum:{quantity:true}});
+  for(const x of unitGroups)addUnit(totalsByUnit,x.unitSnapshot,x._sum.quantity??0);
   // For product filters, only matching historical lines count, not the full mixed order.
   // Independently group by order ID for reconciliation and time/customer attribution.
   const perOrder=filtered?await tx.orderItem.groupBy({by:["orderId"],where:itemWhere,_sum:{lineTotalVnd:true,quantity:true}}):[];
@@ -172,6 +189,13 @@ async function report(tx:Tx,b:Record<string,unknown>){
   // Only matching completed orders create buckets, including zero-price
   // orders. Empty days/months must not consume pagination slots.
   if(filtered&&(dimension==="TIME"||dimension==="CUSTOMER")){
+    const orderUnits=new Map<string,UnitCounts>();
+    const units=await tx.orderItem.groupBy({by:["orderId","unitSnapshot"],where:itemWhere,_sum:{quantity:true}});
+    for(const x of units){
+      const counts=orderUnits.get(x.orderId)??new Map<string,number>();
+      addUnit(counts,x.unitSnapshot,x._sum.quantity??0);
+      orderUnits.set(x.orderId,counts);
+    }
     for(let i=0;i<perOrder.length;i+=100){
       const chunk=perOrder.slice(i,i+100);
       const orders=await tx.order.findMany({where:{id:{in:chunk.map(x=>x.orderId)},...where},
@@ -181,7 +205,7 @@ async function report(tx:Tx,b:Record<string,unknown>){
         const o=map.get(x.orderId);if(!o?.completedAt)continue;
         const label=dimension==="TIME"?vnDay(o.completedAt).slice(0,monthly?7:10):
           [o.customer.storeName||o.customer.name,o.customer.code].filter(Boolean).join(" · ");
-        add(grouped,dimension==="TIME"?label:o.customerId,label,x._sum.lineTotalVnd??0n,x._sum.quantity??0,1);
+        add(grouped,dimension==="TIME"?label:o.customerId,label,x._sum.lineTotalVnd??0n,x._sum.quantity??0,1,orderUnits.get(x.orderId));
       }
     }
   }else if(dimension==="TIME"){
@@ -204,8 +228,8 @@ async function report(tx:Tx,b:Record<string,unknown>){
       }
     }
   }else{
-    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot","nameSnapshot"],where:itemWhere,_sum:{lineTotalVnd:true,quantity:true},
-      orderBy:[{skuSnapshot:"asc"},{nameSnapshot:"asc"},{productId:"asc"}]});
+    const groups=await tx.orderItem.groupBy({by:["productId","skuSnapshot","nameSnapshot","unitSnapshot"],where:itemWhere,_sum:{lineTotalVnd:true,quantity:true},
+      orderBy:[{skuSnapshot:"asc"},{nameSnapshot:"asc"},{productId:"asc"},{unitSnapshot:"asc"}]});
     const ids=[...new Set(groups.flatMap(x=>x.productId?[x.productId]:[]))];
     const products=new Map<string,{id:string;sku:string;name:string;group:{id:string;name:string}}>();
     for(let i=0;i<ids.length;i+=100){
@@ -216,9 +240,10 @@ async function report(tx:Tx,b:Record<string,unknown>){
     for(const x of groups){
       const p=x.productId?products.get(x.productId):undefined;
       const savedSku=x.skuSnapshot,amount=x._sum.lineTotalVnd??0n,quantity=x._sum.quantity??0;
-      if(dimension==="GROUP")add(grouped,p?.group.id??"unknown",p?.group.name??"Không xác định danh mục",amount,quantity,null);
-      else if(dimension==="PRODUCT")add(grouped,p?.id??"sku:"+savedSku,p?p.name+" · "+p.sku:"SKU "+savedSku+" (không xác định SP)",amount,quantity,null);
-      else add(grouped,savedSku,savedSku+" · "+x.nameSnapshot+(p&&savedSku!==p.sku?" (phân loại)":""),amount,quantity,null);
+      const units=new Map([[x.unitSnapshot,quantity]]);
+      if(dimension==="GROUP")add(grouped,p?.group.id??"unknown",p?.group.name??"Không xác định danh mục",amount,quantity,null,units);
+      else if(dimension==="PRODUCT")add(grouped,p?.id??"sku:"+savedSku,p?p.name+" · "+p.sku:"SKU "+savedSku+" (không xác định SP)",amount,quantity,null,units);
+      else add(grouped,savedSku,savedSku+" · "+x.nameSnapshot+(p&&savedSku!==p.sku?" (phân loại)":""),amount,quantity,null,units);
     }
   }
   const all=[...grouped.values()];
@@ -229,7 +254,8 @@ async function report(tx:Tx,b:Record<string,unknown>){
     totalVnd:decimal(total),lineTotalVnd:decimal(lines),groupedTotalVnd:decimal(groupedTotal),
     reconciled:total===lines&&total===groupedTotal&&(!filtered||perOrder.length===orderTotal._count._all),
     completedOrders:orderTotal._count._all,quantity:lineTotal._sum.quantity??0,
-    rows:all.slice(skip,skip+pageSize).map(({amount,...x})=>({...x,totalVnd:decimal(amount)})),
+    quantityByUnit:unitList(totalsByUnit),
+    rows:all.slice(skip,skip+pageSize).map(({amount,units,...x})=>({...x,totalVnd:decimal(amount),quantityByUnit:unitList(units)})),
     nextOffset:all.length>skip+pageSize?skip+pageSize:null};
 }
 export function crmRoutes(db:PrismaClient,neon:NeonAuth){
